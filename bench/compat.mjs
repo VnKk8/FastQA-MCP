@@ -20,7 +20,10 @@ const QA = /^\s*(QA[: ]|F-\d{3} |→ leads|\+\d+ more$|session S-|↳ )/;
 const RULES = / (type|maxlength|minlength|min|max|step|pattern|invalid):("(?:[^"\\]|\\.)*"|\S+)(?=( [a-z]+:| *$))/g;
 const strip = (s) => s.split('\n').filter((l) => !QA.test(l)).map((l) => l.replace(RULES, '')).join('\n');
 const sections = (s) => new Map(s.split(/^### /m).filter(Boolean).map((b) => { const i = b.indexOf('\n'); return [b.slice(0, i), b.slice(i + 1).trimEnd()]; }));
-const want = sections(baseline); const got = sections(strip(now.responses));
+// 1.0.7 (FQA-36): the 0.3 "⚠ … so far — call evidence for details" line is shown only without a QA line; with QA on it
+// repeated the QA line's leads on every later result (and counted asserted negative tests). policy.mjs checks it with QA off.
+const LEGACY_SUMMARY = /^⚠ .* so far — call evidence for details$/;
+const want = sections(baseline.split('\n').filter((l) => !LEGACY_SUMMARY.test(l)).join('\n')); const got = sections(strip(now.responses));
 check('same sections as the 0.3.2 script', [...want.keys()].join('|') === [...got.keys()].join('|'), `${[...want.keys()].join('\n')}\n--- vs ---\n${[...got.keys()].join('\n')}`);
 for (const [key, expected] of want) {
   const actual = got.get(key) ?? '(missing)';

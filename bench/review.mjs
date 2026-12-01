@@ -54,7 +54,7 @@ const place = [{ do: 'click', target: 'Place order' }, { do: 'expect_text', valu
   has('second occurrence: strict fails again', out, 'QA policy (strict): FAILED');
   lacks('second occurrence: never "clean"', out, 'QA: clean', 'QA policy (strict): passed');
   out = await s.call('act', { steps: [{ do: 'expect_text', value: 'Thank you' }] });
-  has('a batch in which it did not happen is clean again', out, 'QA: clean', 'QA policy (strict): passed');
+  has('a batch in which it did not happen: no new findings, the lead still open, strict passes', out, 'QA: no new findings · 1 earlier candidate still open (F-001 HIGH)', 'QA policy (strict): passed');
   await s.close();
 }
 

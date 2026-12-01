@@ -3,6 +3,15 @@ import { byImportance } from './engine.js';
 import { explain } from './explain.js';
 import { partialSuccess } from './effects.js';
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+/**
+ * The order a result shows its findings in (FQA-35): severity first, so a severe lead is never behind a lesser one; then
+ * a lead not shown before ahead of a known one of the same severity, because the first one gets the "Next:" check and
+ * the known one was explained already; then byImportance (confidence, first seen). Presentation only: storage, policy
+ * and evidence keep byImportance. A new array; the input is not changed.
+ */
+export function presentationOrder(findings, again) {
+    return [...findings].sort((a, b) => sevRank(b.severity) - sevRank(a.severity) || Number(again.has(a.id)) - Number(again.has(b.id)) || byImportance(a, b));
+}
 export function findingLine(obs, f, again = false) {
     const where = `${f.late ? 'late · ' : ''}${obs.actions.describe(f.association)}`;
     const title = f.title.length > 160 ? f.title.slice(0, 159) + '…' : f.title;
@@ -50,7 +59,7 @@ export function summarize(obs, o = {}) {
     const { fresh, recurring, expected } = q.takeNew();
     const again = new Set(recurring.map((f) => f.id));
     const visible = (f) => sevRank(f.severity) >= sevRank('low');
-    const shown = [...fresh, ...recurring].filter(visible).sort(byImportance);
+    const shown = presentationOrder([...fresh, ...recurring].filter(visible), again);
     const info = fresh.length + recurring.length - shown.length;
     const inline = shown.slice(0, obs.cfg.inlineFindings);
     const observed = obs.stats.tracked - (o.requestsBefore ?? 0);
@@ -79,10 +88,17 @@ export function summarize(obs, o = {}) {
     }
     if (info)
         tail.push(`${info} info`);
-    if (q.notEvaluated.size)
-        tail.push(`${plural(q.notEvaluated.size, 'rule')} not evaluated`);
+    // checks that could not run in this result (a body not captured, a contract not loaded): never counted as passed.
+    // A route that no contract describes is not a gap. Earlier ones stay listed in evidence {view:"summary"}.
+    const skipped = q.takeSkipped();
+    if (skipped.length)
+        tail.push(`${plural(skipped.length, 'check')} not evaluated (${skipped[0].id}: ${skipped[0].reason}${skipped.length > 1 ? `; +${skipped.length - 1} more` : ''})`);
     if (q.findingsDropped)
         tail.push(`${q.findingsDropped} findings over the limit not kept`);
+    // a quiet result is clean only in its own scope: leads shown earlier that are still open are said, never dropped
+    const earlier = shown.length ? [] : q.openEarlier(new Set());
+    if (earlier.length)
+        tail.unshift(`${plural(earlier.length, 'earlier candidate')} still open (${earlier.slice(0, 2).map((f) => `${f.id} ${f.severity.toUpperCase()}`).join(', ')}${earlier.length > 2 ? `, +${earlier.length - 2}` : ''})`);
     const lines = [];
     const asserted = assertionNote(o.assertions);
     if (shown.length) {
@@ -99,7 +115,9 @@ export function summarize(obs, o = {}) {
             : '  → leads, not confirmed defects: check them with evidence {view:"findings"} before reporting success');
     }
     else {
-        lines.push(`QA: ${state === 'partial' ? 'no findings so far' : 'clean'} · ${tail.join(' · ')}${asserted}`);
+        // "clean" only when nothing qualifies it: complete coverage, no open lead, every applicable check ran, no failed assertion
+        const head = state === 'partial' ? 'no findings so far' : earlier.length ? 'no new findings' : skipped.length ? 'no findings in the checks that ran' : o.assertions?.failed ? 'no findings' : 'clean';
+        lines.push(`QA: ${head} · ${tail.join(' · ')}${asserted}`);
     }
     if (policy.outcome === 'failed')
         lines.push(`QA policy (strict): FAILED — ${policy.reasons.join('; ')}`);

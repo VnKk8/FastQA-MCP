@@ -68,8 +68,13 @@ export class QualityEngine {
     findings = [];
     byFp = new Map();
     n = 0;
-    /** rule or check id -> why it could not be evaluated (e.g. payload not captured) */
+    /**
+     * rule or check id -> why it could not be evaluated (e.g. payload not captured). `notApplicable`: the check had nothing
+     * to apply to (a route that no configured contract describes): kept for evidence, never counted as a gap in coverage.
+     */
     notEvaluated = new Map();
+    /** not-evaluated id -> its count when a result last reported it (what a result says is about its own scope) */
+    skipShown = new Map();
     /** finding id -> open (unexplained) occurrences that were already shown inline */
     surfaced = new Map();
     /** findings already reported as expected (a negative test that failed as asserted): said once, never as a lead */
@@ -340,8 +345,9 @@ export class QualityEngine {
         }
     }
     contractIssues(out, rec, ev) {
+        // a route no contract describes is outside the contracts, not a check that failed to run
         if (out.notEvaluated)
-            this.skip(`CONTRACT:${rec.method} ${rec.route}`, out.notEvaluated);
+            this.skip(`CONTRACT:${rec.method} ${rec.route}`, out.notEvaluated, !out.matched);
         for (const i of out.issues) {
             const ruleId = i.kind === 'status' ? 'CONTRACT-STATUS' : i.kind === 'media' ? 'CONTRACT-MEDIA' : 'CONTRACT-SCHEMA';
             this.report({
@@ -359,12 +365,28 @@ export class QualityEngine {
     }
     /** A rule or check that could not be evaluated in this session, with the reason (counted, never a pass). */
     markNotEvaluated(id, reason) { this.skip(id, reason); }
-    skip(id, reason) {
+    skip(id, reason, notApplicable = false) {
         const e = this.notEvaluated.get(id);
         if (e)
             e.count++;
         else if (this.notEvaluated.size < 100)
-            this.notEvaluated.set(id, { reason, count: 1 });
+            this.notEvaluated.set(id, { reason, count: 1, ...(notApplicable ? { notApplicable: true } : {}) });
+    }
+    /** Checks that could not be evaluated since the last result (applicable ones only), most frequent first. */
+    takeSkipped() {
+        const out = [];
+        for (const [id, e] of this.notEvaluated) {
+            const before = this.skipShown.get(id) ?? 0;
+            if (e.notApplicable || e.count <= before)
+                continue;
+            out.push({ id, reason: e.reason, count: e.count - before });
+            this.skipShown.set(id, e.count);
+        }
+        return out.sort((a, b) => b.count - a.count);
+    }
+    /** Candidate findings (low and above) a result already showed and that are still open, except `except`: most important first. */
+    openEarlier(except) {
+        return this.findings.filter((f) => f.status === 'candidate' && this.surfaced.has(f.id) && !except.has(f.id) && sevRank(f.severity) >= sevRank('low')).sort(byImportance);
     }
     // ---------------------------------------------------------------- lifecycle
     report(d) {

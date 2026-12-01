@@ -108,6 +108,10 @@ const stripHash = (u: string) => u.split('#')[0];
 /** " · lane a (S-1f2e3d4c)" after the main line of a named lane's result: whose findings and refs these are */
 const tag = (l: Lane) => (l.key ? ` · lane ${l.key}${l.session.obs ? ` (${l.session.obs.sessionId})` : ''}` : '');
 
+/**
+ * The 0.3 summary line ("⚠ 1 JS error(s), 1 failed request(s) so far"). Kept for FASTQA_QUALITY=off. With the QA line it
+ * only repeated, on every later result, what the QA line says with ids, and it counted asserted negative tests too.
+ */
 function evidenceSummary(session: Session): string {
   const e = session.evidence;
   const errs = e.pageErrors.length + e.console.filter((c) => c.startsWith('[error]')).length;
@@ -195,7 +199,7 @@ server.registerTool('open', {
   const happened = b.events.flat().map((ev) => `\n↳ ${eventText(ev)}`).join(''); // a dialog or download while the page opened
   // a page with a form: how many test ideas its declared constraints give (CPU only: read from the snapshot lines)
   const ideas = snap.page?.forms ? formIdeas(session.lastLines) : undefined;
-  return text(session, `${Session.render(snap, session.redactor)}${pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0)}${happened}${banner}\n(${Date.now() - t0}ms)${tag(lane)}${evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
+  return text(session, `${Session.render(snap, session.redactor)}${pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0)}${happened}${banner}\n(${Date.now() - t0}ms)${tag(lane)}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
 }, { opens: true }));
 
 const StepSchema = z.object({
@@ -275,7 +279,7 @@ server.registerTool('act', {
       ? `FAILED at step ${b.failedAt ?? b.lines.length}/${steps.length} after ${Date.now() - t0}ms`
       : `PASSED ${steps.length}/${steps.length} steps in ${Date.now() - t0}ms`;
   const q = qualityOf(session.obs, b.requestsBefore, b.assertions);
-  return text(session, `${head}${tag(lane)}\n${shown.join('\n')}${tail}${evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
+  return text(session, `${head}${tag(lane)}\n${shown.join('\n')}${tail}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
 }));
 
 server.registerTool('snapshot', {
