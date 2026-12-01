@@ -284,6 +284,24 @@ What the pieces mean:
 - A finding is listed when it is new. If it happens again in a later batch it is listed again as `known finding seen again`, with its count (`×2 (again)`), so a repeated failure never reads as "clean". Among leads of the same severity, one not shown before is listed first (it gets the explanation line). At most 3 are listed inline; the rest are in `evidence`.
 - **"Clean" is about that result only.** `QA: clean` means: nothing found in what this result observed, coverage complete, every applicable check ran and no assertion failed. Otherwise the line says which part is missing: `QA: no new findings · 1 earlier candidate still open (F-001 HIGH)` (a quiet batch while an earlier lead is open: it is never called resolved), `QA: no findings in the checks that ran · … · 1 check not evaluated (CONTRACT-SCHEMA: response body not available (capture-off))` (a check that could not run in this batch, with the reason; earlier ones stay in `evidence {view:"summary"}`), `QA: no findings` next to a failed step or assertion, `QA: no findings kept` when findings over the limit were dropped in this batch, or `QA: no findings so far` while requests are pending. A gap of the whole session (a configured contract that could not be loaded, no baseline for the scope) is named in every result of the session (`1 check not evaluated (CONTRACT:contracts/payments.json, this session)`; the first result gives the reason). Gaps over the bound of recorded checks are counted, never dropped silently. A route that no configured contract describes is outside the contracts, not a missing check, once a contract operation has matched a response in the session and every configured contract was loaded; until then it is said, because a wrong `basePath` matches nothing. Failures that no rule judges (third-party responses of 400 or more, blocked third-party requests) are said once, when new: `2 third-party requests failed (not judged)`. Structured content keeps its fields: `status: "clean"` has the same per-result meaning, and `rulesNotEvaluated` still counts every entry of the session, routes outside the contracts included (`evidence {view:"summary"}` lists them with their reason). `flow run` prints the QA text only for a run with findings, a failed policy or partial coverage; a contract that could not be loaded is also a warning on stderr and is in the run's bundle.
 
+### Reading a result: text and structured content
+
+A result has separate dimensions. None of them alone is a verified business outcome: a successful call, `QA: clean` or a passed assertion says what was observed and checked, not that the operation took effect.
+
+| Dimension | Text | Structured content (`mcp.structuredContent`) |
+|---|---|---|
+| Did the steps run | `PASSED 2/2 steps` / `FAILED at step 2/3` | `execution.status` (`passed`, `failed`, `cancelled`) |
+| What was verified | `· 1/1 assertion passed`, `· 1 of 2 assertions failed, 1 not run`, `· no assertions` | `assertions` (`passed`, `failed`, `notRun`) |
+| New and recurring leads in this result | `QA: 2 new candidate findings …`, `known finding seen again` | `quality.status: "findings"`, `newCount`, `recurringCount`, `findings[]` with `explanation` |
+| Leads shown earlier, still open | `QA: no new findings · 1 earlier candidate still open (F-001 HIGH)` | **not represented**: `quality.status` is `"clean"` for that result. Read the text, or `evidence {view:"findings"}` |
+| Checks that did not run | `1 check not evaluated (CONTRACT-SCHEMA: …)` in the result, and every result while a session-wide gap lasts | `quality.rulesNotEvaluated` counts every entry of the session (routes outside the contracts included); the reasons are in `evidence {view:"summary"}` |
+| Observation completeness | `QA: no findings so far · coverage partial (1 pending)` | `quality.coverage` (`complete`, `partial`, `disabled`), `pendingRequests`, `droppedEvents` |
+| Expected failures (negative tests) | `1 expected failure (422 POST /api/orders; asserted, not a lead)` | `quality.expectedCount` |
+| Strict policy | `QA policy (strict): FAILED — …` | `quality.policyOutcome` (`passed`, `failed`, `provisional`, `not_enforced`) |
+| Tool error | the message | `isError: true` only when the call itself could not be done; never for a failed step or a finding |
+
+`quality.status` keeps its documented per-result meaning, so 1.0.6 clients read it as before. Because it is per result, a client that uses structured content alone must not take `"clean"` as "the session has no open leads": before reporting overall success it reads the text or asks `evidence {view:"findings"}` (`bench/qa-verdicts.mjs` checks exactly this). A flow run's final result and its JUnit report use the policy of the whole session (`final`), not of one batch.
+
 ### Rules
 
 | Rule | Fires on | Default |

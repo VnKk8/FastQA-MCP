@@ -47,6 +47,26 @@ const LEGACY = '⚠';
   await s.close();
 }
 
+// ---------------------------------------------------------------- FQA-46: what structured content can and cannot say
+{
+  const s = await connect({ prefix: 'fq-verdict-sc-', config: { mcp: { structuredContent: true } } });
+  await s.raw('open', { url: `${base}/orders?notify=500`, fresh: true });
+  let r = await s.raw('act', { steps: place });
+  let q = r.structuredContent?.quality;
+  check('structured: a lead is a finding with its explanation, the call itself is not an error', q?.status === 'findings' && q.newCount === 1 && q.findings[0].ruleId === 'NET-5XX' && !!q.findings[0].explanation?.next && !r.isError, JSON.stringify(q)?.slice(0, 300));
+  check('structured: the step result is separate from QA', r.structuredContent?.execution?.status === 'passed' && r.structuredContent?.assertions?.passed === 1, JSON.stringify(r.structuredContent?.execution));
+  r = await s.raw('act', { steps: [{ do: 'click', target: 'Check stock' }, { do: 'expect_text', value: 'In stock' }] });
+  q = r.structuredContent?.quality;
+  const text = r.content.map((c) => c.text ?? '').join('\n');
+  // per result, as documented: "clean" with no new finding; the open earlier lead is in the text (and in evidence), not
+  // in a structured field. A structured-only client must not read status "clean" as "the session is clean".
+  check('structured: a quiet result after a lead is status "clean" (per result, documented)', q?.status === 'clean' && q.newCount === 0 && q.findings.length === 0, JSON.stringify(q)?.slice(0, 200));
+  check('structured: ...while the text says the earlier lead is still open', /QA: no new findings · 1 earlier candidate still open \(F-001 HIGH\)/.test(text), text);
+  const ev = await s.call('evidence', { view: 'findings' });
+  has('structured: ...and evidence still lists it as a candidate', ev, /F-001 HIGH NET-5XX candidate/);
+  await s.close();
+}
+
 // ---------------------------------------------------------------- expected negative next to an unrelated failure
 {
   const s = await connect({ prefix: 'fq-verdict-3-' });

@@ -9,6 +9,23 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
  * the known one was explained already; then byImportance (confidence, first seen). Presentation only: storage, policy
  * and evidence keep byImportance. A new array; the input is not changed.
  */
+/**
+ * FQA-45: the other shown findings that came from the same action as the top lead, both tied to it directly or by
+ * timing (never an ambiguous or unattributed one): one check may explain them together. A shared request is said when
+ * there is one. It is a hint for the order of investigation, never a claim of a common cause; every finding stays.
+ */
+export function relatedNote(inline) {
+    const [top, ...rest] = inline;
+    const tied = (f) => f.association.confidence === 'direct' || f.association.confidence === 'inferred';
+    const action = top?.association.actionId;
+    if (!action || !tied(top))
+        return '';
+    const same = rest.filter((f) => f.association.actionId === action && tied(f));
+    if (!same.length)
+        return '';
+    const request = same.some((f) => f.requestIds.some((r) => top.requestIds.includes(r)));
+    return `. ${same.map((f) => f.id).join(', ')} ${same.length === 1 ? 'is' : 'are'} from the same action (${action})${request ? ', the same request' : ''}: possibly one failure, cause not proven`;
+}
 export function presentationOrder(findings, again) {
     return [...findings].sort((a, b) => sevRank(b.severity) - sevRank(a.severity) || Number(again.has(a.id)) - Number(again.has(b.id)) || byImportance(a, b));
 }
@@ -121,7 +138,7 @@ export function summarize(obs, o = {}) {
         // one specific, safe next check for the most important lead, instead of a generic instruction
         const top = inline[0] ? why.get(inline[0].id) : undefined;
         lines.push(top
-            ? `  → leads, not confirmed defects. ${inline[0].id}: ${top.impact}. Next: ${top.next}`
+            ? `  → leads, not confirmed defects. ${inline[0].id}: ${top.impact}. Next: ${top.next}${relatedNote(inline)}`
             : '  → leads, not confirmed defects: check them with evidence {view:"findings"} before reporting success');
     }
     else {

@@ -260,3 +260,18 @@ test('FQA-34 review fixes: session gaps in every result, bounded gaps never sile
     assert.doesNotMatch(line(obs), /third-party|earlier candidate/);
   }
 });
+
+test('FQA-45: related findings of the top lead are hinted only when tied to the same action; never a cause, never dropped', async () => {
+  const { relatedNote } = await import('../dist/quality/summary.js');
+  const f = (id, actionId, confidence, requestIds = []) => ({ id, association: { actionId, confidence, reason: '' }, requestIds });
+  // the same action, both inferred: hinted
+  assert.equal(relatedNote([f('F-002', 'A-18', 'inferred', ['R-1']), f('F-003', 'A-18', 'inferred')]), '. F-003 is from the same action (A-18): possibly one failure, cause not proven');
+  // the same request too
+  assert.equal(relatedNote([f('F-002', 'A-4', 'direct', ['R-9']), f('F-005', 'A-4', 'inferred', ['R-9']), f('F-006', 'A-4', 'direct')]), '. F-005, F-006 are from the same action (A-4), the same request: possibly one failure, cause not proven');
+  // another action, an ambiguous or unattributed link, or an ambiguous top lead: nothing
+  assert.equal(relatedNote([f('F-001', 'A-1', 'inferred'), f('F-002', 'A-2', 'inferred')]), '');
+  assert.equal(relatedNote([f('F-001', 'A-1', 'inferred'), f('F-002', 'A-1', 'ambiguous'), f('F-003', undefined, 'unattributed')]), '');
+  assert.equal(relatedNote([f('F-001', 'A-1', 'ambiguous'), f('F-002', 'A-1', 'inferred')]), '');
+  assert.equal(relatedNote([f('F-001', 'A-1', 'inferred')]), '');
+  assert.equal(relatedNote([]), '');
+});
