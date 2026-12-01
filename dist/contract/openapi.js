@@ -227,14 +227,14 @@ function swaggerNullable(node, walk, depth = 1) {
     for (const v of Object.values(o))
         swaggerNullable(v, walk, depth + 1);
 }
-/** Statuses that have no body: a Content-Type on them describes nothing. */
-const BODYLESS = new Set(['204', '205', '304']);
+/** Responses whose Content-Type describes no documented body: no content (204, 205), redirects and 304, HEAD. */
+const bodyless = (method, key) => method === 'head' || key === '204' || key === '205' || key.startsWith('3');
 /**
  * Swagger 2.0 responses -> the OpenAPI 3.0 shape the checker reads, in place on the private copy. A response `schema`
  * moves under `content`, once per media type the operation `produces` (its own list, else the global one). With none
  * declared it goes under `*\/*`: a JSON body is still checked, and no media type is reported. A response without a
  * JSON schema (none, or `type: file`) keeps the declared media types without a schema: the Content-Type is checked,
- * the body is never read. A response without a body (204, 205, 304, HEAD) declares no media type. A `#/responses/…`
+ * the body is never read. A response without a body or a redirect (204, 205, 3xx, HEAD) declares none. A `#/responses/…`
  * ref of an operation is inlined, so it gets that operation's media types; a remote or dangling one stays and is "not
  * evaluated" when used. `definitions` stay where they are, so `#/definitions/…` refs resolve unchanged.
  */
@@ -272,7 +272,7 @@ function fromSwagger2(doc) {
             if (!isObj(op) || !isObj(op.responses))
                 continue;
             const media = list(op.produces) ?? globalMedia;
-            op.responses = Object.fromEntries(Object.entries(op.responses).map(([k, r]) => [k, toContent(r, media, m === 'head' || BODYLESS.has(k))]));
+            op.responses = Object.fromEntries(Object.entries(op.responses).map(([k, r]) => [k, toContent(r, media, bodyless(m, k))]));
         }
     }
 }
@@ -322,11 +322,14 @@ function indexOps(ops) {
  */
 function matchOp(spec, method, p) {
     const g = spec.groups.get(method) ?? spec.any;
-    let lit = g.literal.get(p);
-    if (p.length > 1 && p.endsWith('/')) {
-        const alt = g.literal.get(p.slice(0, -1));
-        if (alt && (!lit || alt.index < lit.index))
-            lit = alt;
+    let lit;
+    if (g.literal.size) {
+        lit = g.literal.get(p);
+        if (p.length > 1 && p.endsWith('/')) {
+            const alt = g.literal.get(p.slice(0, -1));
+            if (alt && (!lit || alt.index < lit.index))
+                lit = alt;
+        }
     }
     for (const o of g.patterns) {
         if (lit && o.index > lit.index)
@@ -439,7 +442,12 @@ function readStable(file) {
  */
 const loaded = new Map();
 let loadedBytes = 0;
-function remember(key, entry) {
+/**
+ * Adds an entry and drops the least recently used ones over the bounds, never one of `pinned`: the contracts of the
+ * configuration being loaded. A configuration larger than the bounds is kept whole (it is the user's own list), so the
+ * next session reuses all of it instead of evicting its own contracts one by one.
+ */
+function remember(key, entry, pinned) {
     const old = loaded.get(key);
     if (old) {
         loaded.delete(key);
@@ -450,13 +458,13 @@ function remember(key, entry) {
     for (const [k, e] of loaded) {
         if (loaded.size <= CACHE_ENTRIES && loadedBytes <= CACHE_BYTES)
             break;
-        if (k === key)
+        if (pinned.has(k))
             continue;
         loaded.delete(k);
         loadedBytes -= e.bytes;
     }
 }
-function loadSpec(c, baseDir) {
+function loadSpec(c, baseDir, pinned) {
     let file;
     let base = '';
     let escaped = 0;
@@ -486,6 +494,7 @@ function loadSpec(c, baseDir) {
         return 'path resolves outside the allowed directory';
     }
     const key = JSON.stringify([real, c.spec, c.origin ?? null, c.basePath ?? null]);
+    pinned.add(key);
     let read;
     try {
         const st = statSync(real);
@@ -507,7 +516,7 @@ function loadSpec(c, baseDir) {
     if (typeof read === 'string')
         return read; // not remembered: the next session tries again
     const result = build(c, read.text);
-    remember(key, { stamp: read.stamp, result, bytes: typeof result === 'string' ? 0 : read.stamp.size });
+    remember(key, { stamp: read.stamp, result, bytes: typeof result === 'string' ? 0 : read.stamp.size }, pinned);
     return result;
 }
 class Checker {
@@ -523,15 +532,22 @@ class Checker {
             return m.hit;
         const method = rec.method.toLowerCase();
         let hit;
+        let blocked;
         for (const spec of this.specs) {
             if (spec.origin ? spec.origin !== rec.origin : !rec.firstParty)
                 continue;
             const op = matchOp(spec, method, rec.path);
-            if (op) {
-                hit = { spec, op };
-                break;
+            if (!op)
+                continue;
+            // an unresolved path item stops its own contract's templates; a later contract that defines the path still applies
+            if (op.unresolved) {
+                blocked ??= { spec, op };
+                continue;
             }
+            hit = { spec, op };
+            break;
         }
+        hit ??= blocked;
         this.memo.set(rec, { method: rec.method, path: rec.path, origin: rec.origin, firstParty: rec.firstParty, hit });
         return hit;
     }
@@ -647,6 +663,9 @@ class Checker {
         // the validator is shared by every session: it keeps nothing of this response (its errors name response keys)
         finally {
             validate.errors = null;
+            if (c.subs)
+                for (const f of c.subs)
+                    f.errors = null;
         }
         if (!errors.length)
             return { matched: true, issues: [] };
@@ -673,7 +692,18 @@ function compile(spec, schema, pointer) {
                 return { notEvaluated: `unsupported schema: ${short(ajv.errorsText(ajv.errors, { dataVar: 'schema' }))}` };
         }
         // pointer segments are URI-encoded for the fragment (path templates contain braces); "~0" / "~1" stay as they are
-        return { validate: ajv.compile({ $ref: `${DOC_KEY}#${pointer.split('/').map(encodeURIComponent).join('/')}` }) };
+        const validate = ajv.compile({ $ref: `${DOC_KEY}#${pointer.split('/').map(encodeURIComponent).join('/')}` });
+        // A referenced schema that is not inlined is compiled into a function of its own, which keeps the errors of its last
+        // call. Its schema object is one of `targets`, so the functions this validator calls can be listed exactly.
+        const reach = new Set(targets);
+        const subs = new Set();
+        for (const env of [validate.schemaEnv, ajv.schemas[DOC_KEY]]) {
+            for (const r of Object.values(env?.refs ?? {})) {
+                if (typeof r?.validate === 'function' && r.validate !== validate && reach.has(r.schema))
+                    subs.add(r.validate);
+            }
+        }
+        return { validate, subs: [...subs] };
     }
     catch (e) {
         if (e instanceof RemoteRefError)
@@ -729,10 +759,11 @@ export function loadContracts(contracts, baseDir) {
     const warnings = [];
     const unavailable = [];
     const specs = [];
+    const pinned = new Set();
     for (const c of contracts ?? []) {
         let res;
         try {
-            res = loadSpec(c, baseDir);
+            res = loadSpec(c, baseDir, pinned);
         }
         catch (e) {
             res = `cannot be loaded (${short(e)})`;
@@ -742,8 +773,13 @@ export function loadContracts(contracts, baseDir) {
             unavailable.push({ spec: c.spec, reason: res });
             continue;
         }
+        const blocked = res.ops.filter((o) => o.unresolved);
         if (!res.ops.length)
             warnings.push(`contract "${c.spec}": no operations found`);
+        else if (blocked.length === res.ops.length) {
+            const n = `${blocked.length} path item${blocked.length === 1 ? '' : 's'}`;
+            warnings.push(`contract "${c.spec}": no operations found (${blocked.every((o) => o.unresolved === REMOTE_REF) ? `${n} behind a remote $ref, which is not resolved` : `${n} whose $ref cannot be resolved`})`);
+        }
         specs.push(res);
     }
     if (!specs.length)

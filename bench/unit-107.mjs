@@ -117,6 +117,35 @@ test('FQA-27: one unusable contract next to a valid one: the valid one works, th
 
 // ---------------------------------------------------------------- FQA-29: Swagger media types without a schema
 
+test('FQA-27: a remote path item blocks only its own contract; a later contract that defines the path still checks it', () => {
+  const byId = (required) => ({ get: { responses: { 200: { description: 'one', content: json({ type: 'object', required: [required] }) } } } });
+  const { base } = project({
+    'gateway.json': { openapi: '3.0.3', info, paths: { '/users/{id}': { $ref: 'users.yaml#/paths/~1users~1{id}' }, '/health': { $ref: 'ops.yaml#/health' } } },
+    'users.json': { openapi: '3.0.3', info, paths: { '/users/{id}': byId('name') } },
+  });
+  const { checker, warnings } = loadContracts([{ spec: 'gateway.json' }, { spec: 'users.json' }], base);
+  assert.deepEqual(warnings, ['contract "gateway.json": no operations found (2 path items behind a remote $ref, which is not resolved)']);
+  // 1.0.6 skipped the remote item, so users.json checked the path; it still does
+  assert.match(checker.checkBody(rec('GET', '/users/7', 200), {}).issues[0].message, /required property 'name'/);
+  // a path that only the remote item knows stays "not evaluated"
+  assert.deepEqual(checker.checkResponse(rec('GET', '/health', 200)), { matched: true, issues: [], notEvaluated: 'remote $ref is not resolved' });
+});
+
+test('FQA-27: a contract whose path items are all remote says so when it is loaded', () => {
+  const r = one({ openapi: '3.0.3', info, paths: { '/users': { $ref: './paths/users.yaml' }, '/orders': { $ref: './paths/orders.yaml' } } });
+  assert.deepEqual(r.warnings, ['contract "api.json": no operations found (2 path items behind a remote $ref, which is not resolved)']);
+  assert.ok(r.checker);
+});
+
+test('FQA-29: Swagger redirects without a schema declare no media type', () => {
+  const { checker } = one({ swagger: '2.0', info, produces: ['application/json'],
+    paths: { '/old': { get: { responses: { 301: { description: 'moved' }, 302: { description: 'found' }, 200: { description: 'ok' } } } } } });
+  const media = (status, contentType) => checker.checkResponse(rec('GET', '/old', status, { contentType })).issues.filter((i) => i.kind === 'media').length;
+  assert.equal(media(302, 'text/plain; charset=utf-8'), 0);
+  assert.equal(media(301, 'text/html'), 0);
+  assert.equal(media(200, 'text/html'), 1); // a 200 without a schema still keeps its declared media type
+});
+
 test('FQA-29: Swagger responses without a JSON schema keep their declared media types; the body is never read for them', () => {
   const sharedGone = { $ref: '#/responses/Gone' };
   const { checker, warnings } = one({
@@ -269,20 +298,51 @@ test('FQA-26: sessions sharing one compiled schema get independent results, and 
   assert.ok(results.every(([bad, n]) => (bad ? n === 1 : n === 0)), JSON.stringify(results));
   // the last check of all fails, so its errors would still be on the validator
   assert.equal(lanes[1].checkBody(rec('GET', '/x', 200), { id: 1, [CANARY]: 'last' }).issues.length, 1);
-  // after the checks, the shared compiled validator holds no errors from the last response
-  for (const v of lanes[0].specs[0].validators.values()) assert.equal(v.validate?.errors ?? null, null);
+  // after the checks, no compiled function of the shared contract holds errors of the last response: the validator and
+  // every function Ajv compiled for a referenced schema (each keeps its own `.errors`, which name response keys)
+  const spec = lanes[0].specs[0];
+  const fns = [...spec.validators.values()].map((v) => v.validate).filter(Boolean);
+  const envs = [spec.ajv.schemas['fastqa-contract'], ...fns.map((f) => f.schemaEnv)].filter(Boolean);
+  for (const env of envs) for (const r of Object.values(env.refs ?? {})) if (typeof r?.validate === 'function') fns.push(r.validate);
+  assert.ok(fns.length >= 2, `the recursive schema is compiled into functions of its own (${fns.length})`);
+  for (const f of fns) {
+    assert.equal(f.errors ?? null, null);
+    assert.ok(!JSON.stringify(f.errors ?? null).includes(CANARY));
+  }
+});
+
+test('FQA-26: a configuration with more contracts than the cache holds is still reused whole', () => {
+  const files = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`c${i}.json`, small('object')]));
+  const { base } = project(files);
+  const config = Object.keys(files).map((spec) => ({ spec, basePath: `/${spec}` }));
+  const first = loadContracts(config, base).checker.specs;
+  const second = loadContracts(config, base).checker.specs;
+  assert.equal(second.length, 12);
+  second.forEach((s, i) => assert.equal(s, first[i], `contract ${i} parsed again`));
+  // over the size budget within one configuration: five 4 MB documents
+  const big = JSON.stringify({ ...genContract({ ops: 50 }), info: { title: 't', version: '1', description: 'x'.repeat(4_000_000) } });
+  const b = project(Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`big${i}.json`, big])));
+  const cfg = Array.from({ length: 5 }, (_, i) => ({ spec: `big${i}.json` }));
+  const one = loadContracts(cfg, b.base).checker.specs;
+  loadContracts(cfg, b.base).checker.specs.forEach((s, i) => assert.equal(s, one[i], `big contract ${i} parsed again`));
 });
 
 // ---------------------------------------------------------------- FQA-25: indexed lookup, same answers as the ordered scan
 
-/** The 1.0.6 matcher, as a test oracle only: first bound/first-party spec in order, first operation in sorted order. */
+/**
+ * The 1.0.6 matcher, as a test oracle only: first bound/first-party spec in order, first operation in sorted order.
+ * Plus 1.0.7's blockers ('*', an unresolved path item): they end the search in their own spec, and are the answer only
+ * when no later spec matches.
+ */
 function oracle(checker, r) {
+  let blocked;
   for (const spec of checker.specs) {
     if (spec.origin ? spec.origin !== r.origin : !r.firstParty) continue;
     const op = spec.ops.find((o) => (o.method === r.method.toLowerCase() || o.method === '*') && o.regex.test(r.path));
+    if (op?.unresolved) { blocked ??= { spec, op }; continue; }
     if (op) return { spec, op };
   }
-  return undefined;
+  return blocked;
 }
 
 test('FQA-25: indexed lookup returns the same operation as the ordered scan, for every kind of path', () => {

@@ -102,7 +102,8 @@ interface Operation {
 }
 /** Operations of one method: literal templates by their text, the others in match order. */
 interface Group { literal: Map<string, Operation>; patterns: Operation[] }
-interface Compiled { validate?: ValidateFunction; notEvaluated?: string }
+/** `subs`: the functions Ajv compiled for schemas the validator references; each keeps the `.errors` of its last call. */
+interface Compiled { validate?: ValidateFunction; subs?: ValidateFunction[]; notEvaluated?: string }
 interface Spec {
   origin?: string;
   doc: any;
@@ -227,15 +228,15 @@ function swaggerNullable(node: unknown, walk: Walk, depth = 1) {
   for (const v of Object.values(o)) swaggerNullable(v, walk, depth + 1);
 }
 
-/** Statuses that have no body: a Content-Type on them describes nothing. */
-const BODYLESS = new Set(['204', '205', '304']);
+/** Responses whose Content-Type describes no documented body: no content (204, 205), redirects and 304, HEAD. */
+const bodyless = (method: string, key: string) => method === 'head' || key === '204' || key === '205' || key.startsWith('3');
 
 /**
  * Swagger 2.0 responses -> the OpenAPI 3.0 shape the checker reads, in place on the private copy. A response `schema`
  * moves under `content`, once per media type the operation `produces` (its own list, else the global one). With none
  * declared it goes under `*\/*`: a JSON body is still checked, and no media type is reported. A response without a
  * JSON schema (none, or `type: file`) keeps the declared media types without a schema: the Content-Type is checked,
- * the body is never read. A response without a body (204, 205, 304, HEAD) declares no media type. A `#/responses/…`
+ * the body is never read. A response without a body or a redirect (204, 205, 3xx, HEAD) declares none. A `#/responses/…`
  * ref of an operation is inlined, so it gets that operation's media types; a remote or dangling one stays and is "not
  * evaluated" when used. `definitions` stay where they are, so `#/definitions/…` refs resolve unchanged.
  */
@@ -260,7 +261,7 @@ function fromSwagger2(doc: Record<string, any>) {
       const op = item[m];
       if (!isObj(op) || !isObj(op.responses)) continue;
       const media = list(op.produces) ?? globalMedia;
-      op.responses = Object.fromEntries(Object.entries(op.responses).map(([k, r]) => [k, toContent(r, media, m === 'head' || BODYLESS.has(k))]));
+      op.responses = Object.fromEntries(Object.entries(op.responses).map(([k, r]) => [k, toContent(r, media, bodyless(m, k))]));
     }
   }
 }
@@ -298,10 +299,13 @@ function indexOps(ops: Operation[]): { groups: Map<string, Group>; any: Group } 
  */
 function matchOp(spec: Spec, method: string, p: string): Operation | undefined {
   const g = spec.groups.get(method) ?? spec.any;
-  let lit = g.literal.get(p);
-  if (p.length > 1 && p.endsWith('/')) {
-    const alt = g.literal.get(p.slice(0, -1));
-    if (alt && (!lit || alt.index < lit.index)) lit = alt;
+  let lit: Operation | undefined;
+  if (g.literal.size) {
+    lit = g.literal.get(p);
+    if (p.length > 1 && p.endsWith('/')) {
+      const alt = g.literal.get(p.slice(0, -1));
+      if (alt && (!lit || alt.index < lit.index)) lit = alt;
+    }
   }
   for (const o of g.patterns) {
     if (lit && o.index > lit.index) break;
@@ -367,7 +371,7 @@ function build(c: { origin?: string; spec: string; basePath?: string }, text: st
   }
 }
 
-/** What identifies one version of a file: replaced (inode), rewritten (ctime, which no tool can set back), resized. */
+/** What identifies one version of a file: replaced (inode), rewritten (ctime, which copy and archive tools do not set back), resized. */
 interface Stamp { dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number }
 const stampOf = (s: Stats): Stamp => ({ dev: s.dev, ino: s.ino, size: s.size, mtimeMs: s.mtimeMs, ctimeMs: s.ctimeMs });
 const sameStamp = (a: Stamp, b: Stamp) => a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
@@ -399,18 +403,23 @@ function readStable(file: string): { text: string; stamp: Stamp } | string {
 const loaded = new Map<string, { stamp: Stamp; result: Spec | string; bytes: number }>();
 let loadedBytes = 0;
 
-function remember(key: string, entry: { stamp: Stamp; result: Spec | string; bytes: number }) {
+/**
+ * Adds an entry and drops the least recently used ones over the bounds, never one of `pinned`: the contracts of the
+ * configuration being loaded. A configuration larger than the bounds is kept whole (it is the user's own list), so the
+ * next session reuses all of it instead of evicting its own contracts one by one.
+ */
+function remember(key: string, entry: { stamp: Stamp; result: Spec | string; bytes: number }, pinned: Set<string>) {
   const old = loaded.get(key);
   if (old) { loaded.delete(key); loadedBytes -= old.bytes; }
   loaded.set(key, entry); loadedBytes += entry.bytes;
   for (const [k, e] of loaded) {
     if (loaded.size <= CACHE_ENTRIES && loadedBytes <= CACHE_BYTES) break;
-    if (k === key) continue;
+    if (pinned.has(k)) continue;
     loaded.delete(k); loadedBytes -= e.bytes;
   }
 }
 
-function loadSpec(c: { origin?: string; spec: string; basePath?: string }, baseDir: string): Spec | string {
+function loadSpec(c: { origin?: string; spec: string; basePath?: string }, baseDir: string, pinned: Set<string>): Spec | string {
   let file: string | undefined; let base = ''; let escaped = 0;
   const bases = [baseDir, path.dirname(baseDir)];
   for (const b of bases) {
@@ -422,6 +431,7 @@ function loadSpec(c: { origin?: string; spec: string; basePath?: string }, baseD
   let real: string;
   try { real = realpathSync(file); inside(realpathSync(base), real); } catch { return 'path resolves outside the allowed directory'; }
   const key = JSON.stringify([real, c.spec, c.origin ?? null, c.basePath ?? null]);
+  pinned.add(key);
   let read: { text: string; stamp: Stamp } | string;
   try {
     const st = statSync(real);
@@ -435,7 +445,7 @@ function loadSpec(c: { origin?: string; spec: string; basePath?: string }, baseD
   }
   if (typeof read === 'string') return read; // not remembered: the next session tries again
   const result = build(c, read.text);
-  remember(key, { stamp: read.stamp, result, bytes: typeof result === 'string' ? 0 : read.stamp.size });
+  remember(key, { stamp: read.stamp, result, bytes: typeof result === 'string' ? 0 : read.stamp.size }, pinned);
   return result;
 }
 
@@ -452,12 +462,16 @@ class Checker implements ContractChecker {
     const m = this.memo.get(rec);
     if (m && m.method === rec.method && m.path === rec.path && m.origin === rec.origin && m.firstParty === rec.firstParty) return m.hit;
     const method = rec.method.toLowerCase();
-    let hit: Hit | undefined;
+    let hit: Hit | undefined; let blocked: Hit | undefined;
     for (const spec of this.specs) {
       if (spec.origin ? spec.origin !== rec.origin : !rec.firstParty) continue;
       const op = matchOp(spec, method, rec.path);
-      if (op) { hit = { spec, op }; break; }
+      if (!op) continue;
+      // an unresolved path item stops its own contract's templates; a later contract that defines the path still applies
+      if (op.unresolved) { blocked ??= { spec, op }; continue; }
+      hit = { spec, op }; break;
     }
+    hit ??= blocked;
     this.memo.set(rec, { method: rec.method, path: rec.path, origin: rec.origin, firstParty: rec.firstParty, hit });
     return hit;
   }
@@ -542,7 +556,7 @@ class Checker implements ContractChecker {
     try { if (!validate(json)) errors = validate.errors ?? []; }
     catch (e) { return { matched: true, issues: [], notEvaluated: `unsupported schema: ${short(e)}` }; }
     // the validator is shared by every session: it keeps nothing of this response (its errors name response keys)
-    finally { validate.errors = null; }
+    finally { validate.errors = null; if (c.subs) for (const f of c.subs) f.errors = null; }
     if (!errors.length) return { matched: true, issues: [] };
     return { matched: true, issues: [schemaIssue(h, res.key, errors, json)] };
   }
@@ -569,7 +583,17 @@ function compile(spec: Spec, schema: unknown, pointer: string): Compiled {
       if (!ajv.validateSchema(s as any)) return { notEvaluated: `unsupported schema: ${short(ajv.errorsText(ajv.errors, { dataVar: 'schema' }))}` };
     }
     // pointer segments are URI-encoded for the fragment (path templates contain braces); "~0" / "~1" stay as they are
-    return { validate: ajv.compile({ $ref: `${DOC_KEY}#${pointer.split('/').map(encodeURIComponent).join('/')}` }) };
+    const validate = ajv.compile({ $ref: `${DOC_KEY}#${pointer.split('/').map(encodeURIComponent).join('/')}` });
+    // A referenced schema that is not inlined is compiled into a function of its own, which keeps the errors of its last
+    // call. Its schema object is one of `targets`, so the functions this validator calls can be listed exactly.
+    const reach = new Set(targets);
+    const subs = new Set<ValidateFunction>();
+    for (const env of [validate.schemaEnv, ajv.schemas[DOC_KEY]]) {
+      for (const r of Object.values(env?.refs ?? {}) as any[]) {
+        if (typeof r?.validate === 'function' && r.validate !== validate && reach.has(r.schema)) subs.add(r.validate);
+      }
+    }
+    return { validate, subs: [...subs] };
   } catch (e) {
     if (e instanceof RemoteRefError) return { notEvaluated: REMOTE_REF };
     return { notEvaluated: `unsupported schema: ${short(e)}` };
@@ -621,11 +645,17 @@ export function loadContracts(contracts: Config['contracts'], baseDir: string): 
   const warnings: string[] = [];
   const unavailable: { spec: string; reason: string }[] = [];
   const specs: Spec[] = [];
+  const pinned = new Set<string>();
   for (const c of contracts ?? []) {
     let res: Spec | string;
-    try { res = loadSpec(c, baseDir); } catch (e) { res = `cannot be loaded (${short(e)})`; }
+    try { res = loadSpec(c, baseDir, pinned); } catch (e) { res = `cannot be loaded (${short(e)})`; }
     if (typeof res === 'string') { warnings.push(`contract "${c.spec}": ${res}`); unavailable.push({ spec: c.spec, reason: res }); continue; }
+    const blocked = res.ops.filter((o) => o.unresolved);
     if (!res.ops.length) warnings.push(`contract "${c.spec}": no operations found`);
+    else if (blocked.length === res.ops.length) {
+      const n = `${blocked.length} path item${blocked.length === 1 ? '' : 's'}`;
+      warnings.push(`contract "${c.spec}": no operations found (${blocked.every((o) => o.unresolved === REMOTE_REF) ? `${n} behind a remote $ref, which is not resolved` : `${n} whose $ref cannot be resolved`})`);
+    }
     specs.push(res);
   }
   if (!specs.length) return { warnings, unavailable };
