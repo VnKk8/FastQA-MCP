@@ -14,15 +14,15 @@ import type { Finding, Observation, RequestRecord } from '../observation/types.j
 import { SEVERITIES } from '../observation/types.js';
 import { describeConfig, type Config } from '../config.js';
 import { FLOW_DIR, rel, writeAtomic } from '../dirs.js';
-import { md, redactor } from '../privacy/redact.js';
+import { md, type Redactor } from '../privacy/redact.js';
 
 const RUN_ID = /^\d{8}T\d{6}Z-[0-9a-f]{8}$/;
 const FINDING_ID = /^F-\d{3,6}$/;
 export const sessionsDir = () => path.join(FLOW_DIR(), 'sessions');
 export const sessionDir = (obs: Observer) => path.join(sessionsDir(), obs.runId);
-/** Serialization boundary: every line is sanitized again with everything the redactor has learned by now. */
-const line = (v: unknown) => JSON.stringify(redactor.deep(v)) + '\n';
-const pretty = (v: unknown) => JSON.stringify(redactor.deep(v), null, 2) + '\n';
+/** Serialization boundary: every line is sanitized again with everything the session's redactor has learned by now. */
+const line = (v: unknown, r: Redactor) => JSON.stringify(r.deep(v)) + '\n';
+const pretty = (v: unknown, r: Redactor) => JSON.stringify(r.deep(v), null, 2) + '\n';
 
 export interface BundleExtra {
   flow?: string;
@@ -51,7 +51,7 @@ export class BundleStream implements ObserverSink {
         this.stream = createWriteStream(path.join(dir, 'observations.jsonl'), { flags: 'a' });
         this.stream.on('error', () => { this.failed = true; });
       }
-      const l = line(e);
+      const l = line(e, this.obs.redactor);
       if (this.bytes + l.length > this.budget) { this.skipped++; return; }
       this.stream.write(l); this.bytes += l.length; this.written++;
     } catch { this.failed = true; }
@@ -144,9 +144,9 @@ export async function writeBugDraft(obs: Observer, findingId: string, extra: Bun
   const f = obs.quality.findings.find((x) => x.id === findingId);
   if (!f) return undefined;
   const dir = path.join(sessionDir(obs), 'evidence', f.id);
-  const markdown = redactor.text(bugMarkdown(obs, f, extra));
+  const markdown = obs.redactor.text(bugMarkdown(obs, f, extra));
   await writeAtomic(path.join(dir, 'finding.md'), markdown);
-  await writeAtomic(path.join(dir, 'network.json'), pretty({ schemaVersion: 1, finding: f.id, requests: networkOf(obs, f) }));
+  await writeAtomic(path.join(dir, 'network.json'), pretty({ schemaVersion: 1, finding: f.id, requests: networkOf(obs, f) }, obs.redactor));
   return { file: path.join(dir, 'finding.md'), markdown };
 }
 
@@ -168,7 +168,7 @@ export async function writeBundle(obs: Observer, extra: BundleExtra = {}): Promi
   } else {
     const out: string[] = [];
     for (const e of obs.store.all()) {
-      const l = line(e);
+      const l = line(e, obs.redactor);
       if (obsBytes + l.length > budget * 0.8) { truncation.push(`observations.jsonl: stopped at ${obsLines} events (artifacts.maxBytesPerRun)`); break; }
       out.push(l); obsBytes += l.length; obsLines++;
     }
@@ -179,12 +179,12 @@ export async function writeBundle(obs: Observer, extra: BundleExtra = {}): Promi
   await writeAtomic(path.join(dir, 'actions.jsonl'), obs.actions.actions.map((a) => line({
     actionId: a.actionId, batchId: a.batchId, batchKind: batches.get(a.batchId)?.kind, scope: batches.get(a.batchId)?.scope, index: a.index, do: a.do, label: a.label,
     ok: a.ok, pageId: a.pageId, startedMs: Math.round(a.startedMs), endedMs: a.endedMs === undefined ? undefined : Math.round(a.endedMs), requests: a.requests,
-  })).join(''));
-  await writeAtomic(path.join(dir, 'findings.json'), pretty({ schemaVersion: 1, sessionId: obs.sessionId, runId: obs.runId, note: 'Candidates are leads to verify, not confirmed defects.', findingsNotKept: obs.quality.findingsDropped, findings: obs.quality.findings }));
+  }, obs.redactor)).join(''));
+  await writeAtomic(path.join(dir, 'findings.json'), pretty({ schemaVersion: 1, sessionId: obs.sessionId, runId: obs.runId, note: 'Candidates are leads to verify, not confirmed defects.', findingsNotKept: obs.quality.findingsDropped, findings: obs.quality.findings }, obs.redactor));
   const files: Record<string, unknown> = { actions: 'actions.jsonl', observations: 'observations.jsonl', findings: 'findings.json', observationEvents: obsLines, bytes: obsBytes };
   if (extra.discovery) {
-    await writeAtomic(path.join(dir, 'discovery', 'endpoints.json'), pretty(extra.discovery.endpoints));
-    await writeAtomic(path.join(dir, 'discovery', 'journeys.json'), pretty(extra.discovery.journeys));
+    await writeAtomic(path.join(dir, 'discovery', 'endpoints.json'), pretty(extra.discovery.endpoints, obs.redactor));
+    await writeAtomic(path.join(dir, 'discovery', 'journeys.json'), pretty(extra.discovery.journeys, obs.redactor));
     files.discovery = ['discovery/endpoints.json', 'discovery/journeys.json'];
   }
   const drafts: string[] = [];
@@ -194,7 +194,7 @@ export async function writeBundle(obs: Observer, extra: BundleExtra = {}): Promi
   }
   files.bugDrafts = drafts; files.truncation = truncation;
   // the manifest goes last and atomically: its presence means the bundle is complete
-  await writeAtomic(path.join(dir, 'summary.json'), pretty(summaryOf(obs, extra, files)));
+  await writeAtomic(path.join(dir, 'summary.json'), pretty(summaryOf(obs, extra, files), obs.redactor));
   await cleanupSessions(cfg, obs.runId).catch(() => {});
   return dir;
 }

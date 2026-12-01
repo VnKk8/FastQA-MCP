@@ -24,14 +24,18 @@ export function explainFinding(obs, f) {
     }
     return e;
 }
-/** " · 2/2 assertions passed", " · 1 of 3 assertions failed" or " · no assertions": steps that ran are not a verified result. */
+/**
+ * " · 2/2 assertions passed", " · 1 of 3 assertions failed", " · 1/1 assertion passed, 2 not run" or " · no assertions":
+ * steps that ran are not a verified result, and assertions after a failed step are neither passed nor failed.
+ */
 export function assertionNote(a) {
     if (!a)
         return '';
     const n = a.passed + a.failed;
+    const skipped = a.notRun ? `${n ? ', ' : ' · '}${a.notRun} not run` : '';
     if (!n)
-        return ' · no assertions';
-    return a.failed ? ` · ${a.failed} of ${n} assertion${n === 1 ? '' : 's'} failed` : ` · ${a.passed}/${n} assertion${n === 1 ? '' : 's'} passed`;
+        return a.notRun ? ` · no assertion ran (${a.notRun} not run)` : ' · no assertions';
+    return (a.failed ? ` · ${a.failed} of ${n} assertion${n === 1 ? '' : 's'} failed` : ` · ${a.passed}/${n} assertion${n === 1 ? '' : 's'} passed`) + skipped;
 }
 export function summarize(obs, o = {}) {
     const live = obs.coverage();
@@ -43,7 +47,7 @@ export function summarize(obs, o = {}) {
         const policy = { outcome: 'not_enforced', failing: [], reasons: [] };
         return { policy, fresh: [], text: '', block: { status: 'not_evaluated', policyOutcome: 'not_enforced', coverage: 'disabled', observedRequests: 0, pendingRequests: 0, droppedEvents: 0, newCount: 0, recurringCount: 0, moreAvailable: false, infoCount: 0, rulesNotEvaluated: 0, findings: [] } };
     }
-    const { fresh, recurring } = q.takeNew();
+    const { fresh, recurring, expected } = q.takeNew();
     const again = new Set(recurring.map((f) => f.id));
     const visible = (f) => sevRank(f.severity) >= sevRank('low');
     const shown = [...fresh, ...recurring].filter(visible).sort(byImportance);
@@ -60,7 +64,7 @@ export function summarize(obs, o = {}) {
         status: shown.length ? 'findings' : state === 'partial' ? 'partial' : 'clean',
         policyOutcome: policy.outcome, coverage: state,
         observedRequests: observed, pendingRequests: pending, droppedEvents: live.dropped,
-        newCount: nNew, recurringCount: nAgain, highestSeverity: shown[0]?.severity, moreAvailable: shown.length > inline.length,
+        newCount: nNew, recurringCount: nAgain, ...(expected.length ? { expectedCount: expected.length } : {}), highestSeverity: shown[0]?.severity, moreAvailable: shown.length > inline.length,
         infoCount: info, rulesNotEvaluated: q.notEvaluated.size,
         findings: inline.map((f) => ({ id: f.id, ruleId: f.ruleId, severity: f.severity, confidence: f.confidence, summary: f.title, association: f.association, evidenceIds: f.evidenceIds.slice(-4), occurrences: f.occurrences, late: f.late, again: again.has(f.id) || undefined, explanation: why.get(f.id), requestIds: f.requestIds.slice(-4) })),
         ...(o.assertions ? { assertions: o.assertions } : {}),
@@ -68,6 +72,11 @@ export function summarize(obs, o = {}) {
     const tail = [`${plural(observed, 'request')} observed`];
     if (state === 'partial')
         tail.push(`coverage partial (${[pending ? `${pending} pending` : '', live.dropped ? `${live.dropped} events dropped` : ''].filter(Boolean).join(', ')})`);
+    // a negative test that failed as asserted is a passed check, not a lead: said as such, with what failed
+    if (expected.length) {
+        const ep = expected[0].endpoint;
+        tail.push(`${plural(expected.length, 'expected failure')} (${ep ? `${ep.status ?? ''} ${ep.method} ${ep.route}`.trim() : expected[0].ruleId}${expected.length > 1 ? `, +${expected.length - 1} more` : ''}; asserted, not a lead)`);
+    }
     if (info)
         tail.push(`${info} info`);
     if (q.notEvaluated.size)

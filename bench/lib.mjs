@@ -54,7 +54,7 @@ export async function rawServer({ env = {}, prefix = 'fq-raw-' } = {}) {
   await ready;
   write(notify('notifications/initialized'));
   const close = async () => { const p = answer('close'); write(tool('close', 'close')); await p; child.stdin.end(); };
-  return { dir, order, answer, tool, notify, write, textOf, close };
+  return { dir, order, answer, tool, notify, write, textOf, close, child };
 }
 
 export function suite(title) {

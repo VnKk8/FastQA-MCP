@@ -2,8 +2,8 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { Session, type RecordedStep } from './session.js';
 import { runBatch, finalize } from './exec.js';
-import { FLOW_DIR, safe, rel, writeAtomic, pruneScreenshots } from './dirs.js';
-import { redactor } from './privacy/redact.js';
+import { FLOW_DIR, safe, rel, writeAtomic, writeNew, pruneScreenshots } from './dirs.js';
+import { redactor, Redactor } from './privacy/redact.js';
 import { exportBundle } from './services.js';
 import { findConsentButton, COOKIE_WAIT_MS } from './cookies.js';
 import { uploadFiles, UPLOAD_MAX_BYTES } from './upload.js';
@@ -28,17 +28,18 @@ export interface Flow {
   steps: RecordedStep[];
 }
 
-export async function saveFlow(name: string, steps: RecordedStep[]): Promise<string> {
+export async function saveFlow(name: string, steps: RecordedStep[], r: Redactor = redactor, o: { exclusive?: boolean } = {}): Promise<string> {
   const p = flowPath(name);
   // A secret the user supplied through a {{placeholder}} goes back to that placeholder: the file stays replayable and
   // holds no secret. Each string is cleaned before serialization; values learned from the page never rewrite a flow.
   // Nested values (the recorded identity of an element, say) are cleaned the same way, at any depth.
-  const clean = (v: unknown, depth = 0): unknown => (typeof v === 'string' ? redactor.knownOnly(v)
+  const clean = (v: unknown, depth = 0): unknown => (typeof v === 'string' ? r.knownOnly(v)
     : Array.isArray(v) ? v.map((x) => clean(x, depth + 1))
     : v && typeof v === 'object' && depth < 8 ? Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined).map(([k, x]) => [k, clean(x, depth + 1)]))
     : v);
   const flow: Flow = { name, created: new Date().toISOString(), schema: 2, steps: steps.map((s) => clean(s) as RecordedStep) };
-  await writeAtomic(p, JSON.stringify(flow, null, 2));
+  // exclusive (FQA-21): never replaces a flow file that exists, also not one another process creates at the same moment
+  if (o.exclusive) await writeNew(p, JSON.stringify(flow, null, 2)); else await writeAtomic(p, JSON.stringify(flow, null, 2));
   return p;
 }
 
@@ -82,6 +83,8 @@ export interface RunOptions {
   role?: string; env?: string;
   /** the behaviour references, read once per suite (internal) */
   behaviour?: BehaviourFile | null;
+  /** cancellation of the tool call that started the runs: no new flow starts, a running one stops at its next step */
+  signal?: AbortSignal;
 }
 /** Upper bound of --workers: contexts share one browser process and one machine. */
 export const MAX_WORKERS = 8;
@@ -93,6 +96,9 @@ export const recentRuns: Observer[] = [];
 export async function runFlow(name: string, vars: Record<string, string> = {}, shared?: Session, opts: RunOptions = {}): Promise<FlowRun> {
   const flow = await loadFlow(name);
   const s = new Session();
+  // every run has its own privacy state: the secrets bound or learned in one run never rewrite another's output (FQA-17)
+  s.redactor = new Redactor();
+  s.signal = opts.signal;
   s.mode = opts.mode ?? shared?.mode;
   if (shared?.browser) s.browser = shared.browser; // reuse the running browser process, new context
   s.options = { bundle: opts.bundle, baseline: opts.baseline, env: opts.env };
@@ -124,7 +130,7 @@ export async function runFlow(name: string, vars: Record<string, string> = {}, s
   const ok = stepsOk && !policyFailed;
   if (!ok && s.page && !s.page.isClosed()) {
     try {
-      url = redactor.pageUrl(s.page.url());
+      url = s.redactor.pageUrl(s.page.url());
       if (s.cfg?.artifacts.screenshots !== false) {
         const buf = await s.page.screenshot({ type: 'jpeg', quality: 60, mask: s.maskLocators() });
         screenshot = buf.toString('base64');
@@ -139,14 +145,17 @@ export async function runFlow(name: string, vars: Record<string, string> = {}, s
   const evidence = [...ev.pageErrors.map((x) => 'pageerror: ' + x), ...ev.console.filter((x) => x.startsWith('[error]')), ...ev.failedRequests];
   const obs: Observer | undefined = s.obs;
   const findings = obs ? [...obs.quality.findings] : [];
+  // everything of the run that is text leaves it sanitized by the run's own redactor
+  const R = (x: string) => s.redactor.text(x);
   const run: FlowRun = {
-    name, flow: flow.name, ok, stepsOk, ms: Date.now() - t0, lines, failedAt, evidence, screenshot, shotFile, url, started,
+    name, flow: flow.name, ok, stepsOk, ms: Date.now() - t0, lines: lines.map(R), failedAt, evidence: evidence.map(R), screenshot, shotFile, url, started,
     sessionId: obs?.sessionId, runId: obs?.runId, quality: q?.block, policy: q?.policy, qualityText: q?.text,
     findings, findingLines: [], permissions: [...s.permissions], role: s.role, signature: sig, scope, baselineLines,
   };
   if (obs) {
     const { findingLine } = await import('./quality/summary.js');
-    run.findingLines = findings.filter((f) => f.status === 'candidate').map((f) => findingLine(obs, f));
+    run.findingLines = findings.filter((f) => f.status === 'candidate').map((f) => R(findingLine(obs, f)));
+    if (run.qualityText) run.qualityText = R(run.qualityText);
     recentRuns.push(obs); if (recentRuns.length > 5) recentRuns.shift();
     if (opts.bundle || s.cfg?.artifacts.enabled) {
       try {
@@ -316,7 +325,7 @@ function fastqa(page: import('@playwright/test').Page) {
  * Exports a flow as a Playwright Test spec. Network, error and accessibility assertions are executable (not comments).
  * A step that cannot be exported faithfully is listed in `parity.unsupported`; with strict=true the export is refused instead.
  */
-export async function exportFlow(name: string, strict = false): Promise<{ file: string; code: string; parity: ExportParity }> {
+export async function exportFlow(name: string, strict = false, r: Redactor = redactor): Promise<{ file: string; code: string; parity: ExportParity }> {
   const flow = await loadFlow(name);
   const parity: ExportParity = { executable: 0, unsupported: [], notExported: [
     'automatic QA findings and strict policy (fastqa replay only)',
@@ -339,7 +348,7 @@ export async function exportFlow(name: string, strict = false): Promise<{ file: 
   // the cookies and upload methods go in as the last members of the helper object, only when the flow uses them
   const extra = (flow.steps.some((s) => s.do === 'cookies') ? cookiesHelper() : '') + (flow.steps.some((s) => s.do === 'upload') ? uploadHelper() : '');
   const helper = extra ? HELPER.replace(/\n  \};\n\}\n$/, () => `\n${extra}  };\n}\n`) : HELPER;
-  const code = redactor.knownOnly(`import { test, expect } from '@playwright/test';
+  const code = r.knownOnly(`import { test, expect } from '@playwright/test';
 
 // Generated by fastqa-mcp from flow ${JSON.stringify(String(flow.name).replace(/[\r\n\u2028\u2029]+/g, ' '))} (${String(flow.created).replace(/[^\w:.+-]/g, '')})
 // Templated values read FASTQA_VAR_<name> environment variables.
@@ -385,6 +394,9 @@ export async function runSuite(names: string[], vars: Record<string, string>, da
   const asked = Math.floor(opts.workers ?? 1);
   const workers = process.env.FASTQA_CDP_URL ? 1 : Math.max(1, Math.min(MAX_WORKERS, asked, jobs.length || 1));
   const o2: RunOptions = { ...opts, behaviour: opts.baseline === 'check' ? readBehaviour() ?? null : undefined };
+  // the row label shows only values that are not secret by their column name or by privacy.secretKeys / secretVars
+  const { loadConfig: readConfig } = await import('./config.js');
+  const labels = new Redactor(); labels.configure(readConfig(FLOW_DIR(), opts.mode).privacy);
   const runs: FlowRun[] = new Array(jobs.length);
   let owner: Session | undefined;
   if (workers > 1 && !shared?.browser) { owner = new Session(); owner.mode = opts.mode; await owner.startBrowser(); }
@@ -393,11 +405,11 @@ export async function runSuite(names: string[], vars: Record<string, string>, da
   const work = async () => {
     for (;;) {
       const k = next++;
-      if (k >= jobs.length || failure) return;
+      if (k >= jobs.length || failure || opts.signal?.aborted) return;
       const { n, row, i } = jobs[k];
       try {
         const r = await runFlow(n, { ...vars, ...row }, host, o2);
-        if (dataset) r.name = `${n} [row ${i + 1}: ${Object.entries(row).filter(([key]) => !redactor.isSecretKey(key) && !/key|cc/i.test(key)).map(([, v]) => v).join(', ').slice(0, 40)}]`;
+        if (dataset) r.name = `${n} [row ${i + 1}: ${Object.entries(row).filter(([key]) => !labels.isSecretVar(key) && !/key|cc/i.test(key)).map(([, v]) => v).join(', ').slice(0, 40)}]`;
         runs[k] = r;
       } catch (e) { failure ??= e; } // e.g. a flow file that does not exist: running jobs finish, no new one starts
     }
@@ -405,6 +417,8 @@ export async function runSuite(names: string[], vars: Record<string, string>, da
   try { await Promise.all(Array.from({ length: workers }, work)); }
   finally { if (owner) await owner.close(); }
   if (failure) throw failure;
+  // a cancelled suite reports the flows that ran; the others never started
+  for (let k = 0; k < runs.length; k++) if (!runs[k]) runs[k] = { name: jobs[k].n, flow: jobs[k].n, ok: false, stepsOk: false, ms: 0, lines: ['✗ not run: the call was cancelled'], evidence: [], started: new Date().toISOString(), findings: [], findingLines: [], permissions: [] };
   const { writeReports } = await import('./report.js');
   const { loadConfig } = await import('./config.js');
   const files = await writeReports(runs, FLOW_DIR(), loadConfig(FLOW_DIR(), opts.mode).artifacts.maxReports);

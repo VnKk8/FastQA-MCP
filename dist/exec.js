@@ -35,9 +35,24 @@ export async function runBatch(session, steps, o) {
     const assertions = { passed: 0, failed: 0 };
     let ok = true;
     let failedAt;
+    let cancelled = false;
+    /** an action ran since the last settle (or none settled yet): the batch's final settle is needed */
+    let unsettled = false;
+    /** what was observed, as a key: when it is unchanged, judging the effects again would give the same result */
+    const generation = () => `${windows.length}|${obs.stats.requests}|${obs.store.sequence}|${events.reduce((n, e) => n + (e?.length ?? 0), 0)}`;
+    let judged;
     try {
         for (let i = 0; i < steps.length; i++) {
             const step = steps[i];
+            // FQA-18: a cancelled call starts no further step (the one that was running stopped at its next wait)
+            if (session.signal?.aborted) {
+                ok = false;
+                failedAt = i + 1;
+                cancelled = true;
+                lines.push(`${o.number ? `${String(i + 1).padStart(2)}. ` : ''}✗ cancelled before ${labelOf(step)}: no further steps ran; what ran before may already have changed data`);
+                assertions.notRun = steps.slice(i).filter((x) => x.do.startsWith('expect_')).length;
+                break;
+            }
             const probed = PROBED.test(step.do) && !!session.page;
             const urlBefore = session.page?.url() ?? '';
             const pagesBefore = session.context?.pages().length ?? 0;
@@ -51,27 +66,28 @@ export async function runBatch(session, steps, o) {
             if (control)
                 action.control = control;
             let stepOk = false;
+            const stepStart = Date.now();
             try {
-                const r = await runStep(session, bind(step, o.vars ?? {}), step);
+                const r = await runStep(session, bind(step, o.vars ?? {}, session.redactor), step);
                 obs.actions.executed(action); // what follows is the settle phase
                 const executedAt = Date.now();
                 stepOk = r.ok;
                 lines.push(o.number ? `${String(i + 1).padStart(2)}. ${r.line}` : r.line);
                 facts[i] = (r.facts ?? []).map((f) => FACT + f);
-                if (step.do.startsWith('expect_'))
-                    assertions[r.ok ? 'passed' : 'failed']++;
-                if (r.ok && r.recorded)
-                    o.onRecorded?.(r.recorded);
                 // the settle belongs to the action: requests it triggers are attributed while it runs
-                if (r.ok && SETTLE_AFTER.test(step.do))
-                    await session.settle(o.settleMs ?? 1500);
+                if (r.ok && SETTLE_AFTER.test(step.do)) {
+                    await session.settle(o.settleMs ?? 1500, stepStart);
+                    unsettled = false;
+                }
+                else if (r.ok && INTERACTIVE.test(step.do))
+                    unsettled = true; // fill, type, hover…: the page may still react (a debounced save)
                 // browser.allowedOrigins: a click, redirect or popup that took the page elsewhere fails the step and stops the batch
                 const left = session.takeLeftOrigin();
                 if (left && stepOk) {
                     stepOk = false;
                     lines[lines.length - 1] = left.blocked
                         ? `${o.number ? `${String(i + 1).padStart(2)}. ` : ''}✗ ${labelOf(step)} — a navigation to ${left.url} was blocked before its request was sent: outside browser.allowedOrigins; no further steps run (top-level and popup navigations only: not a network sandbox)`
-                        : `${o.number ? `${String(i + 1).padStart(2)}. ` : ''}✗ ${labelOf(step)} — the page went to ${left.url}, outside browser.allowedOrigins; no further steps run (checked after the navigation: not a network sandbox)`;
+                        : `${o.number ? `${String(i + 1).padStart(2)}. ` : ''}✗ ${labelOf(step)} — the page went to ${left.url}, outside browser.allowedOrigins; the step itself ran, no further steps run (checked after the navigation: not a network sandbox)`;
                 }
                 // FQA-07: an armed dialog is judged after the step that follows the "dialog" step (bounded: that step's own settle)
                 const arm = session.dialogArm;
@@ -83,6 +99,15 @@ export async function runBatch(session, steps, o) {
                         lines[lines.length - 1] = `${o.number ? `${String(i + 1).padStart(2)}. ` : ''}✗ ${labelOf(step)} — ${why}`;
                     }
                 }
+                // a step that stopped because the call was cancelled: the batch ends as cancelled, its assertion did not run
+                if (!stepOk && session.signal?.aborted)
+                    cancelled = true;
+                // FQA-22: only now is the step's result final. A step a guard failed is neither recorded for replay nor counted
+                // as a passed assertion.
+                if (step.do.startsWith('expect_') && !cancelled)
+                    assertions[stepOk ? 'passed' : 'failed']++;
+                if (stepOk && r.recorded)
+                    o.onRecorded?.(r.recorded);
                 if (r.ok && INTERACTIVE.test(step.do)) {
                     watched[i] = { action, probed, executedAt, endedAt: Date.now(), ...where(session, urlBefore, pagesBefore) };
                     if (probed || step.do === 'goto') {
@@ -98,11 +123,16 @@ export async function runBatch(session, steps, o) {
             if (!stepOk) {
                 ok = false;
                 failedAt = i + 1;
+                // the assertions after the failed step never ran: they are neither passed nor failed
+                assertions.notRun = steps.slice(cancelled ? i : i + 1).filter((x) => x.do.startsWith('expect_')).length;
                 break;
             }
         }
-        if (o.finalSettleMs)
-            await session.settle(o.finalSettleMs);
+        // FQA-20: the final settle is for what the page may still do after the last action. It is skipped only when there is
+        // nothing such: the last action was settled already, only assertions or waits followed, no request of this batch is
+        // still open and the batch did not fail (a failure snapshot should show the page at rest).
+        if (o.finalSettleMs && !cancelled && (unsettled || !ok || session.inflightSince(t0)))
+            await session.settle(o.finalSettleMs, t0);
         await runStateChecks(session);
         // the gap after the last watched action closes now; a batch of navigations only (open) has nothing to judge
         if (watched.some((w) => w?.probed) && lastOwner >= 0)
@@ -110,18 +140,20 @@ export async function runBatch(session, steps, o) {
         // Silent failures and dead clicks are judged on everything until now. When one is suspected, the page gets one more
         // bounded settle first: a debounced request or a late message is not a false alarm. The normal path never waits.
         let all = judge(session, watched, windows, events);
-        if (all.some((e) => suspicious(e, obs))) {
+        judged = { all, gen: generation() };
+        if (!cancelled && all.some((e) => suspicious(e, obs))) {
             // a page that is quiet may still have a timer pending (a debounced save, a delayed message): give the latest
             // action one second in all, then let the page settle
             const latest = Math.max(...watched.map((w) => w?.executedAt ?? 0));
             await sleep(Math.max(0, latest + SUSPECT_WAIT_MS - Date.now()));
-            await session.settle(1500);
+            await session.settle(1500, t0);
             if (lastOwner >= 0)
                 await drain(lastOwner, 'gap');
             const late = session.takeEvents();
             if (late.length)
                 events[lastOwner >= 0 ? lastOwner : events.length - 1]?.push(...late);
             all = judge(session, watched, windows, events);
+            judged = { all, gen: generation() };
         }
         const j = {
             sentAgain: (r) => obs.sentAgain(r), expected: (r) => obs.quality.isExpected(r),
@@ -154,7 +186,10 @@ export async function runBatch(session, steps, o) {
     }
     let text = lines;
     if (o.facts) {
-        const byStep = new Map(judge(session, watched, windows, events).map((e) => [e.action.actionId, e]));
+        // FQA-19: the effects judged above are reused when nothing new was observed since (no new window, event or request);
+        // otherwise judged again, so a late request or message still shows in the facts
+        const effects = judged && judged.gen === generation() ? judged.all : judge(session, watched, windows, events);
+        const byStep = new Map(effects.map((e) => [e.action.actionId, e]));
         text = [
             ...(earlier.length ? [`${FACT}before this batch: ${earlier.map(eventText).join(' · ')}`] : []),
             ...lines.flatMap((l, i) => {
@@ -166,7 +201,7 @@ export async function runBatch(session, steps, o) {
             }),
         ];
     }
-    return { ok, lines, text, events: [earlier, ...events], failedAt, ms: Date.now() - t0, batchId: batch.batchId, steps: steps.length, assertions, requestsBefore };
+    return { ok, lines, text, events: [earlier, ...events], failedAt, ms: Date.now() - t0, batchId: batch.batchId, steps: steps.length, assertions, requestsBefore, ...(cancelled ? { cancelled } : {}) };
 }
 /** Where the page went during the action: a new URL (redacted, path only on the same origin), a new tab. */
 function where(session, urlBefore, pagesBefore) {
@@ -189,16 +224,34 @@ function where(session, urlBefore, pagesBefore) {
 /** The effects of every watched action, from the windows and events known now. */
 function judge(session, watched, windows, events) {
     const out = [];
+    // FQA-19: one pass over the windows and one over the steps, instead of searching them again for every action
+    const ownOf = new Map();
+    const gapsOf = new Map();
+    windows.forEach((x, k) => {
+        if (x.kind === 'own') {
+            if (!ownOf.has(x.owner))
+                ownOf.set(x.owner, k);
+        }
+        else {
+            let g = gapsOf.get(x.owner);
+            if (!g)
+                gapsOf.set(x.owner, (g = []));
+            g.push(x);
+        }
+    });
+    const nextProbed = new Array(watched.length);
+    for (let j = watched.length - 1, n = events.length; j >= 0; j--) {
+        nextProbed[j] = n;
+        if (watched[j]?.probed)
+            n = j;
+    }
     watched.forEach((w, i) => {
         if (!w)
             return;
-        const ownAt = windows.findIndex((x) => x.kind === 'own' && x.owner === i);
-        const gaps = windows.filter((x) => x.kind === 'gap' && x.owner === i);
+        const ownAt = ownOf.get(i) ?? -1;
+        const gaps = gapsOf.get(i) ?? [];
         // the events of this step and of the passive steps after it, until the next watched step
-        let next = watched.findIndex((x, j) => j > i && !!x && x.probed);
-        if (next < 0)
-            next = events.length;
-        const evs = events.slice(i, next).flat();
+        const evs = events.slice(i, nextProbed[i]).flat();
         const until = gaps.length ? gaps[gaps.length - 1].at : ownAt >= 0 ? windows[ownAt].at : w.endedAt;
         out.push({
             action: w.action, requests: session.obs.requestsOf(w.action.actionId), bodyKey: session.obs.bodyKey,
@@ -303,7 +356,7 @@ export async function finalize(session) {
 /** Structured mirror of a tool result (opt-in: mcp.structuredContent). Execution, assertions and policy stay separate. */
 export function structured(b, q) {
     return {
-        execution: b ? { status: b.ok ? 'passed' : 'failed', actionCount: b.failedAt ?? b.steps, durationMs: b.ms, batchId: b.batchId } : undefined,
+        execution: b ? { status: b.cancelled ? 'cancelled' : b.ok ? 'passed' : 'failed', actionCount: b.failedAt ?? b.steps, durationMs: b.ms, batchId: b.batchId } : undefined,
         assertions: b?.assertions,
         quality: q?.block,
     };

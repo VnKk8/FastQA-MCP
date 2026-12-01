@@ -95,6 +95,8 @@ export class QualityEngine {
   notEvaluated = new Map<string, { reason: string; count: number }>();
   /** finding id -> open (unexplained) occurrences that were already shown inline */
   private surfaced = new Map<string, number>();
+  /** findings already reported as expected (a negative test that failed as asserted): said once, never as a lead */
+  private expectedShown = new Set<string>();
   private expectedMarks = new Set<string>();
   /** findings beyond the cap are counted, not stored: one finding per distinct endpoint or message must stay bounded */
   findingsDropped = 0;
@@ -456,9 +458,10 @@ export class QualityEngine {
    * What the next result must show, most important first: findings never shown before (fresh) and known findings
    * that happened again since they were last shown (recurring). A repeat of a failure is never reported as "clean".
    */
-  takeNew(): { fresh: Finding[]; recurring: Finding[] } {
-    const fresh: Finding[] = []; const recurring: Finding[] = [];
+  takeNew(): { fresh: Finding[]; recurring: Finding[]; expected: Finding[] } {
+    const fresh: Finding[] = []; const recurring: Finding[] = []; const expected: Finding[] = [];
     for (const f of this.findings) {
+      if (f.status === 'expected' && !this.expectedShown.has(f.id)) { expected.push(f); this.expectedShown.add(f.id); }
       const open = this.open(f);
       const seen = this.surfaced.get(f.id);
       if (f.status !== 'candidate') { if (seen !== undefined) this.surfaced.set(f.id, Math.min(seen, open)); continue; }
@@ -466,7 +469,7 @@ export class QualityEngine {
       (seen === undefined ? fresh : recurring).push(f);
       this.surfaced.set(f.id, open);
     }
-    return { fresh: fresh.sort(byImportance), recurring: recurring.sort(byImportance) };
+    return { fresh: fresh.sort(byImportance), recurring: recurring.sort(byImportance), expected };
   }
 
   policy(o: { findings?: Finding[]; pending: number; dropped: number; final: boolean }): PolicyOutcome {

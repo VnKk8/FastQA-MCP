@@ -88,6 +88,8 @@ const result = {
   responseChars: { open: stat(samples.map((s) => s.openChars)).median, act: stat(samples.map((s) => s.actChars)).median },
   replayMs: stat(replays),
   serverRssKb: rss,
+  // every sample, so two runs can be compared beyond their medians (and re-analysed later)
+  raw: { totalMs: samples.map((s) => +s.totalMs.toFixed(1)), openMs: samples.map((s) => +s.openMs.toFixed(1)), actMs: samples.map((s) => +s.actMs.toFixed(1)), replayMs: replays.map((x) => +x.toFixed(1)) },
 };
 console.log(JSON.stringify(result, null, 2));
 if (args.json) writeFileSync(args.json, JSON.stringify(result, null, 2) + '\n');

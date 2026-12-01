@@ -93,7 +93,7 @@ const jsonl = (...p) => readFileSync(path.join(...p), 'utf8').split('\n').filter
   await call('act', { steps: [...place, { do: 'expect_request', target: 'POST /api/orders', value: '201' }, { do: 'expect_no_errors' }, { do: 'expect_hidden', target: '#nope' }, { do: 'expect_hidden', target: 'Ghost button' }] });
   await call('flow', { action: 'save', name: 'parity-ok' });
   let out = await call('flow', { action: 'export', name: 'parity-ok' });
-  has('export: network and error assertions are code, not comments', out, 'const fq = fastqa(page);', 'await fq.expectRequest("POST /api/orders", "201");', 'await fq.expectNoErrors("");', 'await expect(page.locator("#nope")).toBeHidden();');
+  has('export: network and error assertions are code, not comments', out, 'const fq = fastqa(page);', 'await fq.expectRequest("POST /api/orders", "201");', 'await fq.expectNoErrors("");', 'await expect(page.locator("#nope").filter({ visible: true })).toHaveCount(0);');
   has('export: what cannot be exported faithfully is named, never silently dropped', out, '1 step(s) not exported (fastqa replay still enforces them): step 7 expect_hidden', '// fastqa:unsupported step 7: expect_hidden "Ghost button"');
   const parity = json(dir, 'tests', 'parity-ok.parity.json');
   check('export: machine-readable parity file', parity.executable === 6 && parity.unsupported.length === 1 && parity.unsupported[0].step === 7 && parity.notExported.length === 2 && parity.spec === 'tests/parity-ok.spec.ts', JSON.stringify(parity));

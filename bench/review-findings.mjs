@@ -38,7 +38,7 @@ document.getElementById('no').onclick = () => { st.textContent = 'Nothing happen
   '/sibling': () => html('Sibling', `<button type="button" id="s">Load orders</button><p role="status" id="st"></p>`,
     `document.getElementById('s').onclick = async () => { await fetch('${apiBase}/api/orders').catch(() => {}); document.getElementById('st').textContent = 'Loaded'; };`),
   // missed 3: HTTP 200 whose envelope says it failed
-  '/envelope': () => html('Envelope', `<button type="button" id="e">Claim bonus</button><p role="status" id="st"></p>`,
+  '/envelope': () => html('Envelope', `<button type="button" id="e">Request refund</button><p role="status" id="st"></p>`,
     `document.getElementById('e').onclick = async () => { await ${post("'/api/claim'")}; document.getElementById('st').textContent = 'Done'; };`),
 };
 const app = http.createServer((req, res) => {
@@ -143,7 +143,7 @@ apiBase = `http://127.0.0.1:${api.address().port}`;
   const cfg = { capture: { payloads: 'json', allowedOrigins: [base], allowUnknownLength: true } };
   const s = await connect({ prefix: 'fq-rev-env-', config: cfg });
   await s.call('open', { url: `${base}/envelope` });
-  let out = await s.call('act', { steps: [{ do: 'click', target: 'Claim bonus' }] });
+  let out = await s.call('act', { steps: [{ do: 'click', target: 'Request refund' }] });
   has('envelope: HTTP 200 with IsSuccess false is a lead (the .NET shape counts)', out, /ENVELOPE-ERROR/, 'issuccess = false');
   const ev = await s.call('evidence', { view: 'findings' });
   lacks('envelope: the error text of the body is never shown', out + ev, 'private-reason-text-77');
@@ -151,12 +151,12 @@ apiBase = `http://127.0.0.1:${api.address().port}`;
   const rule = { id: 'claim-ok', method: 'POST', path: '/api/claim', jsonPointer: '/Data', exists: false, severity: 'low' };
   const r = await connect({ prefix: 'fq-rev-env-rule-', config: { ...cfg, quality: { businessRules: [rule] } } });
   await r.call('open', { url: `${base}/envelope` });
-  out = await r.call('act', { steps: [{ do: 'click', target: 'Claim bonus' }] });
+  out = await r.call('act', { steps: [{ do: 'click', target: 'Request refund' }] });
   lacks('envelope: a configured business rule for the endpoint is the authority', out, 'ENVELOPE-ERROR');
   await r.close();
   const n = await connect({ prefix: 'fq-rev-env-off-', config: { ...cfg, quality: { envelopeErrors: false } } });
   await n.call('open', { url: `${base}/envelope` });
-  out = await n.call('act', { steps: [{ do: 'click', target: 'Claim bonus' }] });
+  out = await n.call('act', { steps: [{ do: 'click', target: 'Request refund' }] });
   lacks('envelope: quality.envelopeErrors false turns it off', out, 'ENVELOPE-ERROR');
   await n.close();
 }

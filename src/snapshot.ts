@@ -14,6 +14,7 @@ export interface SnapItem {
   hint?: string;     // robust selector used for recording / replay
   code?: string;     // Playwright code equivalent, used for export
   frame?: string[];  // iframe selector chain from the top page; empty/undefined = main frame
+  dup?: number;      // how many listed elements share this hint (2+): the hint alone does not say which one
 }
 
 export function snapshotInPage(opts: SnapOptions): { items: SnapItem[]; truncated: boolean; url: string; title: string; maxRef: number; page: { forms: number; fields: number; required: number; botCheck?: string; captcha: boolean } } {
@@ -263,6 +264,11 @@ export function snapshotInPage(opts: SnapOptions): { items: SnapItem[]; truncate
     items.push({ line: `· ${q(txt)}` });
   }
   if (hiddenFiles > MAX_HIDDEN_FILES) items.push({ line: `… ${hiddenFiles - MAX_HIDDEN_FILES} more hidden file inputs` });
+  // FQA-14: a hint several listed elements share (the same "Delete" button or test id in every row) does not say which
+  // one a ref was; a recording of such a ref needs its row as well (see Session.resolveRef). Counted here, no extra call.
+  const byHint = new Map<string, number>();
+  for (const it of items) if (it.hint) byHint.set(it.hint, (byHint.get(it.hint) ?? 0) + 1);
+  for (const it of items) { const n = it.hint ? byHint.get(it.hint)! : 0; if (n > 1) it.dup = n; }
 
   // page facts for open: forms and fields at a glance, and whether a bot check stands in for the site
   const FIELD = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]):not([type=image]),select,textarea';

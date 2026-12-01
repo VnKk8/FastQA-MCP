@@ -1,6 +1,6 @@
 import { auditA11y } from './a11y.js';
-import { Session, DEFAULT_TIMEOUT, sleep, AmbiguousTargetError, warnLegacyTls } from './session.js';
-import { redactor } from './privacy/redact.js';
+import { Session, DEFAULT_TIMEOUT, sleep, AmbiguousTargetError, TargetResolutionError, seqOf, warnLegacyTls } from './session.js';
+import { redactor as sharedRedactor } from './privacy/redact.js';
 import { dismissCookies, describeOutcome, COOKIE_CHOICES, COOKIE_WAIT_MS, COOKIE_RECHECK_MS } from './cookies.js';
 import { prepareUpload, accepts, sendAsBytes, asBytes } from './upload.js';
 import { judgeBackend, judgeUi, permissionText, operationOf } from './permissions.js';
@@ -15,9 +15,15 @@ export const STEP_KINDS = [
 const q = JSON.stringify;
 /** Steps that search their target (or, for expect_text, the text) inside a `within` container. */
 const WITHIN_STEPS = /^(click|dblclick|hover|check|uncheck|fill|type|select|press|wait|expect_text|expect_no_text|expect_value|expect_visible|expect_hidden|expect_enabled|expect_disabled)$/;
-async function poll(check, timeout, interval = 50) {
+/** Thrown when the tool call was cancelled while a step waited: the step stops, and no later step starts. */
+export class CancelledError extends Error {
+    constructor() { super('cancelled: no further steps run; what ran before may already have changed data'); }
+}
+async function poll(signal, check, timeout, interval = 50) {
     const end = Date.now() + timeout;
     do {
+        if (signal?.aborted)
+            throw new CancelledError();
         try {
             if (await check())
                 return true;
@@ -40,15 +46,43 @@ function matches(actual, expected) {
     }
     return actual.includes(expected);
 }
+/**
+ * FQA-23: for an assertion that passes when something is NOT found, a value written as a regex must be one: a syntax
+ * error would otherwise turn into a substring search for the pattern's own text, which is never found, and pass.
+ */
+function validPattern(expected) {
+    const m = /^\/(.+)\/([dgimsuy]*)$/.exec(expected);
+    if (!m)
+        return;
+    try {
+        new RegExp(m[1], m[2]);
+    }
+    catch (e) {
+        throw new Error(`${q(expected)} is not a valid regular expression (${String(e.message).replace(/^Invalid regular expression: /, '')}). Fix it, or write plain text without the surrounding slashes`);
+    }
+}
 function need(s, field) {
     if (s[field] === undefined || s[field] === '')
         throw new Error(`"${s.do}" needs "${field}"`);
     return s[field];
 }
+/**
+ * FQA-11: a dialog value as it may be shown: the command, and a prompt answer only as placeholders ("accept:{{name}}").
+ * A literal answer is anything the person types, short or long, so it is never shown, whatever it looks like.
+ */
+function dialogLabel(v) {
+    const m = /^\s*(accept|dismiss)\s*:([\s\S]*)$/i.exec(v);
+    if (!m)
+        return /^\s*(accept|dismiss)\s*$/i.test(v) ? v.trim() : '•••';
+    return /^(\{\{\w+\}\})+$/.test(m[2]) ? `${m[1]}:${m[2]}` : `${m[1]}:•••`;
+}
 /** How a step is shown to the model and in reports. Built from the template, so values bound from env never echo back. */
 export function labelOf(L) {
-    return `${L.do}${L.target ? ' ' + q(L.target) : ''}${L.within ? ` within ${q(L.within)}` : ''}${L.value !== undefined && L.do !== 'fill' && L.do !== 'type' ? ' ' + q(L.value) : L.value !== undefined ? ' ' + q(maskish(L)) : ''}`;
+    const value = L.value === undefined ? '' : ' ' + q(L.do === 'fill' || L.do === 'type' ? maskish(L) : L.do === 'dialog' ? dialogLabel(L.value) : L.value);
+    return `${L.do}${L.target ? ' ' + q(L.target) : ''}${L.within ? ` within ${q(L.within)}` : ''}${value}`;
 }
+/** The placeholder a recording gets instead of a literal prompt answer, which fastqa never stores. */
+export const PROMPT_VAR = 'dialog_answer';
 export async function runStep(session, s, tmpl) {
     // V(): how a value appears in exported code. Templated values ({{x}}) become env lookups, never literals.
     const V = (bound) => (tmpl?.value && /\{\{\w+\}\}/.test(tmpl.value) ? envLiteral(tmpl.value) : q(bound));
@@ -62,7 +96,12 @@ export async function runStep(session, s, tmpl) {
     let target; // the element the step acted on, to explain a failure
     // the container limit and the recorded identity go with every target lookup, and back into the recording
     const opt = { within: s.within, identity: s.id };
-    const keep = (r) => ({ within: r.within ?? s.within, id: r.identity ?? s.id });
+    // a recording that a replay may refuse (FQA-14) is said in the step's facts, while the agent can still add within
+    const keep = (r) => {
+        if (r.warn)
+            facts.push(r.warn);
+        return { within: r.within ?? s.within, id: r.identity ?? s.id };
+    };
     try {
         // `within` is a hard limit: a step that cannot honour it refuses it instead of ignoring it
         if (s.within && (!WITHIN_STEPS.test(s.do) || (/^(press|wait)$/.test(s.do) && !s.target)))
@@ -124,7 +163,7 @@ export async function runStep(session, s, tmpl) {
                 const used = boundVars.get(s);
                 if (used?.length && s.do !== 'select' && (/pass|pwd|secret|token/i.test(s.target || '') || await r.loc.evaluate((el) => el.type === 'password').catch(() => false))) {
                     for (const [k, v] of used)
-                        redactor.addSecret(v, k);
+                        session.redactor.addSecret(v, k);
                 }
                 if (s.do === 'fill') {
                     try {
@@ -178,15 +217,36 @@ export async function runStep(session, s, tmpl) {
                 // FQA-07: arm the handling of the next native dialog (alert / confirm / prompt) before the step that opens it.
                 // value: "accept", "dismiss" or "accept:<prompt text>"; target: optional text the message must contain. Unarmed
                 // dialogs are still dismissed and reported, so a destructive confirm is never accepted implicitly.
-                const v = (s.value || '').trim();
-                const m = /^(accept|dismiss)(?::([\s\S]*))?$/i.exec(v);
+                // FQA-11: the command is validated before anything is armed; the prompt answer is kept exactly as written
+                // (whitespace included) and lives only in memory: never in a label, an error, a recording or an export.
+                const v = s.value ?? '';
+                const m = /^\s*(accept|dismiss)\s*$/i.exec(v) ?? /^\s*(accept)\s*:([\s\S]*)$/i.exec(v);
+                // the value may be the answer itself, mistyped: never echoed, not even in part
                 if (!m)
-                    throw new Error(`"dialog" needs value "accept", "dismiss" or "accept:<prompt text>", got ${q(s.value)}`);
+                    throw new Error('"dialog" needs value "accept", "dismiss" or "accept:<prompt text>"');
                 const action = m[1].toLowerCase();
                 const promptText = action === 'accept' ? m[2] : undefined;
+                const tAnswer = promptText !== undefined ? /^\s*accept\s*:([\s\S]*)$/i.exec(tmpl?.value ?? '')?.[1] : undefined;
+                if (promptText !== undefined) {
+                    const unbound = /\{\{(\w+)\}\}/.exec(promptText);
+                    if (unbound)
+                        throw new Error(`"dialog": {{${unbound[1]}}} has no value. Pass it in vars or set FASTQA_VAR_${unbound[1]} (fastqa never stores a literal prompt answer)`);
+                    // hidden in every later output of this session, whatever it looks like (very short values excepted: see privacy)
+                    const used = boundVars.get(s);
+                    if (used?.length)
+                        for (const [k, val] of used)
+                            session.redactor.addSecret(val, k);
+                    else
+                        session.redactor.addSecret(promptText, PROMPT_VAR);
+                }
                 session.armDialog({ action, promptText, expect: s.target?.trim() || undefined });
-                note = `the next dialog will be ${action === 'accept' ? 'accepted' : 'dismissed'}${s.target ? ` if its message contains ${q(s.target)}` : ''}`;
-                recorded.code = `page.once('dialog', async (d) => { ${s.target ? `expect(d.message()).toContain(${q(s.target)}); ` : ''}await d.${action}(${promptText !== undefined ? q(promptText) : ''}); });`;
+                const templated = tAnswer !== undefined && /\{\{\w+\}\}/.test(tAnswer);
+                note = `the next dialog will be ${action === 'accept' ? 'accepted' : 'dismissed'}${s.target ? ` if its message contains ${q(s.target)}` : ''}` +
+                    (promptText !== undefined && !templated ? ` (the answer is not saved: a replay reads it from {{${PROMPT_VAR}}})` : '');
+                // a recording keeps the placeholder, never the answer: a templated answer as written, a literal one as {{dialog_answer}}
+                const keptAnswer = promptText === undefined ? undefined : templated ? tAnswer : `{{${PROMPT_VAR}}}`;
+                recorded = { do: 'dialog', ...(s.target ? { target: s.target } : {}), value: keptAnswer === undefined ? action : `accept:${keptAnswer}` };
+                recorded.code = `page.once('dialog', async (d) => { ${s.target ? `expect(d.message()).toContain(${q(s.target)}); ` : ''}await d.${action}(${keptAnswer !== undefined ? envLiteral(keptAnswer) : ''}); });`;
                 break;
             }
             case 'wait': {
@@ -231,7 +291,7 @@ export async function runStep(session, s, tmpl) {
                 if (r.input) {
                     // setInputFiles ignores `disabled`; a person cannot choose a file there, so neither can the step
                     const disabled = () => r.loc.evaluate((el) => !!(el.control ?? el).disabled);
-                    if (!(await poll(async () => !(await disabled()), timeout)))
+                    if (!(await poll(session.signal, async () => !(await disabled()), timeout)))
                         throw new Error('the file input is disabled');
                     accept = await r.loc.evaluate((el) => (el.control ?? el).accept || '').catch(() => '');
                     await r.loc.setInputFiles(payload, { timeout });
@@ -267,10 +327,12 @@ export async function runStep(session, s, tmpl) {
             case 'expect_no_text': {
                 const text = need(s, 'value');
                 const want = s.do === 'expect_text';
+                if (!want)
+                    validPattern(text);
                 let hitChain;
                 let sample = '';
                 let noBox = false;
-                const ok = await poll(async () => {
+                const ok = await poll(session.signal, async () => {
                     if (s.target) {
                         const r = await session.resolve(s.target, 'any', 500, s.frame, opt);
                         sample = await r.loc.innerText({ timeout: 500 });
@@ -314,56 +376,84 @@ export async function runStep(session, s, tmpl) {
             }
             case 'expect_url': {
                 const v = need(s, 'value');
-                if (!(await poll(async () => matches(page.url(), v), timeout)))
+                if (!(await poll(session.signal, async () => matches(page.url(), v), timeout)))
                     throw new Error(`url is ${q(page.url())}, expected ${q(v)}`);
                 recorded.code = `await expect(page).toHaveURL(${isRe(v) ? v : 'new RegExp(' + q(escapeRe(v)) + ')'});`;
                 break;
             }
             case 'expect_title': {
                 const v = need(s, 'value');
-                if (!(await poll(async () => matches(await page.title(), v), timeout)))
+                if (!(await poll(session.signal, async () => matches(await page.title(), v), timeout)))
                     throw new Error(`title is ${q(await page.title())}`);
                 recorded.code = `await expect(page).toHaveTitle(${isRe(v) ? v : 'new RegExp(' + q(escapeRe(v)) + ')'});`;
                 break;
             }
             case 'expect_value': {
+                // FQA-23: an empty expected value means an empty field (it used to match any value: "" is in every string).
+                // Otherwise the value is contained in the field, or a /regex/ matches it; the export says exactly the same.
                 const v = s.value ?? '';
                 const r = await session.resolve(need(s, 'target'), 'fill', timeout, s.frame, opt);
                 let actual = '';
-                const ok = await poll(async () => { actual = await r.loc.inputValue({ timeout: 300 }); return matches(actual, v) || (v === '' && actual === ''); }, timeout);
+                const ok = await poll(session.signal, async () => { actual = await r.loc.inputValue({ timeout: 300 }); return v === '' ? actual === '' : matches(actual, v); }, timeout);
                 if (!ok)
-                    throw new Error(`value is ${q(actual)}, expected ${q(v)}`);
-                recorded = { ...s, target: r.record, frame: r.frame, ...keep(r), code: `await expect(${r.code}).toHaveValue(${regexOrString(v)});` };
+                    throw new Error(`value is ${q(actual)}, expected ${v === '' ? 'an empty field' : q(v)}`);
+                const want = v === '' ? q('') : isRe(v) ? v : `new RegExp(${q(escapeRe(v))})`;
+                recorded = { ...s, target: r.record, frame: r.frame, ...keep(r), code: `await expect(${r.code}).toHaveValue(${want});` };
                 break;
             }
             case 'expect_visible':
             case 'expect_enabled':
             case 'expect_disabled': {
                 const r = await session.resolve(need(s, 'target'), 'any', timeout, s.frame, opt);
-                if (s.do === 'expect_enabled' && !(await poll(() => r.loc.isEnabled(), timeout)))
+                if (s.do === 'expect_enabled' && !(await poll(session.signal, () => r.loc.isEnabled(), timeout)))
                     throw new Error('element is disabled');
-                if (s.do === 'expect_disabled' && !(await poll(() => r.loc.isDisabled(), timeout)))
+                if (s.do === 'expect_disabled' && !(await poll(session.signal, () => r.loc.isDisabled(), timeout)))
                     throw new Error('element is enabled');
                 const m = s.do === 'expect_visible' ? 'toBeVisible' : s.do === 'expect_enabled' ? 'toBeEnabled' : 'toBeDisabled';
                 recorded = { ...s, target: r.record, frame: r.frame, ...keep(r), code: `await expect(${r.code}).${m}();` };
                 break;
             }
             case 'expect_hidden': {
+                // FQA-10: passes when no element of the target is visible: none exists in a valid scope, or every match is hidden.
+                // An invalid selector, an unknown ref, a frame or container that is not there is never read as "hidden".
                 const target = need(s, 'target');
-                const ok = await poll(async () => {
+                const end = Date.now() + timeout;
+                let visible = 0;
+                let unsure = '';
+                for (;;) {
                     try {
-                        const r = await session.resolve(target, 'any', 1, s.frame, opt);
-                        return !(await r.loc.isVisible());
+                        visible = await session.visibleCount(target, s.frame, s.within);
+                        unsure = '';
+                        if (!visible)
+                            break;
                     }
-                    catch {
-                        return true;
+                    catch (e) {
+                        if (e instanceof TargetResolutionError && !e.retry)
+                            throw e;
+                        // the container (within) or frame is not on the page: nothing inside it can be visible. Passes, and says so,
+                        // so a misspelt container name is seen in the result instead of passing silently
+                        if (e instanceof TargetResolutionError && e.absentScope) {
+                            note = `${e.message.replace(/, so .*$/, '')}: nothing inside it is visible`;
+                            visible = 0;
+                            unsure = '';
+                            break;
+                        }
+                        unsure = String(e?.message ?? e).split('\n')[0];
                     }
-                }, timeout);
-                if (!ok)
-                    throw new Error('element is still visible');
+                    if (Date.now() >= end)
+                        break;
+                    if (session.signal?.aborted)
+                        throw new CancelledError();
+                    await sleep(50);
+                }
+                if (unsure)
+                    throw new Error(`could not verify that ${q(target)} is hidden: ${unsure}`);
+                if (visible)
+                    throw new Error(`element is still visible${visible > 1 ? ` (${visible} visible matches)` : ''}`);
                 // Only a raw selector can be exported faithfully: a semantic target is resolved by several strategies at run time.
+                // The export says exactly what replay checks: no visible match.
                 recorded.code = /^(css=|#|\[|\.|testid=)/.test(target) && !s.frame && !s.within
-                    ? (/^testid=/.test(target) ? `await expect(page.getByTestId(${q(target.slice(7))})).toBeHidden();` : `await expect(page.locator(${q(target.replace(/^css=/, ''))})).toBeHidden();`)
+                    ? `await expect(${/^testid=/.test(target) ? `page.getByTestId(${q(target.slice(7))})` : `page.locator(${q(target.replace(/^css=/, ''))})`}.filter({ visible: true })).toHaveCount(0);`
                     : `// fastqa:unsupported expect_hidden ${q(target)} (semantic target; enforced by fastqa replay only)`;
                 break;
             }
@@ -372,7 +462,7 @@ export async function runStep(session, s, tmpl) {
                 const n = Number(need(s, 'value'));
                 const loc = page.locator(sel.replace(/^css=/, ''));
                 let c = -1;
-                if (!(await poll(async () => (c = await loc.count()) === n, timeout)))
+                if (!(await poll(session.signal, async () => (c = await loc.count()) === n, timeout)))
                     throw new Error(`count is ${c}, expected ${n}`);
                 recorded.code = `await expect(page.locator(${q(sel.replace(/^css=/, ''))})).toHaveCount(${n});`;
                 break;
@@ -392,15 +482,28 @@ export async function runStep(session, s, tmpl) {
                 // of an earlier action can never pass an assertion about a later one. Requests attributed to that action come
                 // first; a request the correlation could not attribute (third party, ambiguous) counts only when it started
                 // after the action did. scope "batch" keeps the 1.0.3 meaning: any matching request since the batch started.
+                // FQA-12: "latest" is the request that STARTED last (not the one answered last), and one that started but has no
+                // answer yet decides too: the verdict waits for it, bounded by the step's timeout, instead of judging an earlier
+                // answer. Requests that start after the verdict are late evidence; they never change it.
                 const batchScope = s.scope === 'batch' || !session.lastAction;
                 const la = session.lastAction;
                 const mine = () => new Set((la && session.obs ? session.obs.requestsOf(la.id) : []).map((r) => r.id));
-                const ok = await poll(async () => {
+                let waiting;
+                const ok = await poll(session.signal, async () => {
                     const all = session.since(session.mark).filter((e) => e.kind === 'http' && (!method || e.method === method) && matches(e.url, urlPart));
                     let hits = all;
+                    waiting = undefined;
                     if (!batchScope) {
                         const ids = mine();
-                        const attributed = all.filter((h) => h.rid && ids.has(h.rid));
+                        const attributed = all.filter((h) => h.rid && ids.has(h.rid)).sort((a, b) => seqOf(a.rid) - seqOf(b.rid));
+                        const open = session.openRequests().filter((r) => ids.has(r.rid) && (!method || r.method.toUpperCase() === method) && matches(r.url, urlPart));
+                        const lastOpen = open.reduce((x, r) => (!x || r.seq > x.seq ? r : x), undefined);
+                        const lastDone = attributed[attributed.length - 1];
+                        if (lastOpen && (!lastDone || lastOpen.seq > seqOf(lastDone.rid))) {
+                            waiting = lastOpen.shown;
+                            seen = attributed.map((h) => h.text);
+                            return false;
+                        }
                         hits = attributed.length ? attributed : all.filter((h) => !h.rid && h.t >= la.t);
                     }
                     seen = (hits.length ? hits : all).map((h) => h.text);
@@ -412,8 +515,14 @@ export async function runStep(session, s, tmpl) {
                             session.obs?.quality.markExpected(h.rid, `explicit expect_request ${spec} ${want}`);
                     return ok.length > 0;
                 }, timeout);
-                if (!ok)
-                    throw new Error(seen.length ? `request seen but status not ${want}: ${seen.slice(-3).join(' ; ')}${batchScope ? '' : ' (judged: the latest matching request of the latest action)'}` : `no ${method ?? ''} request matching ${q(urlPart)} ${batchScope ? 'since this run started' : 'from the latest action'}`);
+                if (!ok) {
+                    // what could not be seen is said, so a missing request is never read as proven absence
+                    const partial = session.logStart > session.mark || (!batchScope && la && session.obs?.truncatedFor(la.id))
+                        ? ' (older requests of this batch were not retained: inconclusive)' : '';
+                    if (waiting)
+                        throw new Error(`the latest matching request of the latest action (${waiting}) had no response after ${timeout}ms; an earlier answer does not decide it${seen.length ? `. Answered before it: ${seen.slice(-2).join(' ; ')}` : ''}`);
+                    throw new Error(seen.length ? `request seen but status not ${want}: ${seen.slice(-3).join(' ; ')}${batchScope ? '' : ' (judged: the latest matching request of the latest action)'}${partial}` : `no ${method ?? ''} request matching ${q(urlPart)} ${batchScope ? 'since this run started' : 'from the latest action'}${partial}`);
+                }
                 recorded.code = `await fq.expectRequest(${q(spec)}, ${q(want)});`;
                 break;
             }
@@ -433,7 +542,7 @@ export async function runStep(session, s, tmpl) {
                     const method = operation.method;
                     const urlPart = operation.path;
                     let hits = [];
-                    await poll(async () => {
+                    await poll(session.signal, async () => {
                         hits = session.since(session.mark).filter((e) => e.kind === 'http' && (!method || e.method === method) && matches(e.url, urlPart));
                         return hits.length > 0;
                     }, timeout);
@@ -488,7 +597,7 @@ export async function runStep(session, s, tmpl) {
             default:
                 throw new Error(`Unknown step "${s.do}". Valid: ${STEP_KINDS.join(', ')}`);
         }
-        if (recorded && tmpl?.value !== undefined)
+        if (recorded && tmpl?.value !== undefined && s.do !== 'dialog')
             recorded.value = tmpl.value;
         return { ok: true, ms: Date.now() - t0, line: `✓ ${label}${note ? ' — ' + note : ''} (${Date.now() - t0}ms)`, recorded, facts };
     }
@@ -541,8 +650,8 @@ function escapeRe(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 function regexOrString(v) { return isRe(v) ? v : q(v); }
 /** placeholder name/value pairs that were substituted into a bound step (never serialized) */
 export const boundVars = new WeakMap();
-/** Replace {{var}} placeholders. Values of secret-looking variables are registered with the redactor. */
-export function bind(step, vars) {
+/** Replace {{var}} placeholders. Values of secret-looking variables are registered with the session's redactor. */
+export function bind(step, vars, redactor = sharedRedactor) {
     const used = [];
     const sub = (x) => x?.replace(/\{\{(\w+)\}\}/g, (_, k) => {
         const v = k in vars ? vars[k] : process.env[`FASTQA_VAR_${k}`];

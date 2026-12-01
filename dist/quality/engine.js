@@ -72,6 +72,8 @@ export class QualityEngine {
     notEvaluated = new Map();
     /** finding id -> open (unexplained) occurrences that were already shown inline */
     surfaced = new Map();
+    /** findings already reported as expected (a negative test that failed as asserted): said once, never as a lead */
+    expectedShown = new Set();
     expectedMarks = new Set();
     /** findings beyond the cap are counted, not stored: one finding per distinct endpoint or message must stay bounded */
     findingsDropped = 0;
@@ -497,7 +499,12 @@ export class QualityEngine {
     takeNew() {
         const fresh = [];
         const recurring = [];
+        const expected = [];
         for (const f of this.findings) {
+            if (f.status === 'expected' && !this.expectedShown.has(f.id)) {
+                expected.push(f);
+                this.expectedShown.add(f.id);
+            }
             const open = this.open(f);
             const seen = this.surfaced.get(f.id);
             if (f.status !== 'candidate') {
@@ -510,7 +517,7 @@ export class QualityEngine {
             (seen === undefined ? fresh : recurring).push(f);
             this.surfaced.set(f.id, open);
         }
-        return { fresh: fresh.sort(byImportance), recurring: recurring.sort(byImportance) };
+        return { fresh: fresh.sort(byImportance), recurring: recurring.sort(byImportance), expected };
     }
     policy(o) {
         if (!this.cfg.enforce)

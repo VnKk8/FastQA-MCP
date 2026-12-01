@@ -31,13 +31,23 @@ export const BODY_HASH_MAX = 8 * 1024 * 1024;
  * different files are not a double submit, and two large bodies are never the same only because their lengths are.
  * A request that carries an idempotency key is identified by that key ("idem:"): sending it again is a safe retry.
  */
-/** Suffixes under which every name is a different owner (a short list of the common ones; not the whole PSL). */
-const SHARED = /(^|\.)(github\.io|gitlab\.io|vercel\.app|netlify\.app|herokuapp\.com|pages\.dev|workers\.dev|web\.app|firebaseapp\.com|azurewebsites\.net|cloudfront\.net|amazonaws\.com|appspot\.com|onrender\.com|ngrok\.io|ngrok-free\.app|blogspot\.com)$/i;
-const MULTI = /^(co|com|net|org|gov|edu|ac|ne|or)\.[a-z]{2}$/i;
+/**
+ * Suffixes under which every name is a different owner (the common hosting platforms; not the whole Public Suffix List,
+ * which is never fetched at run time). A name directly under one of them is one site: app.example.github.io and
+ * api.example.github.io are siblings, user-a.github.io and user-b.github.io are not.
+ */
+const SHARED = /(^|\.)(github\.io|gitlab\.io|bitbucket\.io|vercel\.app|now\.sh|netlify\.app|herokuapp\.com|pages\.dev|workers\.dev|web\.app|firebaseapp\.com|azurewebsites\.net|azurestaticapps\.net|azurecontainerapps\.io|appspot\.com|onrender\.com|ngrok\.io|ngrok-free\.app|ngrok\.app|blogspot\.com|fly\.dev|railway\.app|surge\.sh|glitch\.me|replit\.app|repl\.co|deno\.dev|csb\.app|codesandbox\.io|stackblitz\.io|webcontainer\.io|readthedocs\.io|wordpress\.com|wixsite\.com|myshopify\.com|squarespace\.com|webflow\.io|framer\.app|ondigitalocean\.app|digitaloceanspaces\.com|pythonanywhere\.com|hf\.space|streamlit\.app|gitpod\.io|github\.dev|trycloudflare\.com|loca\.lt|supabase\.co)$/i;
+/** Cloud suffixes whose names are tenants at any depth (bucket.s3.region.amazonaws.com): each host is a site of its own. */
+const TENANT_HOSTS = /(^|\.)(amazonaws\.com|cloudfront\.net|elasticbeanstalk\.com|cloudapp\.net|cloudapp\.azure\.com|azurefd\.net|azureedge\.net|run\.app|cloudfunctions\.net|appdomain\.cloud)$/i;
+/** Second levels of country codes where names are registered one level below (example.co.uk, example.com.au, example.gob.es). */
+const MULTI = /^(co|com|net|org|gov|gob|edu|ac|ne|or|go|mil|nic|sch|ltd|plc|me|nom|info|biz|web|int|ind|res|gen|firm|lg|ed|gr|ad)\.[a-z]{2}$/i;
 const IP = /^(\d+\.){3}\d+$|^\[.*\]$/;
-function siteOf(host: string): string | undefined {
+/** The registrable part of a host (lower case, no trailing dot), or the host itself where no sibling can be inferred. */
+export function siteOf(raw: string): string | undefined {
+  const host = raw.toLowerCase().replace(/\.$/, '');
   if (IP.test(host) || !host.includes('.')) return host; // an IP or a single label (localhost) is its own site
-  const labels = host.toLowerCase().split('.');
+  if (TENANT_HOSTS.test(host)) return host;
+  const labels = host.split('.');
   const m = SHARED.exec(host);
   if (m) { const suffix = m[2].split('.').length; return labels.length > suffix ? labels.slice(-(suffix + 1)).join('.') : undefined; }
   const two = labels.slice(-2).join('.');
@@ -48,6 +58,7 @@ export function sameSite(a: string, b: string): boolean {
   let ha = '', hb = '';
   try { ha = new URL(a).hostname; hb = new URL(b).hostname; } catch { return false; }
   if (!ha || !hb) return false;
+  ha = ha.toLowerCase().replace(/\.$/, ''); hb = hb.toLowerCase().replace(/\.$/, '');
   if (ha === hb) return true;
   if (IP.test(ha) || IP.test(hb)) return false;
   const sa = siteOf(ha), sb = siteOf(hb);
@@ -111,6 +122,10 @@ export class Observer {
   }
   /** The latest request for this (sanitized) URL, while it is retained. */
   latestFor(url: string): RequestRecord | undefined { return this.byUrl.get(url); }
+  /** The record of a browser request, while it is retained (undefined for data:, blob: and untracked origins). */
+  recordOf(req: Request): RequestRecord | undefined { return this.byReq.get(req); }
+  /** True when an action's request index hit its bound: requests of that action beyond it are not in requestsOf. */
+  truncatedFor(actionId: string): boolean { return (this.byAction.get(actionId)?.length ?? 0) >= MAX_PER_ACTION; }
   /** what is known about the environment (fastqa version, browser, device); goes into summaries and bug drafts */
   readonly environment: Record<string, unknown> = {};
   disposed = false;
