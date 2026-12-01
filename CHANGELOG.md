@@ -13,6 +13,7 @@ API contracts in YAML and Swagger 2.0, contracts parsed once per server instead 
 ### Fixed
 
 - **A JSON contract saved with a byte order mark** (as some Windows editors do) is read instead of rejected as invalid JSON.
+- **Dependencies:** the lockfile now has `cross-spawn` 7.1.2 instead of 7.0.6 ([GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m), command injection on Windows when spawning batch files). It comes in through the MCP SDK; an install of the published package resolves its own version, so this concerns development and CI.
 
 ### Changed
 
