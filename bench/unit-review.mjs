@@ -158,3 +158,31 @@ test('a rule that throws while evaluating a hostile body is recorded as not eval
   let deep = {}; const root = deep; for (let i = 0; i < 20000; i++) { deep.a = {}; deep = deep.a; }
   assert.doesNotThrow(() => e.onBody(rec({ status: 200, body: { state: 'captured', json: {} } }), root));
 });
+
+test('FQA-34/39: earlier open leads and skipped checks are reported per result; one pass gives the same top leads as a full sort', async () => {
+  const { byImportance } = await import('../dist/quality/engine.js');
+  const e = engine();
+  for (let i = 0; i < 300; i++) e.onResponse(rec({ status: i % 4 === 0 ? 404 : 500, method: 'GET', path: `/api/r${i}`, route: `/api/r${i}` }));
+  e.takeNew(); // a result showed them all
+  const open = e.findings.filter((f) => f.status === 'candidate' && ['low', 'medium', 'high', 'critical'].includes(f.severity));
+  const { topTwo } = await import('../dist/quality/engine.js');
+  const earlier = e.takeNew().earlier; // the next result: nothing new, all of them earlier
+  const got = { count: earlier.length, top: topTwo(earlier) };
+  assert.equal(got.count, open.length);
+  assert.deepEqual(got.top.map((f) => f.id), [...open].sort(byImportance).slice(0, 2).map((f) => f.id));
+  // a finding never shown is not "earlier"
+  const fresh = engine();
+  fresh.onResponse(rec({ status: 500, method: 'GET', path: '/api/new', route: '/api/new' }));
+  assert.equal(fresh.takeNew().earlier.length, 0); // shown now (fresh), not earlier
+  assert.equal(fresh.takeNew().earlier.length, 1); // the next result: earlier
+  // skipped checks: each is reported once per result, a route outside the contracts never
+  fresh.markNotEvaluated('CONTRACT-SCHEMA', 'response body not available (capture-off)');
+  assert.deepEqual(fresh.takeSkipped().map((s) => s.id), ['CONTRACT-SCHEMA']);
+  assert.deepEqual(fresh.takeSkipped(), []);
+  fresh.markNotEvaluated('CONTRACT-SCHEMA', 'response body not available (capture-off)');
+  assert.deepEqual(fresh.takeSkipped().map((s) => [s.id, s.count]), [['CONTRACT-SCHEMA', 1]]);
+  fresh.contract = { checkResponse: () => ({ matched: false, issues: [], notEvaluated: 'no matching operation in the contract' }), checkBody: () => ({ matched: false, issues: [] }), wantsBody: () => false };
+  fresh.onResponse(rec({ status: 200, method: 'GET', path: '/api/other', route: '/api/other' }));
+  assert.deepEqual(fresh.takeSkipped(), []);
+  assert.equal(fresh.notEvaluated.get('CONTRACT:GET /api/other')?.notApplicable, true); // still in evidence
+});

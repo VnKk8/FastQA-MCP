@@ -1,5 +1,5 @@
 import { sevRank } from '../observation/types.js';
-import { byImportance } from './engine.js';
+import { byImportance, topTwo } from './engine.js';
 import { explain } from './explain.js';
 import { partialSuccess } from './effects.js';
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
@@ -56,7 +56,7 @@ export function summarize(obs, o = {}) {
         const policy = { outcome: 'not_enforced', failing: [], reasons: [] };
         return { policy, fresh: [], text: '', block: { status: 'not_evaluated', policyOutcome: 'not_enforced', coverage: 'disabled', observedRequests: 0, pendingRequests: 0, droppedEvents: 0, newCount: 0, recurringCount: 0, moreAvailable: false, infoCount: 0, rulesNotEvaluated: 0, findings: [] } };
     }
-    const { fresh, recurring, expected } = q.takeNew();
+    const { fresh, recurring, expected, earlier: open } = q.takeNew();
     const again = new Set(recurring.map((f) => f.id));
     const visible = (f) => sevRank(f.severity) >= sevRank('low');
     const shown = presentationOrder([...fresh, ...recurring].filter(visible), again);
@@ -96,9 +96,9 @@ export function summarize(obs, o = {}) {
     if (q.findingsDropped)
         tail.push(`${q.findingsDropped} findings over the limit not kept`);
     // a quiet result is clean only in its own scope: leads shown earlier that are still open are said, never dropped
-    const earlier = shown.length ? [] : q.openEarlier(new Set());
-    if (earlier.length)
-        tail.unshift(`${plural(earlier.length, 'earlier candidate')} still open (${earlier.slice(0, 2).map((f) => `${f.id} ${f.severity.toUpperCase()}`).join(', ')}${earlier.length > 2 ? `, +${earlier.length - 2}` : ''})`);
+    const earlier = shown.length ? { count: 0, top: [] } : { count: open.length, top: topTwo(open) };
+    if (earlier.count)
+        tail.unshift(`${plural(earlier.count, 'earlier candidate')} still open (${earlier.top.map((f) => `${f.id} ${f.severity.toUpperCase()}`).join(', ')}${earlier.count > 2 ? `, +${earlier.count - 2}` : ''})`);
     const lines = [];
     const asserted = assertionNote(o.assertions);
     if (shown.length) {
@@ -116,7 +116,7 @@ export function summarize(obs, o = {}) {
     }
     else {
         // "clean" only when nothing qualifies it: complete coverage, no open lead, every applicable check ran, no failed assertion
-        const head = state === 'partial' ? 'no findings so far' : earlier.length ? 'no new findings' : skipped.length ? 'no findings in the checks that ran' : o.assertions?.failed ? 'no findings' : 'clean';
+        const head = state === 'partial' ? 'no findings so far' : earlier.count ? 'no new findings' : skipped.length ? 'no findings in the checks that ran' : o.assertions?.failed ? 'no findings' : 'clean';
         lines.push(`QA: ${head} · ${tail.join(' · ')}${asserted}`);
     }
     if (policy.outcome === 'failed')

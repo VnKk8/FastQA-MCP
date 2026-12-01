@@ -359,6 +359,7 @@ export class QualityEngine {
 
   /** Checks that could not be evaluated since the last result (applicable ones only), most frequent first. */
   takeSkipped(): Array<{ id: string; reason: string; count: number }> {
+    if (!this.notEvaluated.size) return [];
     const out: Array<{ id: string; reason: string; count: number }> = [];
     for (const [id, e] of this.notEvaluated) {
       const before = this.skipShown.get(id) ?? 0;
@@ -369,10 +370,6 @@ export class QualityEngine {
     return out.sort((a, b) => b.count - a.count);
   }
 
-  /** Candidate findings (low and above) a result already showed and that are still open, except `except`: most important first. */
-  openEarlier(except: Set<string>): Finding[] {
-    return this.findings.filter((f) => f.status === 'candidate' && this.surfaced.has(f.id) && !except.has(f.id) && sevRank(f.severity) >= sevRank('low')).sort(byImportance);
-  }
 
   // ---------------------------------------------------------------- lifecycle
 
@@ -481,18 +478,23 @@ export class QualityEngine {
    * What the next result must show, most important first: findings never shown before (fresh) and known findings
    * that happened again since they were last shown (recurring). A repeat of a failure is never reported as "clean".
    */
-  takeNew(): { fresh: Finding[]; recurring: Finding[]; expected: Finding[] } {
-    const fresh: Finding[] = []; const recurring: Finding[] = []; const expected: Finding[] = [];
+  /**
+   * What a result shows: candidates not shown before (fresh), shown ones that happened again (recurring), expected
+   * failures first reported now; and, in the same pass, the candidates (low and above) shown earlier that are still
+   * open and did not happen again (FQA-34; collected only, see topTwo).
+   */
+  takeNew(): { fresh: Finding[]; recurring: Finding[]; expected: Finding[]; earlier: Finding[] } {
+    const fresh: Finding[] = []; const recurring: Finding[] = []; const expected: Finding[] = []; const earlier: Finding[] = [];
     for (const f of this.findings) {
       if (f.status === 'expected' && !this.expectedShown.has(f.id)) { expected.push(f); this.expectedShown.add(f.id); }
       const open = this.open(f);
       const seen = this.surfaced.get(f.id);
       if (f.status !== 'candidate') { if (seen !== undefined) this.surfaced.set(f.id, Math.min(seen, open)); continue; }
-      if (seen !== undefined && open <= seen) continue;
+      if (seen !== undefined && open <= seen) { if (f.severity !== 'info') earlier.push(f); continue; }
       (seen === undefined ? fresh : recurring).push(f);
       this.surfaced.set(f.id, open);
     }
-    return { fresh: fresh.sort(byImportance), recurring: recurring.sort(byImportance), expected };
+    return { fresh: fresh.sort(byImportance), recurring: recurring.sort(byImportance), expected, earlier };
   }
 
   policy(o: { findings?: Finding[]; pending: number; dropped: number; final: boolean }): PolicyOutcome {
@@ -511,6 +513,16 @@ const confRank = { low: 0, medium: 1, high: 2 } as const;
 const outcome = (r: RequestRecord) => (r.status !== undefined ? `returned ${r.status}` : `failed (${(r.failure ?? 'failed').replace(/^net::/, '')})`);
 /** one finding per distinct endpoint or message: capped so a page that logs unique errors cannot grow the list forever */
 const MAX_FINDINGS = 500;
+/** The two most important findings (byImportance) in one pass, without sorting the list. */
+export function topTwo(list: Finding[]): Finding[] {
+  const top: Finding[] = [];
+  for (const f of list) {
+    let i = top.length;
+    while (i > 0 && byImportance(f, top[i - 1]) < 0) i--;
+    if (i < 2) { top.splice(i, 0, f); if (top.length > 2) top.pop(); }
+  }
+  return top;
+}
 export const byImportance = (a: Finding, b: Finding) =>
   sevRank(b.severity) - sevRank(a.severity) || confRank[b.confidence] - confRank[a.confidence] || a.firstSequence - b.firstSequence;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);

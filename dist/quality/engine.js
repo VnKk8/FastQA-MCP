@@ -374,6 +374,8 @@ export class QualityEngine {
     }
     /** Checks that could not be evaluated since the last result (applicable ones only), most frequent first. */
     takeSkipped() {
+        if (!this.notEvaluated.size)
+            return [];
         const out = [];
         for (const [id, e] of this.notEvaluated) {
             const before = this.skipShown.get(id) ?? 0;
@@ -383,10 +385,6 @@ export class QualityEngine {
             this.skipShown.set(id, e.count);
         }
         return out.sort((a, b) => b.count - a.count);
-    }
-    /** Candidate findings (low and above) a result already showed and that are still open, except `except`: most important first. */
-    openEarlier(except) {
-        return this.findings.filter((f) => f.status === 'candidate' && this.surfaced.has(f.id) && !except.has(f.id) && sevRank(f.severity) >= sevRank('low')).sort(byImportance);
     }
     // ---------------------------------------------------------------- lifecycle
     report(d) {
@@ -518,10 +516,16 @@ export class QualityEngine {
      * What the next result must show, most important first: findings never shown before (fresh) and known findings
      * that happened again since they were last shown (recurring). A repeat of a failure is never reported as "clean".
      */
+    /**
+     * What a result shows: candidates not shown before (fresh), shown ones that happened again (recurring), expected
+     * failures first reported now; and, in the same pass, the candidates (low and above) shown earlier that are still
+     * open and did not happen again (FQA-34; collected only, see topTwo).
+     */
     takeNew() {
         const fresh = [];
         const recurring = [];
         const expected = [];
+        const earlier = [];
         for (const f of this.findings) {
             if (f.status === 'expected' && !this.expectedShown.has(f.id)) {
                 expected.push(f);
@@ -534,12 +538,15 @@ export class QualityEngine {
                     this.surfaced.set(f.id, Math.min(seen, open));
                 continue;
             }
-            if (seen !== undefined && open <= seen)
+            if (seen !== undefined && open <= seen) {
+                if (f.severity !== 'info')
+                    earlier.push(f);
                 continue;
+            }
             (seen === undefined ? fresh : recurring).push(f);
             this.surfaced.set(f.id, open);
         }
-        return { fresh: fresh.sort(byImportance), recurring: recurring.sort(byImportance), expected };
+        return { fresh: fresh.sort(byImportance), recurring: recurring.sort(byImportance), expected, earlier };
     }
     policy(o) {
         if (!this.cfg.enforce)
@@ -560,6 +567,21 @@ const confRank = { low: 0, medium: 1, high: 2 };
 const outcome = (r) => (r.status !== undefined ? `returned ${r.status}` : `failed (${(r.failure ?? 'failed').replace(/^net::/, '')})`);
 /** one finding per distinct endpoint or message: capped so a page that logs unique errors cannot grow the list forever */
 const MAX_FINDINGS = 500;
+/** The two most important findings (byImportance) in one pass, without sorting the list. */
+export function topTwo(list) {
+    const top = [];
+    for (const f of list) {
+        let i = top.length;
+        while (i > 0 && byImportance(f, top[i - 1]) < 0)
+            i--;
+        if (i < 2) {
+            top.splice(i, 0, f);
+            if (top.length > 2)
+                top.pop();
+        }
+    }
+    return top;
+}
 export const byImportance = (a, b) => sevRank(b.severity) - sevRank(a.severity) || confRank[b.confidence] - confRank[a.confidence] || a.firstSequence - b.firstSequence;
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const show = (v) => { const s = JSON.stringify(v) ?? 'undefined'; return s.length > 60 ? s.slice(0, 57) + '…' : s; };
