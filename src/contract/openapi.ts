@@ -641,8 +641,11 @@ function loadSpec(c: { origin?: string; spec: string; basePath?: string }, baseD
   }
   if (!file) return escaped === bases.length ? 'path is outside the fastqa and project directories' : 'file not found in the fastqa or project directory';
   // checked at every open, cached or not: a link may have been pointed elsewhere since
-  let real: string; let realBase: string; let allowed: string;
-  try { realBase = realpathSync(base); real = realpathSync(file); inside(realBase, real); allowed = realpathSync.native(path.dirname(baseDir)); } catch { return 'path resolves outside the allowed directory'; }
+  let real: string; let realBase: string;
+  try { realBase = realpathSync(base); real = realpathSync(file); inside(realBase, real); } catch { return 'path resolves outside the allowed directory'; }
+  // where referenced files may live (the project root): resolved only for a contract that references files
+  let allowedDir: string | undefined;
+  const allowed = () => (allowedDir ??= realpathSync.native(path.dirname(baseDir)));
   const key = JSON.stringify([real, c.spec, c.origin ?? null, c.basePath ?? null]);
   pinned.add(key);
   let read: { text: string; stamp: Stamp } | string;
@@ -651,14 +654,15 @@ function loadSpec(c: { origin?: string; spec: string; basePath?: string }, baseD
     if (!st.isFile()) return 'not a file';
     if (st.size > MAX_SPEC_BYTES) return `larger than ${MAX_SPEC_BYTES / 1024 / 1024} MiB`;
     const hit = loaded.get(key);
-    if (hit && sameStamp(hit.stamp, stampOf(st)) && depsUnchanged(hit.deps, allowed)) { loaded.delete(key); loaded.set(key, hit); return hit.result; }
+    if (hit && sameStamp(hit.stamp, stampOf(st)) && (!hit.deps.length || depsUnchanged(hit.deps, allowed()))) { loaded.delete(key); loaded.set(key, hit); return hit.result; }
     read = readStable(real);
   } catch (e: any) {
     return `cannot be read (${String(e?.code ?? e?.message ?? e).slice(0, 60)})`;
   }
   if (typeof read === 'string') return read; // not remembered: the next session tries again
   const deps: Dep[] = [];
-  const root: { real: string; allowed: string; transient?: boolean } = { real, allowed };
+  let root: { real: string; allowed: string; transient?: boolean };
+  try { root = { real, allowed: allowed() }; } catch { return 'path resolves outside the allowed directory'; }
   const result = build(c, read.text, root, deps);
   if (root.transient) return result; // a referenced file could not be read for now: not remembered, read again next session
   const bytes = read.stamp.size + deps.reduce((n, d) => n + (d.stamp?.size ?? 0), 0);

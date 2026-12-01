@@ -778,16 +778,17 @@ function loadSpec(c, baseDir, pinned) {
     // checked at every open, cached or not: a link may have been pointed elsewhere since
     let real;
     let realBase;
-    let allowed;
     try {
         realBase = realpathSync(base);
         real = realpathSync(file);
         inside(realBase, real);
-        allowed = realpathSync.native(path.dirname(baseDir));
     }
     catch {
         return 'path resolves outside the allowed directory';
     }
+    // where referenced files may live (the project root): resolved only for a contract that references files
+    let allowedDir;
+    const allowed = () => (allowedDir ??= realpathSync.native(path.dirname(baseDir)));
     const key = JSON.stringify([real, c.spec, c.origin ?? null, c.basePath ?? null]);
     pinned.add(key);
     let read;
@@ -798,7 +799,7 @@ function loadSpec(c, baseDir, pinned) {
         if (st.size > MAX_SPEC_BYTES)
             return `larger than ${MAX_SPEC_BYTES / 1024 / 1024} MiB`;
         const hit = loaded.get(key);
-        if (hit && sameStamp(hit.stamp, stampOf(st)) && depsUnchanged(hit.deps, allowed)) {
+        if (hit && sameStamp(hit.stamp, stampOf(st)) && (!hit.deps.length || depsUnchanged(hit.deps, allowed()))) {
             loaded.delete(key);
             loaded.set(key, hit);
             return hit.result;
@@ -811,7 +812,13 @@ function loadSpec(c, baseDir, pinned) {
     if (typeof read === 'string')
         return read; // not remembered: the next session tries again
     const deps = [];
-    const root = { real, allowed };
+    let root;
+    try {
+        root = { real, allowed: allowed() };
+    }
+    catch {
+        return 'path resolves outside the allowed directory';
+    }
     const result = build(c, read.text, root, deps);
     if (root.transient)
         return result; // a referenced file could not be read for now: not remembered, read again next session
