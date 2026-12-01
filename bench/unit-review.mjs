@@ -175,14 +175,88 @@ test('FQA-34/39: earlier open leads and skipped checks are reported per result; 
   fresh.onResponse(rec({ status: 500, method: 'GET', path: '/api/new', route: '/api/new' }));
   assert.equal(fresh.takeNew().earlier.length, 0); // shown now (fresh), not earlier
   assert.equal(fresh.takeNew().earlier.length, 1); // the next result: earlier
-  // skipped checks: each is reported once per result, a route outside the contracts never
-  fresh.markNotEvaluated('CONTRACT-SCHEMA', 'response body not available (capture-off)');
-  assert.deepEqual(fresh.takeSkipped().map((s) => s.id), ['CONTRACT-SCHEMA']);
-  assert.deepEqual(fresh.takeSkipped(), []);
-  fresh.markNotEvaluated('CONTRACT-SCHEMA', 'response body not available (capture-off)');
-  assert.deepEqual(fresh.takeSkipped().map((s) => [s.id, s.count]), [['CONTRACT-SCHEMA', 1]]);
-  fresh.contract = { checkResponse: () => ({ matched: false, issues: [], notEvaluated: 'no matching operation in the contract' }), checkBody: () => ({ matched: false, issues: [] }), wantsBody: () => false };
+  // skipped checks of a result are reported in that result; a session-wide gap (markNotEvaluated) in every result
+  const ids = (t) => t.items.map((s) => [s.id, s.count, !!s.repeat]);
+  fresh.contract = { checkResponse: (r) => (r.path === '/api/other' ? { matched: false, issues: [], notEvaluated: 'no matching operation in the contract' } : { matched: true, issues: [], notEvaluated: 'remote $ref is not resolved' }), checkBody: () => ({ matched: true, issues: [] }), wantsBody: () => false };
+  fresh.onResponse(rec({ status: 200, method: 'GET', path: '/api/doc', route: '/api/doc' }));
+  assert.deepEqual(ids(fresh.takeSkipped()), [['CONTRACT:GET /api/doc', 1, false]]);
+  assert.deepEqual(ids(fresh.takeSkipped()), []);
+  fresh.onResponse(rec({ status: 200, method: 'GET', path: '/api/doc', route: '/api/doc' }));
+  assert.deepEqual(ids(fresh.takeSkipped()), [['CONTRACT:GET /api/doc', 1, false]]);
+  fresh.markNotEvaluated('PERF-BASELINE', 'no response-time baseline recorded for this scope');
+  assert.deepEqual(ids(fresh.takeSkipped()), [['PERF-BASELINE', 1, false]]);
+  assert.deepEqual(ids(fresh.takeSkipped()), [['PERF-BASELINE', 0, true]]); // said again, without its reason
+  // a route outside the contracts, once a contract matched something: evidence only
   fresh.onResponse(rec({ status: 200, method: 'GET', path: '/api/other', route: '/api/other' }));
-  assert.deepEqual(fresh.takeSkipped(), []);
+  assert.deepEqual(ids(fresh.takeSkipped()), [['PERF-BASELINE', 0, true]]);
   assert.equal(fresh.notEvaluated.get('CONTRACT:GET /api/other')?.notApplicable, true); // still in evidence
+});
+
+test('FQA-34 review fixes: session gaps in every result, bounded gaps never silent, failed steps, drops and third-party failures', async () => {
+  const { summarize } = await import('../dist/quality/summary.js');
+  const mk = (raw = {}) => {
+    const c = cfg(raw);
+    const quality = new QualityEngine(c, { scopeOf: () => undefined, currentBatchId: () => 'B-1', describeAction: () => '', isReported: () => false });
+    const obs = { coverage: () => ({ state: 'complete', pending: 0, dropped: 0 }), quality, actions: { markReported() {}, describe: () => 'A-1 click "Save" (inferred)' }, stats: { tracked: 0, thirdPartyFailed: 0 }, cfg: c, requestsOf: () => [] };
+    return { obs, quality };
+  };
+  const line = (obs, o) => summarize(obs, o).text.split('\n')[0];
+  const contract = (match) => ({ checkResponse: (r) => (match(r) ? { matched: true, issues: [], ...(r.path.startsWith('/api/gap') ? { notEvaluated: 'remote $ref is not resolved' } : {}) } : { matched: false, issues: [], notEvaluated: 'no matching operation in the contract' }), checkBody: () => ({ matched: true, issues: [] }), wantsBody: () => false });
+  const ok = (path) => rec({ status: 200, method: 'GET', path, route: path });
+
+  // a contract that could not be loaded is a gap of the whole session: said in every result, never "clean"
+  {
+    const { obs, quality } = mk();
+    quality.markNotEvaluated('CONTRACT:contracts/payments.json', 'not loaded (file not found in the fastqa or project directory)');
+    assert.match(line(obs), /^QA: no findings in the checks that ran · .*1 check not evaluated \(CONTRACT:contracts\/payments\.json: not loaded \(file not found/);
+    assert.match(line(obs), /^QA: no findings in the checks that ran · .*1 check not evaluated \(CONTRACT:contracts\/payments\.json, this session\)/);
+  }
+  // while a contract is missing, a route the loaded ones do not describe may be one it describes: a gap, not "outside"
+  {
+    const { obs, quality } = mk();
+    quality.contractsIncomplete = true; quality.contract = contract((r) => r.path === '/api/known');
+    quality.onResponse(ok('/api/known'));
+    quality.onResponse(ok('/api/payments'));
+    assert.match(line(obs), /1 check not evaluated \(CONTRACT:GET \/api\/payments: no matching operation in the contract\)/);
+  }
+  // a contract that has matched nothing yet (a wrong basePath matches nothing): its unmatched routes are said
+  {
+    const { obs, quality } = mk();
+    quality.contract = contract((r) => r.path === '/api/known');
+    quality.onResponse(ok('/api/a'));
+    assert.match(line(obs), /^QA: no findings in the checks that ran · .*CONTRACT:GET \/api\/a: no matching operation/);
+    quality.onResponse(ok('/api/known'));
+    quality.onResponse(ok('/api/b'));
+    assert.match(line(obs), /^QA: clean · /); // once something matched, a route outside the contracts is not a gap
+  }
+  // routes outside the contracts never crowd out a real gap; real gaps over the bound are counted, never silent
+  {
+    const { obs, quality } = mk();
+    quality.contract = contract((r) => r.path === '/api/known' || r.path.startsWith('/api/gap'));
+    quality.onResponse(ok('/api/known'));
+    for (let i = 0; i < 150; i++) quality.onResponse(ok(`/api/outside${i}`));
+    line(obs);
+    quality.onResponse(ok('/api/gap0'));
+    assert.match(line(obs), /^QA: no findings in the checks that ran · .*1 check not evaluated \(CONTRACT:GET \/api\/gap0: remote \$ref is not resolved\)/);
+    for (let i = 1; i <= 120; i++) quality.onResponse(ok(`/api/gap${i}`));
+    assert.match(line(obs), /120 checks not evaluated \(CONTRACT:GET \/api\/gap1: remote \$ref is not resolved; \+119 more\)/);
+  }
+  // a failed step (assertions after it not run) is never next to "clean"
+  { const { obs } = mk(); assert.match(line(obs, { assertions: { passed: 0, failed: 0, notRun: 2 } }), /^QA: no findings · .*no assertion ran \(2 not run\)/); }
+  // findings dropped over the bound in this result: never "clean"
+  {
+    const { obs, quality } = mk();
+    quality.findingsDropped = 3;
+    assert.match(line(obs), /^QA: no findings kept · .*3 findings over the limit not kept \(3 in this result\)/);
+    assert.match(line(obs), /^QA: clean · .*3 findings over the limit not kept$/);
+  }
+  // an info-only observation is never an "earlier candidate"; a third-party failure no rule judges is said once
+  {
+    const { obs, quality } = mk();
+    quality.onResponse(rec({ status: 401, method: 'GET', path: '/api/me', route: '/api/me' }));
+    assert.match(line(obs), /^QA: clean · .*1 info/);
+    obs.stats.thirdPartyFailed = 2;
+    assert.match(line(obs), /^QA: clean · .*2 third-party requests failed \(not judged\)/);
+    assert.doesNotMatch(line(obs), /third-party|earlier candidate/);
+  }
 });

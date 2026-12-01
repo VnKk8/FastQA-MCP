@@ -93,11 +93,24 @@ export class QualityEngine {
   private n = 0;
   /**
    * rule or check id -> why it could not be evaluated (e.g. payload not captured). `notApplicable`: the check had nothing
-   * to apply to (a route that no configured contract describes): kept for evidence, never counted as a gap in coverage.
+   * to apply to (a route that no configured contract describes): kept for evidence, not a gap in coverage while the
+   * contracts are whole and match something. `session`: a gap of the whole session (a contract that could not be
+   * loaded, no baseline for the scope), said in every result, not only the one it was recorded in.
    */
-  notEvaluated = new Map<string, { reason: string; count: number; notApplicable?: true }>();
+  notEvaluated = new Map<string, { reason: string; count: number; notApplicable?: true; session?: true }>();
   /** not-evaluated id -> its count when a result last reported it (what a result says is about its own scope) */
   private skipShown = new Map<string, number>();
+  /** applicable and not-applicable entries are bounded apart, so routes outside the contracts never crowd out real gaps */
+  private applicableSkips = 0; private notApplicableSkips = 0;
+  /** third-party failures (observer stats) a result already said */
+  thirdPartyShown = 0;
+  /** applicable gaps not recorded because the bound was reached: counted and said, never silent */
+  skipsDropped = 0; private skipsDroppedShown = 0;
+  private findingsDroppedShown = 0;
+  /** a configured contract could not be loaded: a route the others do not describe may be one it describes */
+  contractsIncomplete = false;
+  /** responses a contract operation matched: while none did, routes outside the contracts are said (a wrong basePath) */
+  private contractMatched = 0;
   /** finding id -> open (unexplained) occurrences that were already shown inline */
   private surfaced = new Map<string, number>();
   /** findings already reported as expected (a negative test that failed as asserted): said once, never as a lead */
@@ -331,7 +344,8 @@ export class QualityEngine {
 
   private contractIssues(out: ContractOutcome, rec: RequestRecord, ev?: Observation) {
     // a route no contract describes is outside the contracts, not a check that failed to run
-    if (out.notEvaluated) this.skip(`CONTRACT:${rec.method} ${rec.route}`, out.notEvaluated, !out.matched);
+    if (out.matched) this.contractMatched++;
+    if (out.notEvaluated) this.skip(`CONTRACT:${rec.method} ${rec.route}`, out.notEvaluated, !out.matched && !this.contractsIncomplete);
     for (const i of out.issues) {
       const ruleId = i.kind === 'status' ? 'CONTRACT-STATUS' : i.kind === 'media' ? 'CONTRACT-MEDIA' : 'CONTRACT-SCHEMA';
       this.report({
@@ -350,25 +364,39 @@ export class QualityEngine {
   }
 
   /** A rule or check that could not be evaluated in this session, with the reason (counted, never a pass). */
-  markNotEvaluated(id: string, reason: string) { this.skip(id, reason); }
+  /** A gap of the whole session (said in every result until the session ends): a contract not loaded, no baseline. */
+  markNotEvaluated(id: string, reason: string) { this.skip(id, reason, false, true); }
 
-  private skip(id: string, reason: string, notApplicable = false) {
+  private skip(id: string, reason: string, notApplicable = false, session = false) {
     const e = this.notEvaluated.get(id);
-    if (e) e.count++; else if (this.notEvaluated.size < 100) this.notEvaluated.set(id, { reason, count: 1, ...(notApplicable ? { notApplicable: true as const } : {}) });
+    if (e) { e.count++; return; }
+    if (notApplicable ? this.notApplicableSkips >= 100 : this.applicableSkips >= 100) { if (!notApplicable) this.skipsDropped++; return; }
+    if (notApplicable) this.notApplicableSkips++; else this.applicableSkips++;
+    this.notEvaluated.set(id, { reason, count: 1, ...(notApplicable ? { notApplicable: true as const } : {}), ...(session ? { session: true as const } : {}) });
   }
 
-  /** Checks that could not be evaluated since the last result (applicable ones only), most frequent first. */
-  takeSkipped(): Array<{ id: string; reason: string; count: number }> {
-    if (!this.notEvaluated.size) return [];
-    const out: Array<{ id: string; reason: string; count: number }> = [];
+  /**
+   * What a result says about checks that did not run: those skipped since the last result (most frequent first), every
+   * session-wide gap (`repeat`: said before, so the result names it without the reason), and gaps over the bound. Routes
+   * outside the contracts count only while no response matched a contract operation (a wrong basePath matches nothing).
+   */
+  takeSkipped(): { items: Array<{ id: string; reason: string; count: number; repeat?: true }>; dropped: number } {
+    const dropped = this.skipsDropped - this.skipsDroppedShown;
+    this.skipsDroppedShown = this.skipsDropped;
+    if (!this.notEvaluated.size) return { items: [], dropped };
+    const now: Array<{ id: string; reason: string; count: number; repeat?: true }> = []; const session: typeof now = [];
+    const outside = this.contract !== undefined && this.contractMatched === 0;
     for (const [id, e] of this.notEvaluated) {
       const before = this.skipShown.get(id) ?? 0;
-      if (e.notApplicable || e.count <= before) continue;
-      out.push({ id, reason: e.reason, count: e.count - before });
-      this.skipShown.set(id, e.count);
+      if (e.notApplicable && !outside) continue;
+      if (e.count > before) { (e.session ? session : now).push({ id, reason: e.reason, count: e.count - before }); this.skipShown.set(id, e.count); }
+      else if (e.session) session.push({ id, reason: e.reason, count: 0, repeat: true });
     }
-    return out.sort((a, b) => b.count - a.count);
+    return { items: [...now.sort((a, b) => b.count - a.count), ...session], dropped };
   }
+
+  /** Findings over the bound that were not kept since the last result. */
+  takeDropped(): number { const n = this.findingsDropped - this.findingsDroppedShown; this.findingsDroppedShown = this.findingsDropped; return n; }
 
 
   // ---------------------------------------------------------------- lifecycle

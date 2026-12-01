@@ -124,11 +124,20 @@ export function summarize(obs: Observer, o: { requestsBefore?: number; final?: b
     tail.push(`${plural(expected.length, 'expected failure')} (${ep ? `${ep.status ?? ''} ${ep.method} ${ep.route}`.trim() : expected[0].ruleId}${expected.length > 1 ? `, +${expected.length - 1} more` : ''}; asserted, not a lead)`);
   }
   if (info) tail.push(`${info} info`);
-  // checks that could not run in this result (a body not captured, a contract not loaded): never counted as passed.
-  // A route that no contract describes is not a gap. Earlier ones stay listed in evidence {view:"summary"}.
-  const skipped = q.takeSkipped();
-  if (skipped.length) tail.push(`${plural(skipped.length, 'check')} not evaluated (${skipped[0].id}: ${skipped[0].reason}${skipped.length > 1 ? `; +${skipped.length - 1} more` : ''})`);
-  if (q.findingsDropped) tail.push(`${q.findingsDropped} findings over the limit not kept`);
+  // checks that could not run (a body not captured in this result, a contract not loaded for the whole session): never
+  // counted as passed. A route that no contract describes is not a gap. Earlier ones stay in evidence {view:"summary"}.
+  const { items: skipped, dropped: skipsLost } = q.takeSkipped();
+  const nSkipped = skipped.length + skipsLost;
+  if (nSkipped) {
+    const first = skipped[0];
+    const what = first ? (first.repeat ? `${first.id}, this session` : `${first.id}: ${first.reason}`) : 'over the limit of recorded checks';
+    tail.push(`${plural(nSkipped, 'check')} not evaluated (${what}${nSkipped > 1 ? `; +${nSkipped - 1} more` : ''})`);
+  }
+  const lost = q.takeDropped();
+  if (q.findingsDropped) tail.push(`${q.findingsDropped} findings over the limit not kept${lost ? ` (${lost} in this result)` : ''}`);
+  // failures no rule judges (third-party responses of 400 or more, blocked third-party requests): said when new
+  const tp = obs.stats.thirdPartyFailed - q.thirdPartyShown; q.thirdPartyShown = obs.stats.thirdPartyFailed;
+  if (tp > 0) tail.push(`${plural(tp, 'third-party request')} failed (not judged)`);
   // a quiet result is clean only in its own scope: leads shown earlier that are still open are said, never dropped
   const earlier = shown.length ? { count: 0, top: [] as Finding[] } : { count: open.length, top: topTwo(open) };
   if (earlier.count) tail.unshift(`${plural(earlier.count, 'earlier candidate')} still open (${earlier.top.map((f) => `${f.id} ${f.severity.toUpperCase()}`).join(', ')}${earlier.count > 2 ? `, +${earlier.count - 2}` : ''})`);
@@ -145,8 +154,10 @@ export function summarize(obs: Observer, o: { requestsBefore?: number; final?: b
       ? `  → leads, not confirmed defects. ${inline[0].id}: ${top.impact}. Next: ${top.next}`
       : '  → leads, not confirmed defects: check them with evidence {view:"findings"} before reporting success');
   } else {
-    // "clean" only when nothing qualifies it: complete coverage, no open lead, every applicable check ran, no failed assertion
-    const head = state === 'partial' ? 'no findings so far' : earlier.count ? 'no new findings' : skipped.length ? 'no findings in the checks that ran' : o.assertions?.failed ? 'no findings' : 'clean';
+    // "clean" only when nothing qualifies it: complete coverage, no open lead, every applicable check ran, every finding
+    // kept, no failed step or assertion
+    const head = state === 'partial' ? 'no findings so far' : earlier.count ? 'no new findings' : nSkipped ? 'no findings in the checks that ran'
+      : lost ? 'no findings kept' : o.assertions?.failed || o.assertions?.notRun ? 'no findings' : 'clean';
     lines.push(`QA: ${head} · ${tail.join(' · ')}${asserted}`);
   }
   if (policy.outcome === 'failed') lines.push(`QA policy (strict): FAILED — ${policy.reasons.join('; ')}`);

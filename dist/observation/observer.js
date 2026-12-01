@@ -113,7 +113,8 @@ export class Observer {
     capturedBytes = 0;
     firstParty = new Set();
     siblings = true;
-    stats = { requests: 0, tracked: 0, firstParty: 0, thirdParty: 0, bodiesCaptured: 0, bodiesSkipped: 0, consoleErrors: 0, pageErrors: 0 };
+    /** thirdPartyFailed: third-party responses of 400 or more and transport failures (not aborts); no rule judges them */
+    stats = { requests: 0, tracked: 0, firstParty: 0, thirdParty: 0, thirdPartyFailed: 0, bodiesCaptured: 0, bodiesSkipped: 0, consoleErrors: 0, pageErrors: 0 };
     sinks = [];
     /** a fingerprint of each submission (method, URL, body hash), never the body: kept out of the record and its exports */
     bodyKeys = new WeakMap();
@@ -327,6 +328,8 @@ export class Observer {
             return rec;
         rec.status = res.status();
         rec.responseMs = this.now();
+        if (!rec.firstParty && rec.status >= 400 && !/favicon/.test(rec.url))
+            this.stats.thirdPartyFailed++;
         const h = res.headers();
         rec.contentType = h['content-type']?.split(';')[0].trim();
         for (const name of TRACE_HEADERS)
@@ -366,6 +369,8 @@ export class Observer {
         rec.failure = req.failure()?.errorText ?? 'failed';
         rec.endedMs = this.now();
         rec.aborted = /ERR_ABORTED/.test(rec.failure);
+        if (!rec.firstParty && !rec.aborted)
+            this.stats.thirdPartyFailed++;
         this.settle(rec);
         // An abort is only called "navigation noise" when there is evidence: the page navigated or closed after the request started.
         const navigated = (this.lastNav.get(rec.pageId ?? '') ?? -1) >= rec.startedMs || page.isClosed();

@@ -184,12 +184,17 @@ test('explanations (FQA-33/37): every rule, read and write, every attribution: d
     const e = explain(f, describe);
     assert.deepEqual(explain(f, describe), e, `${r.id}: deterministic`);
     assert.ok(e.impact.length > 10 && e.next.length > 10, r.id);
-    // never a retry, a second click or a promise that repeating is harmless
-    assert.doesNotMatch(e.next, /\b(submit|send|click)( it)? again\b(?! (to find out|is))|retry the submission|is safe|harmless/i, `${r.id} ${method}: ${e.next}`);
+    // never a retry, a second click or a promise that repeating is harmless: once the negated parts ("do not …",
+    // "without …", "never …") are removed, nothing is left that does something again
+    const positive = e.next.replace(/\b(do not|don't|without|never)\b[^.;:]*/gi, '');
+    assert.doesNotMatch(positive, /\bagain\b|\bretry|\btrying\b|harmless|is safe/i, `${r.id} ${method}: ${e.next}`);
+    if (method !== 'GET') assert.doesNotMatch(e.next, /--repeat|repeat the (flow|journey)/i, `${r.id} ${method}: a write is never repeated to measure it`);
     // an evidence hint names this finding, never a placeholder
     assert.doesNotMatch(`${e.impact} ${e.next}`, /\{finding\}|F-…/, `${r.id}: ${e.next}`);
-    // a hypothesis is never stated as a fact: impacts that speak of effects say so
-    if (/may|might|can/.test(e.impact)) assert.ok(/not verified|unknown|noise|often|may|can/.test(e.impact), r.id);
+    // a possible effect is never stated as a fact: an impact that names one carries its uncertainty
+    if (/missing|duplicate|inconsistent|misbehave|mishandle|fail to read|not have completed|stale|incomplete|wait forever/.test(e.impact)) {
+      assert.match(e.impact, /not verified|\bmay\b|\bmight\b|\bcan\b|unknown/, `${r.id}: ${e.impact}`);
+    }
     // a write is never followed by "send it again"; its next check never resubmits
     if (method !== 'GET' && /^(NET-5XX|NET-FAIL|CONTRACT-STATUS|CONTRACT-SCHEMA)$/.test(r.id)) assert.doesNotMatch(e.next, /reload/, `${r.id} ${method}`);
   }

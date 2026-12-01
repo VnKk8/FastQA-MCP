@@ -109,7 +109,7 @@ export type Severity = 'info' | 'low' | 'medium' | 'high';
 export const SEVERITIES: Severity[] = ['info', 'low', 'medium', 'high'];
 const RANK: Record<string, number> = { info: 0, low: 1, medium: 2, high: 3 };
 /** position in SEVERITIES (-1 when unknown), as a lookup: it runs in every sort of findings */
-export const sevRank = (s: Severity) => RANK[s] ?? -1;
+export const sevRank = (s: Severity) => (Object.hasOwn(RANK, s) ? RANK[s] : -1);
 
 export interface Finding {
   schemaVersion: 1;

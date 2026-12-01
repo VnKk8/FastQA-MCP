@@ -143,10 +143,11 @@ const newDir = (p) => mkdtempSync(path.join(tmpdir(), p));
   const { call } = s;
   const opened = await call('open', { url: `${base}/orders?notify=off`, fresh: true });
   let out = await call('act', { steps: place });
-  has('contract: a documented response that matches is clean', out, 'QA: clean');
+  lacks('contract: a documented response that matches is no finding', out, /F-\d{3} \w+ CONTRACT-/);
   check('contract: an unusable document is a warning, the session goes on', /contract "contracts\/missing\.json"/.test(s.stderr.join('')), s.stderr.join(''));
-  // said in the result of the session's first call, with its reason (1.0.7: a result reports the checks of its own scope)
+  // a gap of the whole session: the first result gives the reason, every later one names it, none says "clean"
   has('contract: an unusable document is said in the QA line, not only on stderr', opened, /QA: no findings in the checks that ran .*1 check not evaluated \(CONTRACT:contracts\/missing\.json: not loaded \(file not found in the fastqa or project directory\)\)/);
+  has('contract: ...and in every later result of the session, never "clean" while it is missing', out, /QA: no findings in the checks that ran .*1 check not evaluated \(CONTRACT:contracts\/missing\.json, this session\)/);
   out = await call('evidence', { view: 'summary' });
   has('contract: the evidence names the unusable document and why it is not checked', out, /CONTRACT:contracts\/missing\.json — not loaded \(file not found in the fastqa or project directory\)/);
   await call('open', { url: `${base}/orders?notify=off&order=contract`, fresh: true });

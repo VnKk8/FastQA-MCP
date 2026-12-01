@@ -21,9 +21,9 @@ export function explain(f, describe) {
         case 'NET-5XX':
             return write
                 ? { relation, impact: `the server failed ${call}; what it should have saved or sent may be missing (not verified)`, next: `check the resulting state (the record, message or email it should create) ${noResubmit}` }
-                : { relation, impact: `the server failed to deliver ${call}; the page may show incomplete or stale data (not verified)`, next: 'check in a snapshot whether the page shows complete data; a reload would send the request again' };
+                : { relation, impact: `the server failed to deliver ${call}; the page may show incomplete or stale data (not verified)`, next: 'check in a snapshot whether the page shows complete data (a snapshot reads the page, not the server)' };
         case 'NET-4XX':
-            return { relation, impact: `the server refused ${call}; expected only in a negative test (not verified)`, next: `if this was a negative test, assert it with expect_request; otherwise compare the inputs with what the endpoint accepts` };
+            return { relation, impact: `the server refused ${call}; expected only in a negative test (not verified)`, next: `compare the inputs with what the endpoint accepts; if it was an intended negative test, give that test an expect_request step${write ? ', and do not send it again now to confirm' : ''}` };
         case 'NET-FAIL':
             return write
                 ? { relation, impact: `${call} got no response (network, CORS or blocked request); whether the server received it is unknown`, next: `read the error in ${ev()}; do not send it again to find out, check the resulting state instead` }
@@ -37,7 +37,7 @@ export function explain(f, describe) {
         case 'FALSE-SUCCESS':
             return { relation, impact: 'the person was told it worked although a submission failed: data may be missing (not verified)', next: `check whether the data was really saved ${noResubmit}` };
         case 'FALSE-FAILURE':
-            return { relation, impact: 'the person was told it failed although every call succeeded at HTTP level; they may retry and create a duplicate (not verified)', next: `check whether the operation took effect (the record exists) before trying again; HTTP 2xx alone does not prove it` };
+            return { relation, impact: 'the person was told it failed although every call succeeded at HTTP level; they may retry and create a duplicate (not verified)', next: `check whether the operation took effect (the record exists) ${noResubmit}: HTTP 2xx alone does not prove it, and a second submission may create the duplicate` };
         case 'PARTIAL-SUCCESS':
             return { relation, impact: 'part of the operation was kept and part was not: data may be inconsistent (not verified)', next: `check which parts were saved ${noResubmit}` };
         case 'DUPLICATE-SUBMIT':
@@ -58,7 +58,9 @@ export function explain(f, describe) {
             return { relation, impact: 'the response broke a configured business rule although its status looked fine; the operation may not have taken effect (not verified)', next: `the field and its value are in the finding; check the resulting state ${noResubmit} (${ev(true)} shows the sanitized response)` };
         case 'PERF-SLOW':
         case 'PERF-BASELINE':
-            return { relation, impact: 'a response took longer than its limit; one slow sample can be noise', next: 'compare with more samples of the same read-only workload (a recorded baseline, --repeat) before reporting it' };
+            return write
+                ? { relation, impact: 'a response took longer than its limit; one slow sample can be noise', next: 'compare with a recorded baseline for this endpoint before reporting it; do not repeat the write to measure it' }
+                : { relation, impact: 'a response took longer than its limit; one slow sample can be noise', next: 'compare with more samples of the same read (a recorded baseline, or --repeat of a read-only flow) before reporting it' };
         case 'PERF-CALLS':
             return { relation, impact: 'one action sent the same call more often than the configured limit: extra load, or a loop (not verified)', next: `see in ${ev()} which calls repeated and whether the action itself starts them` };
         // contract findings: expected and actual come from the contract and the response headers, never from body values

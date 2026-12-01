@@ -4,4 +4,4 @@
 export const SEVERITIES = ['info', 'low', 'medium', 'high'];
 const RANK = { info: 0, low: 1, medium: 2, high: 3 };
 /** position in SEVERITIES (-1 when unknown), as a lookup: it runs in every sort of findings */
-export const sevRank = (s) => RANK[s] ?? -1;
+export const sevRank = (s) => (Object.hasOwn(RANK, s) ? RANK[s] : -1);

@@ -48,6 +48,7 @@ export function installServices() {
       // a configured contract that cannot be used is said in the session's results ("not evaluated"), not only on stderr:
       // its endpoints are not checked, which is never the same as checked and clean
       for (const u of unavailable) obs.quality.markNotEvaluated(`CONTRACT:${u.spec}`, `not loaded (${u.reason})`);
+      obs.quality.contractsIncomplete = unavailable.length > 0;
     }
     // labels the caller gave for this run (never inferred): they scope baselines and appear in bundles
     if (s.role) obs.environment.role = s.role;

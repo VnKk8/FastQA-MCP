@@ -72,8 +72,14 @@ const LEGACY = '⚠';
   check('schema not captured: never "clean" while the schema check did not run', qaLine(out).startsWith('QA: no findings in the checks that ran · '), qaLine(out));
   has('schema not captured: which check, and why', out, '1 check not evaluated (CONTRACT-SCHEMA: response body not available (capture-off))');
   await n.call('open', { url: `${base}/orders?notify=off&slow=30`, fresh: true });
-  out = await n.call('act', { steps: [{ do: 'click', target: 'Load history' }, { do: 'expect_text', value: 'History loaded' }] }); // GET /api/slow: not in the contract
-  check('a route that no contract describes is not a gap in coverage', qaLine(out).startsWith('QA: clean · ') && !out.includes('not evaluated'), qaLine(out));
+  const history = [{ do: 'click', target: 'Load history' }, { do: 'expect_text', value: 'History loaded' }]; // GET /api/slow: not in the contract
+  out = await n.call('act', { steps: history });
+  // before any response matched a contract operation, a route outside it is said: a wrong basePath would match nothing
+  has('a contract that has matched nothing yet: the route outside it is said', out, '1 check not evaluated (CONTRACT:GET /api/slow: no matching operation in the contract)');
+  await n.call('act', { steps: [{ do: 'click', target: 'Check stock' }, { do: 'expect_text', value: 'In stock' }] }); // GET /api/stock/v2: in the contract
+  await n.call('act', { steps: [{ do: 'fill', target: 'Quantity', value: '2' }] });
+  out = await n.call('act', { steps: history });
+  check('once the contract matched, a route that no contract describes is not a gap', qaLine(out).startsWith('QA: clean · ') && !out.includes('not evaluated'), qaLine(out));
   out = await n.call('evidence', { view: 'summary' });
   has('...and it stays visible in evidence as outside the contract', out, 'CONTRACT:GET /api/slow — no matching operation in the contract');
   await n.close();
