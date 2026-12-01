@@ -2,7 +2,7 @@ import { chromium, devices } from 'playwright';
 import { snapshotInPage, domSettleInPage, deepTextInPage, iframeInfoInPage } from './snapshot.js';
 import { loadConfig } from './config.js';
 import { Observer } from './observation/observer.js';
-import { redactor } from './privacy/redact.js';
+import { redactor as sharedRedactor } from './privacy/redact.js';
 import { FLOW_DIR } from './dirs.js';
 import { madeDir, removeMadeDirs } from './upload.js';
 import { probeInit, mergeProbes } from './probe.js';
@@ -32,6 +32,25 @@ export function identityOf(line) {
 /** Thrown in strict locator mode when a target matches more than one element. */
 export class AmbiguousTargetError extends Error {
 }
+/**
+ * FQA-10: a target that cannot be looked up, as opposed to one that is not there. An invalid selector, an unknown ref, a
+ * frame or a container that is not on the page proves nothing about absence. `retry`: it may still appear (a container
+ * that is rendered late); otherwise it is final (a syntax error, an unknown ref, a closed page).
+ */
+export class TargetResolutionError extends Error {
+    retry;
+    absentScope;
+    /** absentScope: the container or frame the lookup is limited to is not on the page (nothing in it can be visible) */
+    constructor(message, retry = false, absentScope = false) {
+        super(message);
+        this.retry = retry;
+        this.absentScope = absentScope;
+    }
+}
+/** Playwright's message for a selector it cannot parse (CSS, XPath, an unknown engine). */
+const INVALID_SELECTOR = /Unexpected token|while parsing|is not a valid|Unknown engine|Invalid selector|SyntaxError|Unsupported token|not a valid XPath/i;
+/** The document went away while a lookup ran: a navigation, not an answer. */
+const TRANSIENT = /context was destroyed|navigat|Execution context|frame was detached|Frame was detached/i;
 const env = process.env;
 let warnedTls = false;
 /** Told once per process, and only when an HTTPS site is actually opened with the 0.3 default still in effect. */
@@ -45,6 +64,13 @@ export const DEFAULT_TIMEOUT = Number(env.FASTQA_TIMEOUT_MS || 5000);
 /** Services that attach to every new session (artifacts, discovery, contracts) register here; keeps this module free of them. */
 export const sessionHooks = { created: [] };
 export class Session {
+    /**
+     * The privacy state of this session: its configuration, the secrets bound through {{placeholders}} and the ones learned
+     * from the page. One per session (lane or replay run), so two sessions never see or rewrite each other's secrets.
+     */
+    redactor = sharedRedactor;
+    /** the cancellation signal of the tool call running on this session, if any: no new step starts once it is aborted */
+    signal;
     browser;
     context;
     page;
@@ -94,8 +120,11 @@ export class Session {
     detachers = [];
     addLog(e) {
         this.log.push({ t: Date.now(), ...e });
-        if (this.log.length > 2000)
+        if (this.log.length > 2000) {
             this.log.splice(0, 500);
+            this.logDropped += 500;
+            this.logStart = this.log[0].t;
+        }
     }
     since(t) { return this.log.filter((e) => e.t >= t); }
     /** Starts the browser process only (no context): parallel flow workers share it, each with a context of its own. */
@@ -112,10 +141,10 @@ export class Session {
         if (!this.context) {
             // Validate configuration before any browser work: an invalid policy is an error, never a silent fallback.
             this.cfg = loadConfig(FLOW_DIR(), this.mode);
-            redactor.configure(this.cfg.privacy);
+            this.redactor.configure(this.cfg.privacy);
             for (const [k, v] of Object.entries(env))
-                if (k.startsWith('FASTQA_VAR_') && v && redactor.isSecretVar(k.slice(11)))
-                    redactor.addSecret(v, k.slice(11));
+                if (k.startsWith('FASTQA_VAR_') && v && this.redactor.isSecretVar(k.slice(11)))
+                    this.redactor.addSecret(v, k.slice(11));
             for (const w of this.cfg.warnings)
                 console.error(`fastqa: config: ${w}`);
         }
@@ -128,7 +157,7 @@ export class Session {
                 ? this.browser.contexts()[0]
                 : await this.browser.newContext(this.device ? { ...deviceProfile(this.device), ...tls } : { viewport: { width: w, height: h }, ...tls });
             this.context.setDefaultTimeout(DEFAULT_TIMEOUT);
-            this.obs = new Observer(this.cfg, redactor);
+            this.obs = new Observer(this.cfg, this.redactor);
             this.obs.environment.browser = `chromium ${this.browser.version()}`;
             if (this.device)
                 this.obs.environment.device = this.device;
@@ -169,6 +198,31 @@ export class Session {
         } };
         return [page.mainFrame(), ...page.frames().filter((f) => f !== page.mainFrame() && !f.isDetached() && first(f)).slice(0, 4)];
     }
+    /**
+     * FQA-15: the child frames an on-demand page inspection may read: first-party ones (opened or configured origins and
+     * their siblings) that are attached, at most `max`. The others are counted, never read: third-party frames are ads,
+     * payment and chat widgets, which are not the application under test.
+     */
+    inspectableFrames(max = 4) {
+        const page = this.page;
+        if (!page || page.isClosed())
+            return { frames: [], thirdParty: 0, over: 0 };
+        const children = page.frames().filter((f) => f !== page.mainFrame() && !f.isDetached() && /^https?:/.test(f.url()));
+        const first = children.filter((f) => { try {
+            return this.obs?.isFirstParty(new URL(f.url()).origin) ?? false;
+        }
+        catch {
+            return false;
+        } });
+        const label = (f) => f.name() || (() => { try {
+            const u = new URL(f.url());
+            return u.pathname.length > 1 ? u.pathname : u.host;
+        }
+        catch {
+            return 'frame';
+        } })();
+        return { frames: first.slice(0, max).map((frame) => ({ frame, label: oneLine(label(frame), 60) })), thirdParty: children.length - first.length, over: Math.max(0, first.length - max) };
+    }
     /** What the page probes saw since their previous drain (and starts a new window); undefined when none could be read. */
     async probeDrain() {
         return mergeProbes(await Promise.all(this.probeFrames().map((f) => f.evaluate(() => window.__fqProbe?.drain()).catch(() => undefined))));
@@ -208,7 +262,7 @@ export class Session {
                 return;
             if (stranger(m.page()))
                 return;
-            const text = redactor.text(m.text().slice(0, 2000));
+            const text = this.redactor.text(m.text().slice(0, 2000));
             if (m.type() === 'error' || m.type() === 'warning')
                 push(this.evidence.console, `[${m.type()}] ${text}`);
             if (m.type() === 'error' && !/Failed to load resource/.test(text))
@@ -221,7 +275,7 @@ export class Session {
             if (stranger(w.page()))
                 return;
             const e = w.error();
-            const msg = redactor.text(String(e?.message || e).slice(0, 2000));
+            const msg = this.redactor.text(String(e?.message || e).slice(0, 2000));
             push(this.evidence.pageErrors, msg);
             this.addLog({ kind: 'pageerror', text: msg });
             const p = w.page() ?? this.page;
@@ -234,6 +288,8 @@ export class Session {
                 return;
             this.pending.add(r);
             this.inflight = this.pending.size;
+            this.startedAt.set(r, Date.now());
+            this.starts++;
             this.loading.add(r);
             this.lastLoadAt = Date.now();
             const p = pageOf(r);
@@ -246,28 +302,30 @@ export class Session {
                 return;
             this.pending.delete(r);
             this.inflight = this.pending.size;
+            this.wake();
             const p = pageOf(r);
             const rec = p ? this.obs.onResponse(p, res) : undefined;
-            const url = rec?.url ?? redactor.networkUrl(r.url());
+            const url = rec?.url ?? this.redactor.networkUrl(r.url());
             if (['fetch', 'xhr', 'document'].includes(r.resourceType()))
                 this.addLog({ kind: 'http', method: r.method(), url: r.url(), status: res.status(), text: `${res.status()} ${r.method()} ${url}`, rid: rec?.id });
             if (res.status() >= 400 && !/favicon/.test(r.url()))
                 push(this.evidence.failedRequests, `${res.status()} ${r.method()} ${url}`);
         });
         on('requestfinished', (r) => { if (foreign(r))
-            return; this.pending.delete(r); this.inflight = this.pending.size; this.loading.delete(r); this.lastLoadAt = Date.now(); this.obs.onFinished(r); });
+            return; this.pending.delete(r); this.inflight = this.pending.size; this.wake(); this.loading.delete(r); this.lastLoadAt = Date.now(); this.obs.onFinished(r); });
         on('requestfailed', (r) => {
             if (foreign(r))
                 return;
             this.pending.delete(r);
             this.inflight = this.pending.size;
+            this.wake();
             this.loading.delete(r);
             this.lastLoadAt = Date.now();
             const p = pageOf(r);
             const rec = p ? this.obs.onFailed(p, r) : undefined;
             if (/ERR_ABORTED/.test(r.failure()?.errorText ?? ''))
                 return; // aborts are recorded by the observer, not reported as failures
-            const url = rec?.url ?? redactor.networkUrl(r.url());
+            const url = rec?.url ?? this.redactor.networkUrl(r.url());
             this.addLog({ kind: 'http', method: r.method(), url: r.url(), status: 0, text: `FAILED ${r.method()} ${url}`, rid: rec?.id });
             push(this.evidence.failedRequests, `FAILED ${r.method()} ${url} ${r.failure()?.errorText ?? ''}`);
         });
@@ -313,7 +371,7 @@ export class Session {
             if (!top)
                 return route.fallback();
             if (!this.leftTo) {
-                this.leftTo = redactor.pageUrl(r.url());
+                this.leftTo = this.redactor.pageUrl(r.url());
                 this.leftBlocked = true;
             }
             return route.abort('blockedbyclient');
@@ -331,7 +389,7 @@ export class Session {
             return;
         }
         if (!allowed.includes(o))
-            this.leftTo = redactor.pageUrl(url);
+            this.leftTo = this.redactor.pageUrl(url);
     }
     attachedPages = new WeakSet();
     attachPage(page) {
@@ -371,7 +429,7 @@ export class Session {
         // beforeunload is accepted (leaving goes ahead), alert / confirm / prompt are dismissed. Behaviour is unchanged.
         const dialog = (d) => {
             const beforeunload = d.type() === 'beforeunload';
-            const text = redactor.text(d.message().replace(/\s+/g, ' ').trim().slice(0, 80));
+            const text = this.redactor.text(d.message().replace(/\s+/g, ' ').trim().slice(0, 80));
             const arm = this.dialogArm;
             if (arm && !arm.consumed && !beforeunload) {
                 arm.consumed = true;
@@ -389,7 +447,7 @@ export class Session {
             this.note({ kind: 'dialog', type: d.type(), text });
             (beforeunload ? d.accept() : d.dismiss()).catch(() => { });
         };
-        const download = (d) => this.note({ kind: 'download', text: redactor.text(d.suggestedFilename().slice(0, 80)) });
+        const download = (d) => this.note({ kind: 'download', text: this.redactor.text(d.suggestedFilename().slice(0, 80)) });
         // Listening also keeps a headed browser from opening the native picker, which would block the run.
         const picker = () => { if (!this.uploading)
             this.note({ kind: 'picker', text: '' }); };
@@ -431,6 +489,7 @@ export class Session {
         this.consentAsked.clear();
         this.events = [];
         this.leftTo = undefined;
+        this.dialogArm = undefined; // an armed prompt answer lives no longer than its context
         await removeMadeDirs(this.madeDirs.splice(0));
     }
     /**
@@ -448,27 +507,46 @@ export class Session {
         await this.closeContext(Math.min(maxMs, CLOSE_MAX_MS) / 2);
         const b = this.browser;
         this.browser = undefined;
-        if (!b)
-            return 'closed';
-        let exited = !b.isConnected();
-        const gone = new Promise((r) => { if (exited)
-            r();
-        else
-            b.once('disconnected', () => { exited = true; r(); }); });
-        const whole = b.close().catch(() => { }).then(() => { exited = true; });
-        await within(Promise.race([whole, gone.then(() => within(whole, o.graceMs ?? CLOSE_GRACE_MS))]), end - Date.now());
-        return exited ? 'closed' : 'pending';
+        return closeBrowser(b, { maxMs: end - Date.now(), graceMs: o.graceMs });
     }
-    /** Wait until network is idle-ish and DOM is quiet. Bounded so it never costs more than ~maxMs. */
-    async settle(maxMs = 2000) {
+    /** when each request started: whether it can be the effect of the action being settled */
+    startedAt = new WeakMap();
+    /** settle() waits on this: woken as soon as a response arrives, instead of polling */
+    waker;
+    wake() { const w = this.waker; this.waker = undefined; w?.(); }
+    /** a request that started at or after `since` and has no response headers yet */
+    inflightSince(since) {
+        for (const r of this.pending)
+            if ((this.startedAt.get(r) ?? 0) >= since)
+                return true;
+        return false;
+    }
+    /**
+     * Wait until the requests of the action have their responses and the DOM is quiet. Bounded so it never costs more than
+     * ~maxMs. FQA-20: with `since` (when the action started), only requests that started since then hold it up: one that was
+     * already running (a long poll, a stream, a slow call of an earlier action) cannot be this action's effect. It is still
+     * observed and judged; it only no longer spends every action's settle budget.
+     */
+    async settle(maxMs = 2000, since) {
         const page = this.page;
         const start = Date.now();
         await page.waitForLoadState('domcontentloaded', { timeout: maxMs }).catch(() => { });
-        while (this.inflight > 0 && Date.now() - start < maxMs)
-            await sleep(25);
-        const left = Math.max(50, maxMs - (Date.now() - start));
-        await page.evaluate(domSettleInPage, { quietMs: 80, maxMs: left }).catch(() => { });
+        const busy = () => (since === undefined ? this.inflight > 0 : this.inflightSince(since));
+        for (;;) {
+            while (busy() && Date.now() - start < maxMs) {
+                await new Promise((r) => { this.waker = r; setTimeout(r, Math.min(25, Math.max(1, maxMs - (Date.now() - start)))); });
+            }
+            // a request the page starts while its DOM settles (one sent from the handler of the previous response) belongs
+            // to the action too: wait for it as well, within the same bound
+            const before = this.starts;
+            const left = Math.max(50, maxMs - (Date.now() - start));
+            await page.evaluate(domSettleInPage, { quietMs: 80, maxMs: left }).catch(() => { });
+            if (this.starts === before || !busy() || Date.now() - start >= maxMs)
+                break;
+        }
     }
+    /** requests started in this context so far (settle: did a new one start while the DOM settled?) */
+    starts = 0;
     async snapshot(mode = 'interactive', root, max = Number(env.FASTQA_MAX_LINES || 250)) {
         const page = this.page;
         let res;
@@ -508,7 +586,7 @@ export class Session {
         }
         for (const it of items)
             if (it.ref && it.hint)
-                this.hints.set(it.ref, { hint: it.hint, code: it.code, frame: it.frame, gen: this.docGen, id: identityOf(it.line) });
+                this.hints.set(it.ref, { hint: it.hint, code: it.code, frame: it.frame, gen: this.docGen, id: identityOf(it.line), ...(it.dup ? { dup: it.dup } : {}) });
         return { items, truncated, url: res.url, title: res.title, page: res.page };
     }
     /** Visible child frames with their selector chain from the top page (nested frames supported). */
@@ -565,6 +643,111 @@ export class Session {
         }
         return [[], ...frames.map((x) => x.chain)];
     }
+    /**
+     * FQA-10: how many elements of a target are visible now, for expect_hidden. 0 is a proof of "not visible" only in a valid
+     * scope: the page, a frame that exists and a container that is on the page. Anything that cannot be looked up throws a
+     * TargetResolutionError instead of counting as hidden. A ref whose element was re-rendered counts the same control (its
+     * recorded selector and role and name) in its place.
+     */
+    async visibleCount(target, frame, within) {
+        const page = this.page;
+        if (!page || page.isClosed())
+            throw new TargetResolutionError('the page is closed');
+        const t = target.trim();
+        const count = async (loc) => {
+            try {
+                return await loc.filter({ visible: true }).count();
+            }
+            catch (e) {
+                const msg = String(e?.message ?? e).split('\n')[0].replace(/^locator\.\w+: /, '');
+                if (INVALID_SELECTOR.test(msg))
+                    throw new TargetResolutionError(`invalid selector ${JSON.stringify(t)}: ${msg}`);
+                if (/closed/i.test(msg) && page.isClosed())
+                    throw new TargetResolutionError('the page is closed');
+                throw e; // a navigation in progress: the caller tries again
+            }
+        };
+        if (/^e\d+$/.test(t)) {
+            const h = this.hints.get(t);
+            if (!h)
+                throw new TargetResolutionError(`Unknown ref ${t}. Take a snapshot first; a ref fastqa never issued proves nothing.`);
+            const sc = this.scope(h.frame);
+            const own = await count(sc.locator(`[data-fq="${t}"]`));
+            if (own)
+                return own;
+            if (await sc.locator(`[data-fq="${t}"]`).count().catch(() => 0))
+                return 0; // still there, but hidden
+            // the element is gone: the same control re-rendered in its place is still visible
+            const idRel = h.id ? identityLocator(page, h.id, page) : undefined;
+            const again = positional(h.hint) ? (idRel ? sc.locator(h.hint).and(idRel) : undefined) : sc.locator(h.hint);
+            return again ? count(again) : 0;
+        }
+        const scopes = await this.existingScopes(frame);
+        const w = within?.trim() || undefined;
+        if (w && /^e\d+$/.test(w) && !this.hints.has(w))
+            throw new TargetResolutionError(`Unknown ref ${w} in within. Take a snapshot first.`);
+        let boxes = 0;
+        for (const chain of scopes) {
+            const sc = this.scope(chain);
+            if (w) {
+                const n = await this.box(sc, w).loc.count().catch((e) => { if (INVALID_SELECTOR.test(String(e)))
+                    throw new TargetResolutionError(`invalid selector in within ${JSON.stringify(w)}`); return 0; });
+                if (!n)
+                    continue;
+                boxes += n;
+            }
+            const base = this.candidates(sc, t, 'any');
+            for (let k = 0; k < base.length; k++) {
+                const loc = w ? this.inside(sc, Session.codePrefix(chain), w, t, 'any', k).loc : base[k][0];
+                const n = await count(loc);
+                if (n)
+                    return n;
+            }
+        }
+        if (w && !boxes)
+            throw new TargetResolutionError(`no container shows ${JSON.stringify(w)}, so ${JSON.stringify(t)} could not be checked within it`, true, true);
+        return 0;
+    }
+    /** The scopes to search, where every named frame exists: a frame name that matches nothing is an error, not an empty page. */
+    async existingScopes(frame) {
+        if (frame === undefined || (Array.isArray(frame) && !frame.length))
+            return this.scopesFor(undefined);
+        if (Array.isArray(frame)) {
+            // a recorded chain: each iframe element of it must be on the page
+            let sc = this.page;
+            for (const sel of frame) {
+                if (!(await sc.locator(sel).count().catch(() => 0)))
+                    throw new TargetResolutionError(`frame ${JSON.stringify(frame.join(' >> '))} is not on the page`, true, true);
+                sc = sc.frameLocator(sel);
+            }
+            return [frame];
+        }
+        const frames = await this.listFrames();
+        const f = frame.toLowerCase();
+        const hit = frames.filter((x) => x.label.toLowerCase().includes(f) || x.chain.some((c) => c.toLowerCase().includes(f)));
+        if (hit.length)
+            return hit.map((x) => x.chain);
+        if (await this.page.locator(frame).count().catch(() => 0))
+            return [[frame]];
+        throw new TargetResolutionError(`no frame matches ${JSON.stringify(frame)}`, true, true);
+    }
+    /**
+     * FQA-12: the requests that started and have no response yet (raw URL for matching, observer id for ordering).
+     * Request ids are given in start order, so the largest id is the request that started last.
+     */
+    openRequests() {
+        const out = [];
+        for (const r of this.pending) {
+            const rec = this.obs?.recordOf(r);
+            if (rec)
+                out.push({ rid: rec.id, seq: seqOf(rec.id), method: r.method(), url: r.url(), shown: `${rec.method} ${rec.url}` });
+        }
+        return out;
+    }
+    /** How many events the assertion log has forgotten since the batch started (oldest first, bounded at 2000). */
+    logDropped = 0;
+    /** first log time still retained: an assertion that looks back further than this sees a partial log */
+    logStart = 0;
     /** Visible text across the page, its open shadow roots and all visible iframes, tagged by frame chain. */
     async deepTexts() {
         const page = this.page;
@@ -574,9 +757,9 @@ export class Session {
         return out;
     }
     /** Compact text: header + lines */
-    static render(res) {
+    static render(res, r = sharedRedactor) {
         const lines = res.items.map((i) => i.line);
-        return `url: ${redactor.pageUrl(res.url)}\ntitle: ${res.title}\n` + lines.join('\n') + (res.truncated ? '\n… (truncated; use snapshot with root=<css> to scope)' : '');
+        return `url: ${r.pageUrl(res.url)}\ntitle: ${res.title}\n` + lines.join('\n') + (res.truncated ? '\n… (truncated; use snapshot with root=<css> to scope)' : '');
     }
     /** Diff vs previous snapshot keyed by line content. */
     diff(newLines) {
@@ -686,6 +869,11 @@ export class Session {
                         }
                         // a step recorded from a ref carries the identity of its element: a positional selector that now finds another
                         // control (a different button in that place) is refused instead of acted on. One count, only for such steps.
+                        // FQA-14: a step recorded in one of several rows (no stable row id), or a recorded role selector, that now finds
+                        // the control in different rows: which record it was is unknown, so nothing is clicked or filled.
+                        if (n > 1 && !within && (o.identity?.row || /^role=/.test(t)) && intent !== 'any' && (await this.distinctContainers(v)) > 1) {
+                            throw new AmbiguousTargetError(`Not executed: ${JSON.stringify(t)} matches ${n} elements in different rows or cards, and this step does not say which record it was recorded on. Re-record it with within (the row's text or selector) or a stable test id`);
+                        }
                         if (o.identity) {
                             const idl = identityLocator(this.page, o.identity, this.page); // inside .and(): built from the page
                             if (idl && !(await v.first().and(idl).count().catch(() => 0))) {
@@ -718,6 +906,24 @@ export class Session {
         // the identity travels with a positional selector, so a replay can tell when another element took its place
         const identity = h && positional(h.hint) ? h.id : undefined;
         if (await byRef.count()) {
+            // FQA-14: a hint other listed elements share (the same button in every row) is recorded with its row: by a stable
+            // attribute of the row when it has one, otherwise marked so that a replay refuses when the control is in several
+            // rows. One evaluation, only for such refs.
+            if (h?.dup) {
+                const a = await byRef.first().evaluate(rowAnchorInPage, ROWS).catch(() => undefined);
+                const hintCode = h.code ?? `page.locator(${JSON.stringify(h.hint)})`;
+                if (a?.anchor) {
+                    const target = positional(h.hint) && h.id ? identitySelector(h.id) : { record: recordOf(h.hint), code: hintCode };
+                    return { loc: byRef.first(), record: target.record, code: `${pre}.locator(${JSON.stringify(a.anchor)})${target.code.slice(4)}`, frame: fr(h.frame), within: a.anchor };
+                }
+                if (a?.row) {
+                    // a control without an accessible name (an icon button) is marked as well: its identity has no name to check
+                    return {
+                        loc: byRef.first(), record: recordOf(h.hint), code: hintCode.replace(/^page/, pre), frame: fr(h.frame), identity: { ...(h.id ?? { role: '', name: '' }), row: true },
+                        warn: `recorded as ${recordOf(h.hint)}, which ${h.dup} rows share, and its row has no stable id: a replay refuses it while several rows hold it. To make it replayable, add within (the row's text or selector)`,
+                    };
+                }
+            }
             return { loc: byRef.first(), record: h?.hint ? recordOf(h.hint) : `[data-fq="${t}"]`, code: (h?.code ?? `page.locator('[data-fq="${t}"]')`).replace(/^page/, pre), frame: fr(h?.frame), ...(identity ? { identity } : {}) };
         }
         if (!h)
@@ -1009,6 +1215,41 @@ const RAW_SELECTOR = /^(testid=|css=|xpath=|role=|text=|#|\[|\.|\/\/)/;
 const ARIA_ROLES = new Set(['button', 'link', 'textbox', 'searchbox', 'checkbox', 'radio', 'switch', 'combobox', 'listbox', 'option', 'slider', 'spinbutton', 'tab', 'menuitem', 'heading', 'dialog']);
 /** A recorded selector that only says where an element was (nth-of-type path), not what it is. */
 const positional = (hint) => !/^(\[data-|#|role=)/.test(hint);
+/**
+ * Runs in the page (serialized): the row, list item or card an element sits in, and a selector for that row from a stable
+ * attribute (a test id, a data id or key, or an id that is not generated) that names one element only. No row text is
+ * used: it can hold personal data, and it changes when the record does.
+ */
+function rowAnchorInPage(el, rows) {
+    const box = el.closest(rows);
+    if (!box)
+        return { row: false };
+    const root = el.getRootNode();
+    const one = (sel) => { try {
+        return root.querySelectorAll(sel).length === 1;
+    }
+    catch {
+        return false;
+    } };
+    for (const a of ['data-testid', 'data-test', 'data-qa', 'data-cy', 'data-id', 'data-key', 'data-row-key', 'data-rowid', 'data-item-id', 'data-record-id']) {
+        const v = box.getAttribute(a);
+        if (v && v.length <= 80) {
+            const sel = `[${a}=${JSON.stringify(v)}]`;
+            if (one(sel))
+                return { row: true, anchor: sel };
+        }
+    }
+    const id = box.getAttribute('id');
+    // generated ids (React useId, framework counters) change between renders
+    if (id && id.length <= 80 && !/^[:«]|^(ember|mui-|react-|radix-|headlessui-)/i.test(id)) {
+        const sel = `#${CSS.escape(id)}`;
+        if (one(sel))
+            return { row: true, anchor: sel };
+    }
+    return { row: true };
+}
+/** The number in a request id ("R-12" -> 12): ids are given in the order requests start. */
+export const seqOf = (rid) => Number(rid.slice(2)) || 0;
 /** A hint as a recorded target: a positional path gets css= so a replay reads it as a selector, not as text. */
 const recordOf = (hint) => (RAW_SELECTOR.test(hint) ? hint : `css=${hint}`);
 /** Rows of a list or table: an item a text-based `within` must not reach into when it does not show the text. */
@@ -1055,7 +1296,23 @@ function deviceProfile(name) {
     const { defaultBrowserType, ...profile } = devices[key];
     return profile;
 }
-async function launch() {
+/**
+ * Closes a browser process and answers when it is gone: 'closed', or 'pending' if it had not exited when the time was up
+ * (see Session.close). Never rejects; nothing is waited for longer than maxMs.
+ */
+export async function closeBrowser(b, o = {}) {
+    if (!b)
+        return 'closed';
+    let exited = !b.isConnected();
+    const gone = new Promise((r) => { if (exited)
+        r();
+    else
+        b.once('disconnected', () => { exited = true; r(); }); });
+    const whole = b.close().catch(() => { }).then(() => { exited = true; });
+    await within(Promise.race([whole, gone.then(() => within(whole, o.graceMs ?? CLOSE_GRACE_MS))]), Math.max(0, o.maxMs ?? CLOSE_MAX_MS));
+    return exited ? 'closed' : 'pending';
+}
+export async function launch() {
     if (env.FASTQA_CDP_URL)
         return chromium.connectOverCDP(env.FASTQA_CDP_URL);
     const headless = !/^(1|true|yes)$/i.test(env.FASTQA_HEADED || '');

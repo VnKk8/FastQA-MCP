@@ -1,4 +1,5 @@
-// Deterministic visual inspection, only on request (evidence {view:"visual"}): one bounded evaluate in the main frame.
+// Deterministic visual inspection, only on request (evidence {view:"visual"}): one bounded evaluate in the page and in each
+// of up to 4 first-party iframes (read in parallel; third-party frames are never read).
 // No screenshots, no vision model, no pixel baseline. Everything it reports is a possible visual issue (a lead), with the
 // element and the measured geometry as evidence. Intentional layouts are left alone: scroll containers, ellipsis,
 // dialogs, tooltips, sticky headers, animations and hidden elements.
@@ -10,6 +11,8 @@ export interface VisualIssue { kind: VisualKind; where: string; detail: string }
 export interface VisualReport {
   url: string; viewport: { w: number; h: number };
   inspected: number; issues: VisualIssue[]; truncated: boolean;
+  /** iframes: first-party ones read, ones that could not be read, third-party ones and ones over the bound (not read) */
+  frames?: { checked: number; unreadable: number; thirdParty: number; over: number };
 }
 
 /** Runs in the page; must be self-contained. `max` bounds the elements inspected per check. */
@@ -170,9 +173,30 @@ export function renderVisual(r: VisualReport): string {
   const head = r.issues.length
     ? `visual: ${r.issues.length} possible visual issue${r.issues.length === 1 ? '' : 's'} (leads, not confirmed defects) · ${r.inspected} elements inspected · viewport ${r.viewport.w}×${r.viewport.h}${r.truncated ? ' · bounded: not every element was inspected' : ''}`
     : `visual: no visual issue found by these checks · ${r.inspected} elements inspected · viewport ${r.viewport.w}×${r.viewport.h}${r.truncated ? ' · bounded: not every element was inspected' : ''}`;
+  const f = r.frames;
+  // what the frames contributed, and what was left out: never a silent "no issues" for a page with frames
+  const frames = !f || (!f.checked && !f.thirdParty && !f.unreadable && !f.over)
+    ? 'iframes'
+    : [f.thirdParty ? `${f.thirdParty} third-party iframe${f.thirdParty === 1 ? '' : 's'}` : '', f.over ? `${f.over} more first-party iframe${f.over === 1 ? '' : 's'} (bound)` : '', f.unreadable ? `${f.unreadable} iframe${f.unreadable === 1 ? '' : 's'} that could not be read` : ''].filter(Boolean).join(', ');
   return [
     head,
     ...r.issues.map((i) => `  ${i.kind}: ${i.where} — ${i.detail}`),
-    'Checked: sideways overflow, clipped text, overlapping and covered controls, layout shift. Not inspected: iframes, closed shadow roots, content outside the viewport for the hit test. Other devices: open with device and ask again.',
+    `Checked: sideways overflow, clipped text, overlapping and covered controls, layout shift${f?.checked ? `, in the page and ${f.checked} first-party iframe${f.checked === 1 ? '' : 's'} (frame positions are within the frame)` : ''}. Not inspected: ${frames ? frames + ', ' : ''}closed shadow roots, content outside the viewport for the hit test. Other devices: open with device and ask again.`,
   ].join('\n');
+}
+
+/**
+ * FQA-15: the reports of the page and of the first-party iframes as one: frame issues are named by their frame, the
+ * bounds are shared (30 issues in all) and the coverage says which frames were read and which were not.
+ */
+export function mergeVisual(page: VisualReport, frames: Array<{ label: string; report?: VisualReport }>, left: { thirdParty: number; over: number }): VisualReport {
+  const read = frames.filter((x) => x.report);
+  const issues = [...page.issues, ...read.flatMap((x) => x.report!.issues.map((i) => ({ ...i, where: `frame ${JSON.stringify(x.label)} › ${i.where}` })))];
+  return {
+    ...page,
+    inspected: page.inspected + read.reduce((n, x) => n + x.report!.inspected, 0),
+    issues: issues.slice(0, 30),
+    truncated: page.truncated || read.some((x) => x.report!.truncated) || issues.length > 30,
+    frames: { checked: read.length, unreadable: frames.length - read.length, thirdParty: left.thirdParty, over: left.over },
+  };
 }

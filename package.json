@@ -2,7 +2,7 @@
   "name": "fastqa-mcp",
   "version": "1.0.4",
   "mcpName": "io.github.VnKk8/fastqa-mcp",
-  "description": "An MCP tool that turns your AI agent into a QA tester: it explores your web app, finds the bugs a passing page hides (silent failures, double submits, dead clicks, broken images), explains each with evidence, and replays what it tested in CI without a model.",
+  "description": "Give your AI agent a QA mindset, not just browser control: an MCP server that runs whole browser tests in one call, reports the failures a passing page hides (silent failures, double submits, dead clicks, misleading messages) with evidence and a safe next check, lets parallel subagents test in isolated lanes, and replays verified journeys in CI without a model.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/VnKk8/FastQA-MCP.git"
@@ -26,12 +26,14 @@
     "prepublishOnly": "npm run build",
     "demo": "node bench/demo-server.mjs",
     "test": "npm run build && npm run test:unit && npm run test:e2e",
-    "test:unit": "node --test bench/unit.mjs bench/unit-review.mjs bench/unit-contract.mjs bench/unit-discovery.mjs bench/unit-upload.mjs bench/unit-facts.mjs bench/unit-docs.mjs bench/unit-registry.mjs bench/unit-intelligence.mjs",
-    "test:e2e": "node bench/e2e.mjs && node bench/export-check.mjs && node bench/qa-features.mjs && node bench/compat.mjs && node bench/observe.mjs && node bench/privacy.mjs && node bench/policy.mjs && node bench/safety.mjs && node bench/artifacts.mjs && node bench/review.mjs && node bench/cookies.mjs && node bench/upload.mjs && node bench/facts.mjs && node bench/intelligence.mjs && node bench/review-findings.mjs",
+    "test:unit": "node --test bench/unit.mjs bench/unit-review.mjs bench/unit-contract.mjs bench/unit-discovery.mjs bench/unit-upload.mjs bench/unit-facts.mjs bench/unit-docs.mjs bench/unit-registry.mjs bench/unit-intelligence.mjs bench/unit-105.mjs",
+    "test:e2e": "node bench/e2e.mjs && node bench/export-check.mjs && node bench/qa-features.mjs && node bench/compat.mjs && node bench/observe.mjs && node bench/privacy.mjs && node bench/policy.mjs && node bench/safety.mjs && node bench/artifacts.mjs && node bench/review.mjs && node bench/cookies.mjs && node bench/upload.mjs && node bench/facts.mjs && node bench/intelligence.mjs && node bench/review-findings.mjs && node bench/review-105.mjs && node bench/lanes.mjs && node bench/readme-demo.mjs",
     "perf": "npm run build && node bench/perf.mjs",
     "test:package": "npm run build && node bench/package-smoke.mjs",
     "test:env": "npm run build && node bench/cdp-tls.mjs",
-    "bench": "npm run build && node bench/bench.mjs"
+    "bench": "npm run build && node bench/bench.mjs",
+    "perf:scale": "npm run build && node bench/perf-scale.mjs",
+    "perf:lanes": "npm run build && node bench/perf-lanes.mjs"
   },
   "keywords": [
     "mcp",

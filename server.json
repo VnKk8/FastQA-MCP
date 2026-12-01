@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.VnKk8/fastqa-mcp",
   "title": "FastQA MCP",
-  "description": "Lets AI agents explore web apps, find and explain hidden bugs, and replay the tests in CI.",
+  "description": "QA browser MCP for AI agents: batched tests, hidden-failure evidence, parallel lanes, CI replay.",
   "repository": {
     "url": "https://github.com/VnKk8/FastQA-MCP",
     "source": "github"

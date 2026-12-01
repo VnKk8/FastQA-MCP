@@ -341,7 +341,7 @@ test('tool calls are handed to the server one at a time, in arrival order', asyn
   const { inArrivalOrder } = await import('../dist/ordering.js');
   const delivered = []; const sent = [];
   const t = { onmessage: (m) => delivered.push(m.id ?? m.method), send: async (m) => { sent.push(m); } };
-  inArrivalOrder(t, 2);
+  inArrivalOrder(t, 2, { abandonMs: 30 });
   const call = (id) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'snapshot', arguments: {} } });
   t.onmessage(call(1)); t.onmessage(call(2)); t.onmessage({ jsonrpc: '2.0', id: 'x', method: 'tools/list' }); t.onmessage(call(3));
   assert.deepEqual(delivered, [1, 'x'], 'the first call, and everything that is not a tool call, pass at once');
@@ -352,11 +352,14 @@ test('tool calls are handed to the server one at a time, in arrival order', asyn
   assert.deepEqual(delivered, [1, 'x'], 'the answer to another request does not end the turn');
   await t.send({ jsonrpc: '2.0', id: 1, result: {} });
   assert.deepEqual(delivered, [1, 'x', 2], 'the answer to the running call starts the next one');
-  // cancelling a waiting call removes it; cancelling the running one ends its turn, because the SDK sends no answer for it
+  // cancelling a waiting call removes it. Cancelling the running one: the SDK sends no answer for it, and this call never
+  // reached a handler (no enter), so its turn is given up after a moment
   t.onmessage({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 3 } });
   t.onmessage(call(5));
   t.onmessage({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 2 } });
-  assert.deepEqual(delivered, [1, 'x', 2, 'notifications/cancelled', 5], 'call 3 never ran; the cancellation of call 2 reached the server, then call 5 took its turn');
+  assert.deepEqual(delivered, [1, 'x', 2, 'notifications/cancelled'], 'call 3 never ran; the cancellation of call 2 reached the server');
+  await new Promise((r) => setTimeout(r, 80));
+  assert.deepEqual(delivered, [1, 'x', 2, 'notifications/cancelled', 5], 'then call 5 took its turn');
   // an answer that cannot be written still ends the turn
   const seen = [];
   const failing = { onmessage: (m) => seen.push(m.id), send: async () => { throw new Error('closed'); } };
@@ -365,6 +368,65 @@ test('tool calls are handed to the server one at a time, in arrival order', asyn
   await assert.rejects(failing.send({ jsonrpc: '2.0', id: 1, error: { code: -1, message: 'x' } }), /closed/);
   assert.deepEqual(seen, [1, 2]);
   assert.throws(() => inArrivalOrder({ send: async () => {} }), /connect the server/);
+});
+
+test('FQA-18: a cancelled call keeps its lane until its handler has finished; one cancelled before its handler never runs', async () => {
+  const { inArrivalOrder } = await import('../dist/ordering.js');
+  const delivered = [];
+  const t = { onmessage: (m) => delivered.push(m.id ?? m.method), send: async () => {} };
+  const g = inArrivalOrder(t);
+  const call = (id) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'act', arguments: {} } });
+  const cancel = (id) => ({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id } });
+  t.onmessage(call(1)); t.onmessage(call(2));
+  assert.equal(g.enter(1), true);
+  t.onmessage(cancel(1));
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(delivered, [1, 'notifications/cancelled'], 'call 2 waits while the cancelled call 1 is still working');
+  g.exit(1);
+  assert.deepEqual(delivered, [1, 'notifications/cancelled', 2], 'call 2 starts once call 1 has finished');
+  // call 2 is cancelled while the SDK still validates it: its handler is told not to run, and the lane moves on
+  t.onmessage(call(3));
+  t.onmessage(cancel(2));
+  assert.equal(g.enter(2), false, 'a handler that starts after its cancellation does nothing');
+  g.exit(2);
+  assert.deepEqual(delivered, [1, 'notifications/cancelled', 2, 'notifications/cancelled', 3]);
+  // an answered call whose handler finished ends its turn with its answer
+  assert.equal(g.enter(3), true); g.exit(3);
+  t.onmessage(call(4));
+  await t.send({ jsonrpc: '2.0', id: 3, result: {} });
+  assert.deepEqual(delivered.slice(-1), [4]);
+});
+
+test('lanes: calls of different lanes run at the same time, each lane in arrival order; an invalid lane joins none', async () => {
+  const { inArrivalOrder, laneKey, INVALID_LANE, DEFAULT_LANE } = await import('../dist/ordering.js');
+  const delivered = [];
+  const t = { onmessage: (m) => delivered.push(m.id), send: async () => {} };
+  const g = inArrivalOrder(t);
+  const call = (id, lane) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'act', arguments: lane === undefined ? {} : { lane } } });
+  t.onmessage(call(10, 'a')); t.onmessage(call(11, 'b')); t.onmessage(call(12, 'a')); t.onmessage(call(13)); t.onmessage(call(14, '../a'));
+  assert.deepEqual(delivered, [10, 11, 13, 14], 'lane a, lane b, the default lane and the invalid queue each run one call');
+  await t.send({ jsonrpc: '2.0', id: 11, result: {} });
+  assert.deepEqual(delivered, [10, 11, 13, 14], 'an answer in lane b does not start the next call of lane a');
+  await t.send({ jsonrpc: '2.0', id: 10, result: {} });
+  assert.deepEqual(delivered, [10, 11, 13, 14, 12]);
+  assert.deepEqual(g.load(), { a: 1, '(default)': 1, [INVALID_LANE]: 1 });
+  // a request id that is still running or waiting is refused: reused, it could end another lane's turn
+  const refused = [];
+  const t3 = { onmessage: () => {}, send: async (m) => { refused.push(m); } };
+  inArrivalOrder(t3);
+  t3.onmessage(call(30, 'a')); t3.onmessage(call(30, 'b'));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.match(refused[0]?.error?.message ?? '', /still running or waiting/);
+  assert.equal(laneKey(call(1, 'qa-1')), 'qa-1');
+  assert.equal(laneKey(call(1)), DEFAULT_LANE);
+  for (const bad of ['', 'a b', 'x/y', '..', '-a', 'a'.repeat(41), 7, null]) assert.equal(laneKey(call(1, bad)), INVALID_LANE, String(bad));
+  g.stop();
+  const answered = [];
+  const t2 = { onmessage: () => {}, send: async (m) => { answered.push(m); } };
+  const g2 = inArrivalOrder(t2); g2.stop();
+  t2.onmessage(call(20, 'a'));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.match(answered[0]?.error?.message ?? '', /shutting down/);
 });
 
 // ------------------------------------------------------------------ closing the browser

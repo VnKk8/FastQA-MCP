@@ -2,17 +2,18 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { Session, CLOSE_MAX_MS } from './session.js';
-import { inArrivalOrder } from './ordering.js';
-import { STEP_KINDS } from './runner.js';
+import type { Browser } from 'playwright';
+import { Session, CLOSE_MAX_MS, launch, closeBrowser, within } from './session.js';
+import { inArrivalOrder, LANE_NAME, DEFAULT_LANE, type Gate } from './ordering.js';
+import { STEP_KINDS, labelOf } from './runner.js';
 import { runBatch, qualityOf, structured, type BatchResult, type QualityResult } from './exec.js';
 import { saveFlow, loadFlow, listFlows, runSuite, exportFlow, recentRuns, FLOW_DIR, MAX_WORKERS, type FlowRun } from './flows.js';
 import { renderMatrix } from './permissions.js';
 import { recordBehaviour } from './quality/baseline.js';
-import { pruneScreenshots } from './dirs.js';
+import { pruneScreenshots, FileExistsError, safe } from './dirs.js';
 import { auditA11y, renderA11y } from './a11y.js';
 import { ConfigError, loadConfig, describeConfig, type Mode } from './config.js';
-import { redactor } from './privacy/redact.js';
+import { redactor, Redactor } from './privacy/redact.js';
 import { queryEvidence } from './evidence/query.js';
 import { installServices, exportBundle, bugDraft, mergeDiscovery, discoveryView, recordBaseline, noteSnapshot } from './services.js';
 import type { Observer } from './observation/observer.js';
@@ -24,19 +25,90 @@ import { COOKIE_CHOICES, type CookieChoice } from './cookies.js';
 import { closest, pageLine, eventText, FACT } from './facts.js';
 import { AGENT_GUIDE } from './guide.js';
 import { formIdeas, renderFormIdeas } from './forms.js';
-import { visualAuditInPage, renderVisual, sanitizeVisual } from './visual.js';
-const session = new Session();
+import { visualAuditInPage, renderVisual, sanitizeVisual, mergeVisual } from './visual.js';
 installServices();
 
+// ---- lanes: isolated sessions that parallel agents drive through one server ----------------------------------------
+// A call without `lane` uses the default session, exactly as before lanes existed. `open` with a lane name starts an
+// isolated session of its own: its own browser context (cookies, storage), refs, recording, evidence and secrets. Calls
+// of one lane run one at a time in arrival order; calls of different lanes run at the same time (see ordering.ts).
+// Lanes coordinate cooperating agents of one client: they are not an access control between untrusted callers.
+
+/** Browser sessions (lanes with an open context, and replay workers) that may run at once in this process. */
+const MAX_CONTEXTS = MAX_WORKERS;
+interface Lane { key: string; session: Session }
+const defaultLane: Lane = { key: DEFAULT_LANE, session: new Session() };
+const lanes = new Map<string, Lane>([[DEFAULT_LANE, defaultLane]]);
+/** closed lanes -> the session id of their last evidence (bounded), so a late question gets a useful answer */
+const closedLanes = new Map<string, string>();
+/** observers of closed lanes, still readable by session id (bounded, like the replay runs) */
+const retired: Observer[] = [];
+/** session id of a replay or a closed lane -> the lane it belongs to (bounded) */
+const laneOfSession = new Map<string, string>();
+const remember = <K, V>(m: Map<K, V>, k: K, v: V, max = 50) => { m.delete(k); m.set(k, v); if (m.size > max) m.delete(m.keys().next().value as K); };
+/** flow name -> lane that saved it in this process (FQA-21): a lane never silently replaces another lane's flow */
+const savedBy = new Map<string, string>();
+let gate: Gate | undefined;
+
+/** The one browser process every lane and replay worker of this server uses (each with contexts of its own). */
+const host = {
+  browser: undefined as Browser | undefined,
+  launching: undefined as Promise<Browser> | undefined,
+  async get(): Promise<Browser> {
+    if (this.browser?.isConnected()) return this.browser;
+    // concurrent opens of several lanes start one browser, not one each
+    this.launching ??= launch().then((b) => { this.browser = b; this.launching = undefined; return b; }, (e) => { this.launching = undefined; throw e; });
+    return this.launching;
+  },
+  take(): Browser | undefined { const b = this.browser; this.browser = undefined; return b; },
+};
+/** Gives a session the shared browser; a context of a browser that went away (crash) goes with it. */
+async function useBrowser(s: Session) {
+  const b = await host.get();
+  if (s.browser && s.browser !== b) await s.closeContext();
+  s.browser = b;
+}
+/** replay workers running now (flow run): they share the browser-session budget with the lanes */
+let replaying = 0;
+/** tool calls running now, over all lanes: the shared browser is never closed under one of them */
+let running = 0;
+/** browser sessions held now: named lanes count from their start, the default lane while it has a context, replay workers while they run */
+const held = () => [...lanes.values()].filter((l) => l.key !== DEFAULT_LANE || l.session.context).length + replaying;
+
+class LaneError extends Error {}
+function laneFor(name: unknown, opens: boolean): Lane {
+  if (name === undefined) return defaultLane;
+  if (typeof name !== 'string' || !LANE_NAME.test(name)) throw new LaneError(`Invalid lane ${JSON.stringify(String(name).slice(0, 50))}: use 1-40 letters, digits, - or _, starting with a letter or digit.`);
+  const l = lanes.get(name);
+  if (l) return l;
+  if (!opens) {
+    const sid = closedLanes.get(name);
+    throw new LaneError(sid
+      ? `Lane "${name}" is closed. Its evidence stays readable: evidence {session:"${sid}"}. open {url, lane:"${name}"} starts it again.`
+      : `No lane "${name}". Start it with open {url, lane:"${name}"}, then pass the same lane to every call of that session.`);
+  }
+  if (process.env.FASTQA_CDP_URL) throw new LaneError('Lanes need browser contexts of their own, and a browser attached over FASTQA_CDP_URL has one shared context. Run one fastqa process per agent instead.');
+  if (held() >= MAX_CONTEXTS) {
+    const names = [...lanes.keys()].filter(Boolean);
+    throw new LaneError(`Capacity reached: ${MAX_CONTEXTS} browser sessions are open (${[...(defaultLane.session.context ? ['default'] : []), ...names].join(', ')}). Close a lane that is done (close {lane}), then open again.`);
+  }
+  const lane: Lane = { key: name, session: new Session() };
+  lane.session.redactor = new Redactor(); // its own secrets: never rewritten by, or shown in, another lane (FQA-17)
+  lanes.set(name, lane);
+  return lane;
+}
+
 type Result = { content: Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }>; structuredContent?: Record<string, unknown>; isError?: boolean };
-/** Every text result leaves through here: known secrets and credential patterns are removed at the boundary. */
-const text = (t: string, sc?: Record<string, unknown>): Result => ({
-  content: [{ type: 'text' as const, text: redactor.text(t) }],
-  ...(sc && session.cfg?.structuredContent ? { structuredContent: redactor.deep(JSON.parse(JSON.stringify(sc))) } : {}),
+/** Every text result leaves through here: the lane's known secrets and credential patterns are removed at the boundary. */
+const text = (s: Session, t: string, sc?: Record<string, unknown>): Result => ({
+  content: [{ type: 'text' as const, text: s.redactor.text(t) }],
+  ...(sc && s.cfg?.structuredContent ? { structuredContent: s.redactor.deep(JSON.parse(JSON.stringify(sc))) } : {}),
 });
 const stripHash = (u: string) => u.split('#')[0];
+/** " · lane a (S-1f2e3d4c)" after the main line of a named lane's result: whose findings and refs these are */
+const tag = (l: Lane) => (l.key ? ` · lane ${l.key}${l.session.obs ? ` (${l.session.obs.sessionId})` : ''}` : '');
 
-function evidenceSummary(): string {
+function evidenceSummary(session: Session): string {
   const e = session.evidence;
   const errs = e.pageErrors.length + e.console.filter((c) => c.startsWith('[error]')).length;
   const parts: string[] = [];
@@ -46,21 +118,31 @@ function evidenceSummary(): string {
 }
 const qaTail = (q?: QualityResult) => (q?.text ? `\n${q.text}` : '');
 
-// One browser context, one caller at a time: concurrent tool calls are queued, never interleaved.
-// `inArrivalOrder` (below, on the transport) makes the queue order the arrival order.
-let chain: Promise<unknown> = Promise.resolve();
-function exclusive<A>(fn: (a: A) => Promise<Result>): (a: A) => Promise<Result> {
-  return (a: A) => {
-    const run = async () => {
-      try { return await fn(a); }
-      catch (e) {
-        if (e instanceof ConfigError) return text(`Configuration error: ${e.message}\nFix .fastqa/config.json, then call open again.`);
-        throw e;
-      }
-    };
-    const p = chain.then(run, run);
-    chain = p.catch(() => undefined);
-    return p;
+/**
+ * Every tool runs through here. The order of calls is kept by ordering.ts (one call at a time per lane, in arrival
+ * order); this wrapper tells it when the call's work has really ended, so a cancelled call never overlaps the next one
+ * of its lane, and hands the call's cancellation signal to the session (no new step starts after a cancel).
+ */
+type Extra = { requestId?: string | number; signal?: AbortSignal };
+function tool<A extends { lane?: unknown }>(fn: (a: A, lane: Lane) => Promise<Result>, o: { opens?: boolean } = {}) {
+  return async (a: A, extra?: Extra): Promise<Result> => {
+    const id = extra?.requestId;
+    if (id !== undefined && gate && !gate.enter(id)) return { content: [{ type: 'text', text: 'Cancelled before it ran.' }] };
+    let lane: Lane | undefined;
+    try {
+      running++;
+      lane = laneFor(a?.lane, !!o.opens);
+      lane.session.signal = extra?.signal;
+      return await fn(a, lane);
+    } catch (e) {
+      if (e instanceof LaneError) return { content: [{ type: 'text', text: e.message }], isError: true };
+      if (e instanceof ConfigError) return text(lane?.session ?? defaultLane.session, `Configuration error: ${e.message}\nFix .fastqa/config.json, then call open again.`);
+      throw e;
+    } finally {
+      running--;
+      if (lane) lane.session.signal = undefined;
+      if (id !== undefined) gate?.exit(id);
+    }
   };
 }
 
@@ -75,6 +157,10 @@ const COOKIES_DEFAULT: CookieChoice | undefined = (() => {
 
 const server = new McpServer({ name: 'fastqa', version: VERSION }, { instructions: AGENT_GUIDE });
 
+/** `lane` on open: what it is, once. The other tools only say how to pass it. */
+const LANE_OPEN = z.string().optional().describe('Parallel QA: name for an isolated session (own context, refs, evidence). Pass it on every later call; omit for the default.');
+const LANE = z.string().optional().describe('lane from open');
+
 server.registerTool('open', {
   description:
     'Open a URL in the QA browser and return a compact snapshot: one line per element, e.g. `e4 textbox "Email" [required]`. Shadow DOM content is inlined; iframes appear as indented `frame "…"` blocks. ' +
@@ -84,15 +170,23 @@ server.registerTool('open', {
     fresh: z.boolean().optional().describe('New isolated context (clears cookies/storage). Default false.'),
     device: z.string().optional().describe('Emulate a device, e.g. "iPhone 13", "Pixel 7", "iPad Mini". "" = back to desktop.'),
     cookies: z.enum(['accept', 'reject', 'keep']).optional().describe('Cookie banner: accept or reject it. keep (default) leaves it.'),
+    lane: LANE_OPEN,
   },
-}, exclusive(async ({ url, fresh, device, cookies }: { url: string; fresh?: boolean; device?: string; cookies?: 'accept' | 'reject' | 'keep' }) => {
-  await session.ensure(!!fresh, device);
+}, tool(async ({ url, fresh, device, cookies }: { url: string; fresh?: boolean; device?: string; cookies?: 'accept' | 'reject' | 'keep'; lane?: string }, lane) => {
+  const session = lane.session;
+  try {
+    await useBrowser(session);
+    await session.ensure(!!fresh, device);
+  } catch (e) {
+    if (lane.key && !session.context) lanes.delete(lane.key); // a lane that never got a browser session is not kept
+    throw e;
+  }
   const t0 = Date.now();
   session.tape = [];
   const choice = cookies === 'keep' ? undefined : cookies ?? COOKIES_DEFAULT;
   const steps = [{ do: 'goto', value: url }, ...(choice ? [{ do: 'cookies', value: choice }] : [])];
   const b = await runBatch(session, steps, { kind: 'open', settleMs: 2000, onRecorded: (r) => { session.tape.push(r); } });
-  if (!b.ok) return text(b.lines[b.lines.length - 1] + qaTail(qualityOf(session.obs, b.requestsBefore)), structured(b, undefined));
+  if (!b.ok) return text(session, b.lines[b.lines.length - 1] + tag(lane) + qaTail(qualityOf(session.obs, b.requestsBefore)), structured(b, undefined));
   const snap = await session.snapshot();
   session.lastLines = snap.items.map((i) => i.line);
   noteSnapshot(session.obs, snap.url, session.lastLines);
@@ -101,8 +195,8 @@ server.registerTool('open', {
   const happened = b.events.flat().map((ev) => `\n↳ ${eventText(ev)}`).join(''); // a dialog or download while the page opened
   // a page with a form: how many test ideas its declared constraints give (CPU only: read from the snapshot lines)
   const ideas = snap.page?.forms ? formIdeas(session.lastLines) : undefined;
-  return text(`${Session.render(snap)}${pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0)}${happened}${banner}\n(${Date.now() - t0}ms)${evidenceSummary()}${qaTail(q)}`, structured(b, q));
-}));
+  return text(session, `${Session.render(snap, session.redactor)}${pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0)}${happened}${banner}\n(${Date.now() - t0}ms)${tag(lane)}${evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
+}, { opens: true }));
 
 const StepSchema = z.object({
   do: z.enum(STEP_KINDS),
@@ -129,12 +223,16 @@ server.registerTool('act', {
     snapshot: z.enum(['diff', 'full', 'none']).optional().describe('What to return after the steps. Default diff.'),
     strict: z.boolean().optional().describe('Fail when a target matches several elements; the error lists refs.'),
     scope: z.string().optional().describe('Label for this batch; expected-error policies match on it.'),
+    lane: LANE,
   },
-}, exclusive(async ({ steps, snapshot = 'diff', strict, scope }: { steps: z.infer<typeof StepSchema>[]; snapshot?: 'diff' | 'full' | 'none'; strict?: boolean; scope?: string }) => {
-  if (!session.page) return text('No page open. Call open first.');
+}, tool(async ({ steps, snapshot = 'diff', strict, scope }: { steps: z.infer<typeof StepSchema>[]; snapshot?: 'diff' | 'full' | 'none'; strict?: boolean; scope?: string; lane?: string }, lane) => {
+  const session = lane.session;
+  if (!session.page) return text(session, 'No page open. Call open first.');
   const t0 = Date.now();
   const urlBefore = session.page.url();
   const b = await runBatch(session, steps, { kind: 'act', scope, strict, finalSettleMs: 1500, facts: true, onRecorded: (r) => session.tape.push(r) });
+  // cancelled: the client gets no answer (the SDK drops it), so nothing more is read from the page or written to disk
+  if (b.cancelled) return text(session, `CANCELLED at step ${b.failedAt ?? b.lines.length}/${steps.length} after ${Date.now() - t0}ms${tag(lane)}\n${b.lines.join('\n')}`);
   const failed = !b.ok;
   const snap = await session.snapshot();
   const lines = snap.items.map((i) => i.line);
@@ -151,21 +249,22 @@ server.registerTool('act', {
     let shot = '';
     if (session.cfg.artifacts.screenshots) {
       try {
-        const f = path.join(FLOW_DIR(), 'artifacts', `fail-${Date.now()}.jpg`);
+        // a lane's name keeps its screenshots apart from those of lanes failing at the same moment
+        const f = path.join(FLOW_DIR(), 'artifacts', lane.key ? `fail-${lane.key}-${Date.now()}.jpg` : `fail-${Date.now()}.jpg`);
         await fs.mkdir(path.dirname(f), { recursive: true });
         await session.page.screenshot({ path: f, type: 'jpeg', quality: 60, mask: session.maskLocators() });
         shot = `\nscreenshot saved: ${f}`;
         await pruneScreenshots(session.cfg.artifacts.maxScreenshots).catch(() => {});
       } catch { /* ignore */ }
     }
-    tail = shot + '\n--- page now ---\n' + Session.render(snap);
+    tail = shot + '\n--- page now ---\n' + Session.render(snap, session.redactor);
   } else if (snapshot === 'full') {
-    tail = '\n--- page now ---\n' + Session.render(snap);
+    tail = '\n--- page now ---\n' + Session.render(snap, session.redactor);
   } else if (snapshot === 'diff' && stripHash(snap.url) !== stripHash(urlBefore)) {
-    tail = '\n--- navigated, new page ---\n' + Session.render(snap); // a diff across pages is noise
+    tail = '\n--- navigated, new page ---\n' + Session.render(snap, session.redactor); // a diff across pages is noise
   } else if (snapshot === 'diff') {
     const { added, removed } = session.diff(lines);
-    const urlLine = `url: ${redactor.pageUrl(snap.url)}`;
+    const urlLine = `url: ${session.redactor.pageUrl(snap.url)}`;
     tail = '\n--- changes ---\n' + urlLine + '\n' +
       (added.length || removed.length
         ? [...removed.slice(0, 60).map((l) => '- ' + l), ...added.slice(0, 120).map((l) => '+ ' + l)].join('\n')
@@ -173,10 +272,10 @@ server.registerTool('act', {
   }
   session.lastLines = lines;
   const head = failed
-    ? `FAILED at step ${b.failedAt ?? b.lines.length}/${steps.length} after ${Date.now() - t0}ms`
-    : `PASSED ${steps.length}/${steps.length} steps in ${Date.now() - t0}ms`;
+      ? `FAILED at step ${b.failedAt ?? b.lines.length}/${steps.length} after ${Date.now() - t0}ms`
+      : `PASSED ${steps.length}/${steps.length} steps in ${Date.now() - t0}ms`;
   const q = qualityOf(session.obs, b.requestsBefore, b.assertions);
-  return text(`${head}\n${shown.join('\n')}${tail}${evidenceSummary()}${qaTail(q)}`, structured(b, q));
+  return text(session, `${head}${tag(lane)}\n${shown.join('\n')}${tail}${evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
 }));
 
 server.registerTool('snapshot', {
@@ -184,12 +283,14 @@ server.registerTool('snapshot', {
   inputSchema: {
     mode: z.enum(['interactive', 'full']).optional(),
     root: z.string().optional(),
+    lane: LANE,
   },
-}, exclusive(async ({ mode = 'interactive', root }: { mode?: 'interactive' | 'full'; root?: string }) => {
-  if (!session.page) return text('No page open. Call open first.');
+}, tool(async ({ mode = 'interactive', root }: { mode?: 'interactive' | 'full'; root?: string; lane?: string }, lane) => {
+  const session = lane.session;
+  if (!session.page) return text(session, 'No page open. Call open first.');
   const snap = await session.snapshot(mode, root);
   if (!root && mode === 'interactive') { session.lastLines = snap.items.map((i) => i.line); noteSnapshot(session.obs, snap.url, session.lastLines); }
-  return text(Session.render(snap));
+  return text(session, Session.render(snap, session.redactor));
 }));
 
 server.registerTool('screenshot', {
@@ -197,9 +298,11 @@ server.registerTool('screenshot', {
   inputSchema: {
     target: z.string().optional().describe('element to capture (ref/text/selector)'),
     full_page: z.boolean().optional(),
+    lane: LANE,
   },
-}, exclusive(async ({ target, full_page }: { target?: string; full_page?: boolean }) => {
-  if (!session.page) return text('No page open. Call open first.');
+}, tool(async ({ target, full_page }: { target?: string; full_page?: boolean; lane?: string }, lane) => {
+  const session = lane.session;
+  if (!session.page) return text(session, 'No page open. Call open first.');
   const mask = session.maskLocators();
   const buf = target
     ? await (await session.resolve(target, 'any')).loc.screenshot({ type: 'jpeg', quality: 60, mask })
@@ -209,15 +312,29 @@ server.registerTool('screenshot', {
 
 server.registerTool('audit', {
   description: 'Accessibility check (axe-core, WCAG 2.1 A/AA) of the current page and its iframes. Returns violations grouped by impact.',
-  inputSchema: {},
-}, exclusive(async () => {
-  if (!session.page) return text('No page open. Call open first.');
+  inputSchema: { lane: LANE },
+}, tool(async (_a: { lane?: string }, lane) => {
+  const session = lane.session;
+  if (!session.page) return text(session, 'No page open. Call open first.');
   const issues = await auditA11y(session.page, (f) => f.name() || f.url().split('?')[0]);
-  return text(renderA11y(issues));
+  return text(session, renderA11y(issues));
 }));
 
-const pickObserver = (id?: string): Observer | undefined =>
-  !id ? session.obs : [session.obs, ...recentRuns].find((o) => o && (o.sessionId === id || o.runId === id));
+/**
+ * The observer a session id names. Without a lane (the default session, usually the coordinating agent) any session of
+ * this server: its own, a lane's, a closed lane's or a finished replay's. With a named lane only that lane's own.
+ */
+function pickObserver(lane: Lane, id?: string): Observer | string {
+  const s = lane.session;
+  if (!id) return s.obs ?? 'No session yet. Call open first.';
+  const match = (o?: Observer) => !!o && (o.sessionId === id || o.runId === id);
+  const pool: Observer[] = [s.obs, ...[...lanes.values()].map((l) => l.session.obs), ...retired, ...recentRuns].filter(Boolean);
+  const hit = pool.find((o) => match(o) && (!lane.key || o === s.obs || laneOfSession.get(o.sessionId) === lane.key));
+  if (hit) return hit;
+  if (lane.key && pool.some(match)) return `Session "${id}" is not one of lane "${lane.key}". Ask without lane, or with the lane it belongs to.`;
+  const known = pool.filter((o) => !lane.key || o === s.obs || laneOfSession.get(o.sessionId) === lane.key).map((o) => o.sessionId);
+  return `No session "${id}". Known: ${[...new Set(known)].join(', ') || 'none'}`;
+}
 
 server.registerTool('evidence', {
   description:
@@ -237,45 +354,54 @@ server.registerTool('evidence', {
     session: z.string().optional().describe('session id of a finished flow run'),
     cursor: z.string().optional(),
     limit: z.number().int().min(1).max(100).optional(),
+    lane: LANE,
   },
-}, async (a: { view?: 'summary' | 'findings' | 'network' | 'timeline' | 'discovery' | 'config' | 'forms' | 'visual'; finding?: string; report?: boolean; session?: string; [k: string]: unknown }) => {
-  const { view, report, session: sid, ...rest } = a;
-  // the two views that read the live page wait their turn like any browser call
-  if (view === 'forms' || view === 'visual') return pageView(view);
+}, tool(async (a: { view?: 'summary' | 'findings' | 'network' | 'timeline' | 'discovery' | 'config' | 'forms' | 'visual'; finding?: string; report?: boolean; session?: string; lane?: string; [k: string]: unknown }, lane) => {
+  const { view, report, session: sid, lane: _lane, ...rest } = a;
+  const session = lane.session;
+  if (view === 'forms' || view === 'visual') return pageView(session, view);
   if (!view && !report && !Object.values(rest).some((v) => v !== undefined) && !sid) {
     // 0.3 behaviour, unchanged: consume the legacy buffers
     const e = session.takeEvidence();
     const sec = (h: string, x: string[]) => `${h} (${x.length})${x.length ? '\n  ' + x.join('\n  ') : ''}`;
-    return text([sec('page errors', e.pageErrors), sec('console', e.console), sec('failed requests', e.failedRequests)].join('\n'));
+    return text(session, [sec('page errors', e.pageErrors), sec('console', e.console), sec('failed requests', e.failedRequests)].join('\n'));
   }
-  const obs = pickObserver(sid);
-  if (!obs) return text(sid ? `No session "${sid}". Known: ${[session.obs, ...recentRuns].filter(Boolean).map((o) => o.sessionId).join(', ') || 'none'}` : 'No session yet. Call open first.');
+  const obs = pickObserver(lane, sid);
+  if (typeof obs === 'string') return text(session, obs);
   if (report) {
     if (a.finding) {
       const d = await bugDraft(obs, a.finding);
-      return text(d ? `Wrote ${d.file}\n\n${d.markdown}` : `No finding ${a.finding} in session ${obs.sessionId}.`);
+      return text(session, d ? `Wrote ${d.file}\n\n${d.markdown}` : `No finding ${a.finding} in session ${obs.sessionId}.`);
     }
     const dir = await exportBundle(obs);
-    return text(`Session bundle written: ${dir}\nsummary.json, actions.jsonl, observations.jsonl, findings.json${obs.cfg.discovery.enabled ? ', discovery/' : ''} — sanitized, local only.`);
+    return text(session, `Session bundle written: ${dir}\nsummary.json, actions.jsonl, observations.jsonl, findings.json${obs.cfg.discovery.enabled ? ', discovery/' : ''} — sanitized, local only.`);
   }
-  if (view === 'discovery') return text(discoveryView(obs, rest as any));
-  return text(queryEvidence(obs, { view: view ?? (a.finding ? 'findings' : 'summary'), ...(rest as any) }));
-});
+  // what a session observed leaves through its own redactor too: the secrets it learned stay hidden when another
+  // session (the coordinating agent) reads its evidence
+  if (view === 'discovery') return text(session, obs.redactor.text(discoveryView(obs, rest as any)));
+  return text(session, obs.redactor.text(queryEvidence(obs, { view: view ?? (a.finding ? 'findings' : 'summary'), ...(rest as any) })));
+}));
 
 /**
  * On-demand page analysis, only when asked for: form test ideas from the snapshot (no extra traversal beyond the snapshot
  * itself) and a bounded visual inspection (one evaluate). Neither changes the page, fills a field or submits anything.
  */
-const pageView = exclusive(async (view: 'forms' | 'visual') => {
-  if (!session.page || session.page.isClosed()) return text('No page open. Call open first.');
+async function pageView(session: Session, view: 'forms' | 'visual'): Promise<Result> {
+  if (!session.page || session.page.isClosed()) return text(session, 'No page open. Call open first.');
   if (view === 'forms') {
     const snap = await session.snapshot();
-    return text(renderFormIdeas(formIdeas(snap.items.map((i) => i.line))));
+    return text(session, renderFormIdeas(formIdeas(snap.items.map((i) => i.line))));
   }
-  const raw = await session.page.evaluate(visualAuditInPage, { max: 100, scan: 3000 });
-  const r = sanitizeVisual({ ...raw, url: redactor.pageUrl(raw.url) });
-  return text(renderVisual(r), { visual: r });
-});
+  // the page and (FQA-15) its first-party iframes, read in parallel, each bounded; a frame that cannot be read is counted
+  const { frames, thirdParty, over } = session.inspectableFrames(4);
+  const [raw, ...inFrames] = await Promise.all([
+    session.page.evaluate(visualAuditInPage, { max: 100, scan: 3000 }),
+    ...frames.map(({ frame }) => frame.evaluate(visualAuditInPage, { max: 50, scan: 1500 }).catch(() => undefined)),
+  ]);
+  const merged = frames.length || thirdParty ? mergeVisual(raw, frames.map((f, i) => ({ label: f.label, report: inFrames[i] })), { thirdParty, over }) : raw;
+  const r = sanitizeVisual({ ...merged, url: session.redactor.pageUrl(raw.url) });
+  return text(session, renderVisual(r), { visual: r });
+}
 
 function flowReport(r: FlowRun): string {
   const noteworthy = r.findingLines.length || r.policy?.outcome === 'failed' || r.quality?.coverage === 'partial';
@@ -300,55 +426,111 @@ server.registerTool('flow', {
     mode: z.enum(['observe', 'strict']).optional().describe('strict: run fails on QA findings per config; export refuses steps it cannot export faithfully.'),
     workers: z.number().int().min(1).max(8).optional().describe('run: flows/rows in parallel, own context each'),
     role: z.string().optional().describe('run: role label for expect_permission'),
+    lane: LANE,
   },
-}, exclusive(async ({ action, name, vars, dataset, mode, workers, role }: { action: 'start' | 'save' | 'run' | 'list' | 'show' | 'export'; name?: string; vars?: Record<string, string>; dataset?: string; mode?: 'observe' | 'strict'; workers?: number; role?: string }) => {
+}, tool(async ({ action, name, vars, dataset, mode, workers, role }: { action: 'start' | 'save' | 'run' | 'list' | 'show' | 'export'; name?: string; vars?: Record<string, string>; dataset?: string; mode?: 'observe' | 'strict'; workers?: number; role?: string; lane?: string }, lane) => {
+  const session = lane.session;
   switch (action) {
     case 'start': {
       session.tape = session.page ? [{ do: 'goto', value: session.page.url(), code: `await page.goto(${JSON.stringify(session.page.url())});` }] : [];
-      return text(`Recording from ${session.page?.url() ?? '(no page)'}`);
+      return text(session, `Recording from ${session.page?.url() ?? '(no page)'}`);
     }
     case 'save': {
-      if (!name) return text('name is required');
-      if (!session.tape.length) return text('Nothing recorded yet.');
-      const p = await saveFlow(name, session.tape);
-      return text(`Saved ${session.tape.length} steps to ${p}`);
+      if (!name) return text(session, 'name is required');
+      if (!session.tape.length) return text(session, 'Nothing recorded yet.');
+      // FQA-21: a lane never silently replaces another lane's flow. The default session keeps its 1.0 behaviour (a save
+      // replaces its own earlier save of that name); a named lane creates the file only when it does not exist yet, which
+      // also holds against another fastqa process saving the same name at the same moment.
+      const key = safe(name).toLowerCase();
+      const owner = savedBy.get(key);
+      if (owner !== undefined && owner !== lane.key) return text(session, `Not saved: flow "${name}" was saved by ${owner ? `lane "${owner}"` : 'the default session'} of this server. Choose another name (e.g. "${lane.key || 'main'}-${name}").`);
+      let p: string;
+      try { p = await saveFlow(name, session.tape, session.redactor, { exclusive: !!lane.key && owner === undefined }); }
+      catch (e) {
+        if (e instanceof FileExistsError) return text(session, `Not saved: a flow named "${name}" exists already. Choose another name (e.g. "${lane.key}-${name}"), so no other session's flow is replaced.`);
+        throw e;
+      }
+      remember(savedBy, key, lane.key, 500);
+      return text(session, `Saved ${session.tape.length} steps to ${p}`);
     }
     case 'list': {
       const all = await listFlows();
-      return text(all.length ? all.join('\n') : 'No flows saved yet.');
+      return text(session, all.length ? all.join('\n') : 'No flows saved yet.');
     }
     case 'show': {
-      if (!name) return text('name is required');
+      if (!name) return text(session, 'name is required');
       const f = await loadFlow(name);
-      return text(f.steps.map((s, i) => `${i + 1}. ${s.do}${s.target ? ' ' + JSON.stringify(s.target) : ''}${s.within ? ' within ' + JSON.stringify(s.within) : ''}${s.value !== undefined ? ' ' + JSON.stringify(s.value) : ''}${Array.isArray(s.frame) && s.frame.length ? '  @ ' + s.frame.join(' >> ') : ''}`).join('\n'));
+      // values as stored (secrets were saved as {{placeholders}}); a dialog's prompt answer as its label shows it (FQA-11)
+      return text(session, f.steps.map((s, i) => `${i + 1}. ${s.do === 'dialog' ? labelOf(s) : `${s.do}${s.target ? ' ' + JSON.stringify(s.target) : ''}${s.within ? ' within ' + JSON.stringify(s.within) : ''}${s.value !== undefined ? ' ' + JSON.stringify(s.value) : ''}`}${Array.isArray(s.frame) && s.frame.length ? '  @ ' + s.frame.join(' >> ') : ''}`).join('\n'));
     }
     case 'run': {
-      if (!name) return text('name is required ("*" runs all)');
-      loadConfig(FLOW_DIR(), mode); // validate policy before any browser work
-      if (!session.browser) await session.ensure();
+      if (!name) return text(session, 'name is required ("*" runs all)');
+      const cfg = loadConfig(FLOW_DIR(), mode); // validate policy before any browser work
+      session.cfg ??= cfg; // a session that never opened a page still answers with the configured result shape
+      // the shared browser, without opening a context of this session just to have one
+      await useBrowser(session);
       const names = name === '*' ? await listFlows() : [name];
-      const { runs, html, junit } = await runSuite(names, vars ?? {}, dataset, session, { mode, workers, role });
+      // one budget of browser sessions for lanes and replay workers together: replays get what lanes leave, at least one
+      const free = Math.max(1, MAX_CONTEXTS - held());
+      const asked = workers ?? 1;
+      const used = Math.min(asked, free);
+      replaying += used;
+      let suite: Awaited<ReturnType<typeof runSuite>>;
+      try { suite = await runSuite(names, vars ?? {}, dataset, session, { mode, workers: used, role, signal: session.signal }); }
+      finally { replaying -= used; }
+      const { runs, html, junit } = suite;
+      for (const r of runs) if (r.sessionId) remember(laneOfSession, r.sessionId, lane.key, 200);
       const passed = runs.filter((r) => r.ok).length;
       const matrix = renderMatrix(runs.flatMap((r) => r.permissions));
-      return text(`${passed}/${runs.length} flows passed\n${runs.map(flowReport).join('\n')}${matrix.length ? '\n' + matrix.join('\n') : ''}\nreport: ${html}\njunit: ${junit}`,
+      const capped = used < asked ? `\n(ran ${used} at a time, not ${asked}: ${held()} of ${MAX_CONTEXTS} browser sessions are held by lanes)` : '';
+      return text(session, `${passed}/${runs.length} flows passed${tag(lane)}\n${runs.map(flowReport).join('\n')}${matrix.length ? '\n' + matrix.join('\n') : ''}\nreport: ${html}\njunit: ${junit}${capped}`,
         { flows: runs.map((r) => ({ name: r.name, execution: { status: r.stepsOk ? 'passed' : 'failed', durationMs: r.ms }, quality: r.quality, sessionId: r.sessionId, ...(r.permissions.length ? { permissions: r.permissions } : {}) })) });
     }
     case 'export': {
-      if (!name) return text('name is required');
+      if (!name) return text(session, 'name is required');
       try {
-        const { file, code, parity } = await exportFlow(name, mode === 'strict');
+        const { file, code, parity } = await exportFlow(name, mode === 'strict', session.redactor);
         const note = parity.unsupported.length
           ? `\n${parity.unsupported.length} step(s) not exported (fastqa replay still enforces them): ${parity.unsupported.map((u) => `step ${u.step} ${u.do}`).join(', ')}`
           : '';
-        return text(`Wrote ${file}${note}\n\n${code}`, { parity });
-      } catch (e: any) { return { ...text(String(e?.message || e)), isError: true }; }
+        return text(session, `Wrote ${file}${note}\n\n${code}`, { parity });
+      } catch (e: any) { return { ...text(session, String(e?.message || e)), isError: true }; }
     }
   }
 }));
 
-server.registerTool('close', { description: 'Close the browser. Session evidence stays readable until the next open.', inputSchema: {} }, exclusive(async () => {
-  const state = await session.close();
-  return text(state === 'closed' ? 'closed' : `close requested, but the browser had not exited after ${CLOSE_MAX_MS / 1000}s. It keeps shutting down in the background; the next open starts a new browser.`);
+/**
+ * Closes the shared browser once nothing uses it: no lane holds a context, and no other call is running (an open that
+ * is still creating its context, a replay of the default session that never opened a page). Otherwise it stays open,
+ * and the last close or the end of the server closes it.
+ */
+async function closeHostIfIdle(maxMs: number): Promise<'closed' | 'pending' | 'kept'> {
+  if ([...lanes.values()].some((l) => l.session.context) || running > 1 || replaying > 0 || host.launching) return 'kept';
+  for (const l of lanes.values()) l.session.browser = undefined;
+  return closeBrowser(host.take(), { maxMs });
+}
+
+server.registerTool('close', {
+  description: 'Close the browser. Session evidence stays readable until the next open. lane: only that lane.',
+  inputSchema: { lane: LANE },
+}, tool(async (_a: { lane?: string }, lane) => {
+  const session = lane.session;
+  const t0 = Date.now();
+  await session.closeContext(CLOSE_MAX_MS / 2);
+  if (lane.key) {
+    // its evidence stays readable by session id; its name can be opened again
+    const obs = session.obs;
+    if (obs) { retired.push(obs); if (retired.length > MAX_CONTEXTS) retired.shift(); remember(laneOfSession, obs.sessionId, lane.key, 200); remember(closedLanes, lane.key, obs.sessionId); }
+    lanes.delete(lane.key);
+    await closeHostIfIdle(CLOSE_MAX_MS - (Date.now() - t0));
+    return text(session, `closed lane ${lane.key}${obs ? `. Its evidence stays readable: evidence {session:"${obs.sessionId}"}` : ''}`);
+  }
+  const state = await closeHostIfIdle(CLOSE_MAX_MS - (Date.now() - t0));
+  if (state === 'kept') {
+    const busy = [...lanes.keys()].filter(Boolean);
+    return text(session, `closed. The browser stays open for ${busy.length ? `the lanes still running: ${busy.join(', ')}` : 'the calls still running'}`);
+  }
+  return text(session, state === 'closed' ? 'closed' : `close requested, but the browser had not exited after ${CLOSE_MAX_MS / 1000}s. It keeps shutting down in the background; the next open starts a new browser.`);
 }));
 
 // ---- CLI: replays flows with no model (for CI) and a few local maintenance commands --------------------------------
@@ -426,8 +608,20 @@ if (argv[0] === 'run') {
 } else {
   const transport = new StdioServerTransport();
   await server.connect(transport);
-  inArrivalOrder(transport);
-  const shutdown = async () => { await session.close(); process.exit(0); };
+  gate = inArrivalOrder(transport);
+  // A failure in one lane's background work (a context that closes late, a page that crashes) must not end the process,
+  // and with it every other lane: it is reported on stderr, sanitized and short.
+  process.on('unhandledRejection', (e) => { console.error(`fastqa: ${redactor.text(String((e as Error)?.message ?? e).split('\n')[0]).slice(0, 300)}`); });
+  let stopping = false;
+  const shutdown = async () => {
+    if (stopping) return;
+    stopping = true;
+    gate?.stop(); // no new call starts; the ones waiting are dropped
+    // every lane's evidence is finalized and its context closed, then the browser: bounded, exactly once
+    await within(Promise.all([...lanes.values()].map((l) => l.session.closeContext(CLOSE_MAX_MS / 2).catch(() => {}))), CLOSE_MAX_MS / 2);
+    await closeBrowser(host.take(), { maxMs: CLOSE_MAX_MS / 2 });
+    process.exit(0);
+  };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
   process.stdin.on('close', shutdown);

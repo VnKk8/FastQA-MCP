@@ -29,6 +29,43 @@ export async function writeAtomic(file, data) {
         }
     }
 }
+/** A file that already exists (writeNew). */
+export class FileExistsError extends Error {
+}
+/**
+ * FQA-21: creates a file that must not exist yet, atomically and without ever replacing one: the content is written to a
+ * temp file and hard-linked to its name, which fails when the name exists, also when another process creates it at the
+ * same moment. Where hard links are not available (some network or FAT drives), an exclusive create is used instead.
+ */
+export async function writeNew(file, data) {
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.${randomBytes(3).toString('hex')}.tmp`;
+    await fs.writeFile(tmp, data);
+    try {
+        await fs.link(tmp, file);
+    }
+    catch (e) {
+        if (e?.code === 'EEXIST') {
+            await fs.rm(tmp, { force: true });
+            throw new FileExistsError(`${path.basename(file)} exists`);
+        }
+        if (!['EPERM', 'ENOTSUP', 'EXDEV', 'ENOSYS', 'EINVAL'].includes(e?.code)) {
+            await fs.rm(tmp, { force: true });
+            throw e;
+        }
+        await fs.rm(tmp, { force: true });
+        try {
+            await fs.writeFile(file, data, { flag: 'wx' });
+        }
+        catch (e2) {
+            if (e2?.code === 'EEXIST')
+                throw new FileExistsError(`${path.basename(file)} exists`);
+            throw e2;
+        }
+        return;
+    }
+    await fs.rm(tmp, { force: true });
+}
 /**
  * Failure screenshots are bounded: keeps the newest `max` files that fastqa wrote into artifacts/ (fail-<time>.jpg and
  * <flow>-<run id or time>.jpg). Anything else in that directory is never touched.
