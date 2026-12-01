@@ -32,6 +32,10 @@ import { inside } from '../dirs.js';
 import { jsonPointer, patternToRegex } from '../util/paths.js';
 const MAX_SPEC_BYTES = 5 * 1024 * 1024;
 const MAX_OPERATIONS = 5000;
+/** operations times the path prefixes their servers give them (a gateway with /v1 and /v2 doubles its entries) */
+const MAX_ROUTES = 20_000;
+/** path prefixes one servers list may give: servers, and the finite values of their variables */
+const MAX_SERVER_PREFIXES = 16;
 /** JSON objects and arrays in one document. A real 5 MiB contract has about a fifth of this. */
 const MAX_NODES = 1_000_000;
 /** Nesting levels of the document. Real contracts stay under 100; deeper input would only exhaust the stack. */
@@ -99,6 +103,36 @@ function serverPath(url) {
 function joinPath(base, p) {
     const b = base ? '/' + base.replace(/^\/+|\/+$/g, '') : '';
     return (b + '/' + p.replace(/^\/+/, '')).replace(/\/{2,}/g, '/');
+}
+/**
+ * The path prefixes of a servers list (FQA-43): each server's path, with a variable that has an `enum` expanded to its
+ * values. A variable without an enum is open: it stays a `{name}` segment that matches any value. Bounded: past
+ * MAX_SERVER_PREFIXES a variable is left open rather than expanded. Hosts are never used: the origin a contract applies
+ * to is its configured `origin` (or first party), never a server URL.
+ */
+function serverPrefixes(servers) {
+    if (!Array.isArray(servers) || !servers.length)
+        return undefined;
+    const out = new Set();
+    for (const s of servers) {
+        if (!isObj(s) || typeof s.url !== 'string')
+            continue;
+        let urls = [s.url];
+        for (const [name, v] of Object.entries(isObj(s.variables) ? s.variables : {})) {
+            let values = isObj(v) && Array.isArray(v.enum) ? [...new Set(v.enum.filter((x) => typeof x === 'string'))] : [];
+            // an open variable that shares its path segment with other text cannot be a whole-segment wildcard: its default
+            if (!values.length && isObj(v) && typeof v.default === 'string' && new RegExp(`[^/]\\{${name.replace(/[^\w-]/g, '')}\\}|\\{${name.replace(/[^\w-]/g, '')}\\}[^/]`).test(s.url.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, '')))
+                values = [v.default];
+            if (!values.length || !s.url.includes(`{${name}}`) || (out.size + urls.length * values.length) > MAX_SERVER_PREFIXES)
+                continue;
+            urls = urls.flatMap((u) => values.map((val) => u.split(`{${name}}`).join(val)));
+        }
+        for (const u of urls) {
+            if (out.size < MAX_SERVER_PREFIXES)
+                out.add(serverPath(u));
+        }
+    }
+    return out.size ? [...out] : undefined;
 }
 /** Follows local `$ref`s of a non-schema node (path item, response). Returns the node and where it lives in the document. */
 function deref(doc, node, pointer) {
@@ -403,28 +437,37 @@ function build(c, text) {
             convert30(doc, newWalk());
         if (swagger)
             fromSwagger2(doc);
-        const prefix = c.basePath ?? serverPath(swagger ? doc.basePath : doc.servers?.[0]?.url);
+        // path prefixes (FQA-43): a configured basePath is authoritative; Swagger has one basePath; OpenAPI servers may be
+        // given per document, path item or operation, the most specific list applying
+        const fixed = c.basePath !== undefined ? [c.basePath] : swagger ? [serverPath(doc.basePath)] : undefined;
+        const docPrefixes = fixed ?? serverPrefixes(doc.servers) ?? [''];
         const ops = [];
-        const add = (o) => {
-            if (ops.length >= MAX_OPERATIONS)
+        let operations = 0;
+        const add = (o, p, prefixes) => {
+            if (++operations > MAX_OPERATIONS)
                 throw new LimitError(`more than ${MAX_OPERATIONS} operations`);
-            ops.push({ ...o, regex: patternToRegex(o.template), params: (o.template.match(/\{[^}]+\}/g) ?? []).length, literal: isLiteral(o.template), index: 0 });
+            for (const prefix of prefixes) {
+                if (ops.length >= MAX_ROUTES)
+                    throw new LimitError(`more than ${MAX_ROUTES} operation paths with their server prefixes`);
+                const template = joinPath(prefix, p);
+                ops.push({ ...o, template, regex: patternToRegex(template), params: (template.match(/\{[^}]+\}/g) ?? []).length, literal: isLiteral(template), index: 0 });
+            }
         };
         for (const [p, rawItem] of Object.entries(isObj(doc.paths) ? doc.paths : {})) {
             if (!p.startsWith('/'))
                 continue;
-            const template = joinPath(prefix, p);
             let item;
             try {
                 item = deref(doc, rawItem, `/paths/${esc(p)}`);
             }
             catch (e) {
                 // the path exists but its operations are unknown: it blocks its path, so no other template claims its requests
-                add({ method: '*', template, pointer: '', responses: {}, unresolved: e instanceof RemoteRefError ? REMOTE_REF : `unsupported contract: ${short(e)}` });
+                add({ method: '*', pointer: '', responses: {}, unresolved: e instanceof RemoteRefError ? REMOTE_REF : `unsupported contract: ${short(e)}` }, p, docPrefixes);
                 continue;
             }
             if (!isObj(item.node))
                 continue;
+            const itemPrefixes = fixed ?? serverPrefixes(item.node.servers) ?? docPrefixes;
             const found = METHODS.map((m) => [m, item.node[m], `${item.pointer}/${m}`]);
             // OpenAPI 3.2: other HTTP methods, keyed by their name
             const extra = /^3\.2/.test(version) && isObj(item.node.additionalOperations) ? item.node.additionalOperations : {};
@@ -434,14 +477,14 @@ function build(c, text) {
             }
             for (const [m, op, pointer] of found) {
                 if (isObj(op))
-                    add({ method: m, template, pointer: `${pointer}/responses`, responses: isObj(op.responses) ? op.responses : {} });
+                    add({ method: m, pointer: `${pointer}/responses`, responses: isObj(op.responses) ? op.responses : {} }, p, fixed ?? serverPrefixes(op.servers) ?? itemPrefixes);
             }
         }
         ops.sort((a, b) => a.params - b.params || b.template.length - a.template.length); // literal paths win over templates
         ops.forEach((o, i) => { o.index = i; });
         const vocabulary = new Set();
         collectVocabulary(doc, vocabulary, newWalk());
-        return { origin: c.origin, doc, v31, ops, ...indexOps(ops), vocabulary, validators: new Map() };
+        return { label: c.spec, origin: c.origin, doc, v31, ops, ...indexOps(ops), vocabulary, validators: new Map() };
     }
     catch (e) {
         if (e instanceof LimitError)
@@ -570,22 +613,39 @@ class Checker {
             return m.hit;
         const method = rec.method.toLowerCase();
         let hit;
-        let blocked;
-        for (const spec of this.specs) {
-            if (spec.origin ? spec.origin !== rec.origin : !rec.firstParty)
-                continue;
-            const op = matchOp(spec, method, rec.path);
-            if (!op)
-                continue;
-            // an unresolved path item stops its own contract's templates; a later contract that defines the path still applies
-            if (op.unresolved) {
-                blocked ??= { spec, op };
-                continue;
+        // FQA-43: contracts bound to the request's origin first, then the unbound ones (first-party requests only). Within a
+        // tier the most specific match wins (fewer parameters, then the longer template), whatever the configuration order;
+        // two contracts matching equally are not guessed between: not evaluated, naming both.
+        for (const bound of [true, false]) {
+            let best;
+            let tie;
+            let blocked;
+            for (const spec of this.specs) {
+                if (bound ? spec.origin === undefined || spec.origin !== rec.origin : spec.origin !== undefined || !rec.firstParty)
+                    continue;
+                const op = matchOp(spec, method, rec.path);
+                if (!op)
+                    continue;
+                // an unresolved path item stops its own contract's templates; another contract that defines the path still applies
+                if (op.unresolved) {
+                    blocked ??= { spec, op, notEvaluated: op.unresolved };
+                    continue;
+                }
+                const d = best ? op.params - best.op.params || best.op.template.length - op.template.length : -1;
+                if (d < 0) {
+                    best = { spec, op };
+                    tie = undefined;
+                }
+                else if (d === 0)
+                    tie ??= spec;
             }
-            hit = { spec, op };
-            break;
+            if (best && tie)
+                hit = { ...best, notEvaluated: `matched equally by contracts "${best.spec.label}" and "${tie.label}"; bind each to its origin or basePath` };
+            else
+                hit = best ?? blocked;
+            if (hit)
+                break;
         }
-        hit ??= blocked;
         this.memo.set(rec, { method: rec.method, path: rec.path, origin: rec.origin, firstParty: rec.firstParty, hit });
         return hit;
     }
@@ -635,8 +695,8 @@ class Checker {
         const h = this.find(rec);
         if (!h)
             return { matched: false, issues: [], notEvaluated: NO_OPERATION };
-        if (h.op.unresolved)
-            return { matched: true, issues: [], notEvaluated: h.op.unresolved };
+        if (h.notEvaluated)
+            return { matched: true, issues: [], notEvaluated: h.notEvaluated };
         if (rec.status === undefined)
             return { matched: true, issues: [] };
         let res;
@@ -670,7 +730,7 @@ class Checker {
     }
     wantsBody(rec) {
         const h = this.find(rec);
-        if (!h || h.op.unresolved || rec.status === undefined)
+        if (!h || h.notEvaluated || rec.status === undefined)
             return false;
         try {
             const res = this.response(h, rec.status);
@@ -684,8 +744,8 @@ class Checker {
         const h = this.find(rec);
         if (!h)
             return { matched: false, issues: [], notEvaluated: NO_OPERATION };
-        if (h.op.unresolved)
-            return { matched: true, issues: [], notEvaluated: h.op.unresolved };
+        if (h.notEvaluated)
+            return { matched: true, issues: [], notEvaluated: h.notEvaluated };
         if (rec.status === undefined)
             return { matched: true, issues: [] };
         let res;

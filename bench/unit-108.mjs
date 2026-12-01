@@ -144,3 +144,84 @@ test('FQA-42: exact media, then type/*, then */*, in any declaration order; no f
   assert.equal(judge({ '*/*': obj }, 'text/html', {}), 'no body');
   assert.equal(judge({ '*/*': str, 'application/json': obj }, undefined, {}), 'pass');
 });
+
+// ---------------------------------------------------------------- FQA-43: servers, gateways and precedence
+
+const op = (required) => ({ responses: { 200: { description: 'ok', content: { 'application/json': { schema: { type: 'object', required: [required] } } } } } });
+/** which contract checked the request: the required property its schema asked for, or why it was not checked */
+const who = (checker, method, p, o = {}) => {
+  const r = rec(method, p, 200, o);
+  const res = checker.checkResponse(r);
+  if (!res.matched) return 'none';
+  if (res.notEvaluated) return `not evaluated: ${res.notEvaluated}`;
+  return checker.checkBody(r, {}).issues[0]?.message.match(/property '(\w+)'/)?.[1] ?? 'no body check';
+};
+
+test('FQA-43: document, path and operation servers; finite variables expand, open ones match any segment', () => {
+  const { base } = project({ 'gw.json': {
+    openapi: '3.0.3', info,
+    servers: [{ url: 'https://gw.example.test/orders-api' }, { url: '/{region}/orders-api', variables: { region: { default: 'eu', enum: ['eu', 'us'] } } }],
+    paths: {
+      '/orders': { get: op('doc') },
+      '/reports': { servers: [{ url: '/reporting' }], get: op('item'), post: { ...op('operation'), servers: [{ url: '/reporting/v{n}', variables: { n: { default: '2' } } }] } },
+    },
+  } });
+  const { checker, warnings } = loadContracts([{ spec: 'gw.json' }], base);
+  assert.deepEqual(warnings, []);
+  assert.equal(who(checker, 'GET', '/orders-api/orders'), 'doc');
+  assert.equal(who(checker, 'GET', '/eu/orders-api/orders'), 'doc');
+  assert.equal(who(checker, 'GET', '/us/orders-api/orders'), 'doc');
+  assert.equal(who(checker, 'GET', '/asia/orders-api/orders'), 'none'); // not one of the declared values
+  assert.equal(who(checker, 'GET', '/orders'), 'none'); // the document's servers apply: no bare path
+  assert.equal(who(checker, 'GET', '/reporting/reports'), 'item'); // a path item's servers replace the document's
+  assert.equal(who(checker, 'GET', '/orders-api/reports'), 'none');
+  // an operation's servers; an open variable inside a segment (v{n}) takes its default, a whole-segment one matches any
+  assert.equal(who(checker, 'POST', '/reporting/v2/reports'), 'operation');
+  assert.equal(who(checker, 'POST', '/reporting/v7/reports'), 'none');
+  assert.equal(who(checker, 'POST', '/reporting/reports'), 'none');
+  // an explicit basePath is authoritative over every servers list
+  const fixed = loadContracts([{ spec: 'gw.json', basePath: '/x' }], base).checker;
+  assert.equal(who(fixed, 'GET', '/x/orders'), 'doc');
+  assert.equal(who(fixed, 'POST', '/x/reports'), 'operation');
+  assert.equal(who(fixed, 'GET', '/eu/orders-api/orders'), 'none');
+});
+
+test('FQA-43: across contracts, origin binding first, then the most specific match; an exact tie is not guessed', () => {
+  const { base } = project({
+    'orders.json': { openapi: '3.0.3', info, servers: [{ url: '/api' }], paths: { '/orders/{id}': { get: op('ordersTemplate') }, '/items': { get: op('ordersItems') } } },
+    'gateway.json': { openapi: '3.0.3', info, servers: [{ url: '/api' }], paths: { '/orders/summary': { get: op('gatewayLiteral') }, '/items': { get: op('gatewayItems') } } },
+    'partner.json': { openapi: '3.0.3', info, servers: [{ url: '/api' }], paths: { '/items': { get: op('partnerItems') } } },
+  });
+  const contracts = [{ spec: 'orders.json' }, { spec: 'gateway.json' }, { spec: 'partner.json', origin: 'http://partner.example.test' }];
+  const { checker } = loadContracts(contracts, base);
+  // a literal path in a later contract beats a template in an earlier one (1.0.6: the first contract won)
+  assert.equal(who(checker, 'GET', '/api/orders/summary'), 'gatewayLiteral');
+  assert.equal(who(checker, 'GET', '/api/orders/7'), 'ordersTemplate');
+  // two unbound contracts describe the same path equally: not evaluated, both named, never a guess
+  assert.equal(who(checker, 'GET', '/api/items'), 'not evaluated: matched equally by contracts "orders.json" and "gateway.json"; bind each to its origin or basePath');
+  // a contract bound to the request's origin wins over unbound ones; it applies there even to a third-party request
+  assert.equal(who(checker, 'GET', '/api/items', { origin: 'http://partner.example.test', firstParty: false }), 'partnerItems');
+  assert.equal(who(checker, 'GET', '/api/items', { origin: 'http://partner.example.test' }), 'partnerItems');
+  // the same order in any configuration order
+  const reversed = loadContracts([...contracts].reverse(), base).checker;
+  assert.equal(who(reversed, 'GET', '/api/orders/summary'), 'gatewayLiteral');
+  assert.match(who(reversed, 'GET', '/api/items'), /^not evaluated: matched equally/);
+});
+
+test('FQA-43: server prefixes are bounded: aliases count against a route limit, too many variable values stay open', () => {
+  const paths = Object.fromEntries(Array.from({ length: 2600 }, (_, i) => [`/r${i}`, { get: { responses: { 200: { description: 'ok' } } } }]));
+  const servers = (n) => Array.from({ length: n }, (_, i) => ({ url: `/v${i}` }));
+  // 2,600 operations under 7 prefixes: 18,200 routes, accepted; under 8 prefixes: 20,800, refused whole
+  const ok = (() => { const { base } = project({ 'a.json': { openapi: '3.0.3', info, servers: servers(7), paths } }); return loadContracts([{ spec: 'a.json' }], base); })();
+  assert.deepEqual(ok.warnings, []);
+  assert.equal(ok.checker.specs[0].ops.length, 18200);
+  const over = (() => { const { base } = project({ 'a.json': { openapi: '3.0.3', info, servers: servers(8), paths } }); return loadContracts([{ spec: 'a.json' }], base); })();
+  assert.ok(!over.checker);
+  assert.deepEqual(over.warnings, ['contract "a.json": more than 20000 operation paths with their server prefixes']);
+  // a variable with more values than the prefix bound is left open instead of expanded
+  const many = Array.from({ length: 40 }, (_, i) => `t${i}`);
+  const { base } = project({ 'v.json': { openapi: '3.0.3', info, servers: [{ url: '/{tenant}/api', variables: { tenant: { default: 't0', enum: many } } }], paths: { '/x': { get: op('open') } } } });
+  const v = loadContracts([{ spec: 'v.json' }], base).checker;
+  assert.equal(v.specs[0].ops.length, 1);
+  assert.equal(who(v, 'GET', '/t39/api/x'), 'open');
+});

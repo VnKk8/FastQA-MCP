@@ -330,19 +330,27 @@ test('FQA-26: a configuration with more contracts than the cache holds is still 
 // ---------------------------------------------------------------- FQA-25: indexed lookup, same answers as the ordered scan
 
 /**
- * The 1.0.6 matcher, as a test oracle only: first bound/first-party spec in order, first operation in sorted order.
- * Plus 1.0.7's blockers ('*', an unresolved path item): they end the search in their own spec, and are the answer only
- * when no later spec matches.
+ * The matcher as a test oracle only, by ordered scans (no index): within a spec, the first operation in sorted order (the
+ * 1.0.6 rule). Across specs (1.0.7, FQA-43): specs bound to the request's origin first, then unbound ones for first-party
+ * requests; in a tier the most specific match (fewer parameters, then longer template); two specs matching equally are
+ * ambiguous. Blockers ('*', an unresolved path item) end the search in their own spec and answer only when nothing else
+ * in the tier matches.
  */
 function oracle(checker, r) {
-  let blocked;
-  for (const spec of checker.specs) {
-    if (spec.origin ? spec.origin !== r.origin : !r.firstParty) continue;
-    const op = spec.ops.find((o) => (o.method === r.method.toLowerCase() || o.method === '*') && o.regex.test(r.path));
-    if (op?.unresolved) { blocked ??= { spec, op }; continue; }
-    if (op) return { spec, op };
+  for (const bound of [true, false]) {
+    let best; let tie; let blocked;
+    for (const spec of checker.specs) {
+      if (bound ? !spec.origin || spec.origin !== r.origin : spec.origin || !r.firstParty) continue;
+      const op = spec.ops.find((o) => (o.method === r.method.toLowerCase() || o.method === '*') && o.regex.test(r.path));
+      if (!op) continue;
+      if (op.unresolved) { blocked ??= { spec, op }; continue; }
+      const d = best ? op.params - best.op.params || best.op.template.length - op.template.length : -1;
+      if (d < 0) { best = { spec, op }; tie = undefined; } else if (d === 0) tie ??= spec;
+    }
+    if (best) return { ...best, ambiguous: !!tie };
+    if (blocked) return blocked;
   }
-  return blocked;
+  return undefined;
 }
 
 test('FQA-25: indexed lookup returns the same operation as the ordered scan, for every kind of path', () => {
@@ -373,6 +381,7 @@ test('FQA-25: indexed lookup returns the same operation as the ordered scan, for
       const want = oracle(checker, r); const got = checker.find(r);
       assert.equal(got?.op, want?.op, `${m} ${p} ${JSON.stringify(o)}`);
       assert.equal(got?.spec, want?.spec, `${m} ${p} ${JSON.stringify(o)}`);
+      assert.equal(!!got?.notEvaluated?.startsWith('matched equally'), !!want?.ambiguous, `${m} ${p} ${JSON.stringify(o)}`);
       compared++;
     }
   }
