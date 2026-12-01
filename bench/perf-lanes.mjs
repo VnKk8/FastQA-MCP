@@ -1,6 +1,7 @@
 // Throughput of parallel lanes: the same 8 journeys (the perf.mjs login, cart and currency journey on the demo shop),
 // run through 1, 2 and 4 lanes of one server over one MCP connection. Measures wall time, journeys per second and server
-// memory. Usage: node bench/perf-lanes.mjs [--rounds=3] [--jobs=8] [--json=out.json] [--dist=dist/index.js]
+// memory. Usage: node bench/perf-lanes.mjs [--rounds=3] [--jobs=8] [--lanes=1,2,4] [--json=out.json] [--dist=dist/index.js]
+// (--lanes=1,2,4,8 adds eight lanes: the whole browser session budget)
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { mkdtempSync, writeFileSync } from 'node:fs';
@@ -12,6 +13,7 @@ import { start } from './demo-server.mjs';
 const args = Object.fromEntries(process.argv.slice(2).map((a) => { const [k, v = 'true'] = a.replace(/^--/, '').split('='); return [k, v]; }));
 const ROUNDS = Number(args.rounds || 3);
 const JOBS = Number(args.jobs || 8);
+const COUNTS = String(args.lanes || '1,2,4').split(',').map(Number);
 const srv = await start();
 const base = `http://127.0.0.1:${srv.address().port}`;
 const transport = new StdioClientTransport({
@@ -54,15 +56,15 @@ const rssKb = (pid) => {
 };
 
 await run(2); // warm-up: browser start and first contexts
-const results = { 1: [], 2: [], 4: [] };
-for (let r = 0; r < ROUNDS; r++) for (const n of [1, 2, 4]) results[n].push(await run(n)); // interleaved
+const results = Object.fromEntries(COUNTS.map((n) => [n, []]));
+for (let r = 0; r < ROUNDS; r++) for (const n of COUNTS) results[n].push(await run(n)); // interleaved
 const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
 const out = {
   when: new Date().toISOString(), node: process.version, platform: `${process.platform} ${process.arch}`, jobs: JOBS, rounds: ROUNDS,
   lanes: Object.fromEntries(Object.entries(results).map(([n, xs]) => [n, { medianMs: +median(xs).toFixed(0), journeysPerSecond: +(JOBS / (median(xs) / 1000)).toFixed(2), raw: xs.map((x) => +x.toFixed(0)) }])),
   serverRssKbAfter: rssKb(transport.pid),
 };
-out.speedup = { lanes2: +(out.lanes[1].medianMs / out.lanes[2].medianMs).toFixed(2), lanes4: +(out.lanes[1].medianMs / out.lanes[4].medianMs).toFixed(2) };
+out.speedup = Object.fromEntries(COUNTS.filter((n) => n > 1 && out.lanes[1]).map((n) => [`lanes${n}`, +(out.lanes[1].medianMs / out.lanes[n].medianMs).toFixed(2)]));
 console.log(JSON.stringify(out, null, 2));
 if (args.json) writeFileSync(args.json, JSON.stringify(out, null, 2) + '\n');
 await call('close', {});

@@ -2,7 +2,23 @@
 
 All notable changes to `fastqa-mcp`. Versions follow [semantic versioning](https://semver.org/).
 
-## 1.0.6 (unreleased)
+## 1.0.7 (unreleased)
+
+The findings of the review of the 1.0.6 contract engine (FQA-25 … FQA-31): a contract is used whole or reported as not checked, Swagger file responses keep their media type, the shared cache is bounded and tells file versions apart, and operations are looked up by index. Every fix has a test that fails on 1.0.6 (`bench/unit-107.mjs`: 14 of its 15 tests fail there; the 15th is the parity check against the 1.0.6 matching order).
+
+### Fixed
+
+- **A contract over a limit is no longer used in part (FQA-27).** 1.0.6 stopped adding operations at 5,000 without saying so, and checked at the path item, so one path with several methods could take it to 5,007. A dropped literal path then fell through to a neighbouring template: `GET /orders/summary` was checked against `/orders/{id}` and reported as a schema violation. Past 200,000 nodes the conversion stopped too, so a late Swagger `x-nullable` stayed and `null` was reported as a violation. Now a document with more than 5,000 operations, 1,000,000 nodes or 200 levels of nesting is rejected whole, with the limit in the warning; realistic documents up to the 5 MiB file limit fit. A path item behind a remote `$ref` keeps its path in its own document: its requests are "not evaluated" instead of matched to a neighbouring template (another configured contract that defines the path still checks it), and a document made only of such items warns `no operations found` when it is loaded.
+- **An unusable contract is said in the session (FQA-27).** A configured contract that cannot be loaded was only a warning on stderr; its endpoints were silently unchecked. It is now listed as not evaluated (`CONTRACT:contracts/missing.json — not loaded (file not found in the fastqa or project directory)`) and the QA line counts it; the other contracts and checks continue.
+- **Swagger file and schema-less responses keep their media types (FQA-29).** A response without a JSON schema (`type: file`, or none) lost the operation's `produces`, so an HTML error page from a PDF endpoint passed. It is now a `CONTRACT-MEDIA` candidate, from the `Content-Type` header alone: the body is never read for it. 204, 205, redirect (3xx) and HEAD responses declare no media type.
+- **A rewritten contract is always seen (FQA-28).** The cache compared size and modification time only, so a same-size rewrite that kept the old time (copy tools, archives, coarse file system clocks) reused the old contract. A file version is now its device, inode, size, modification and change time, and it is read through one descriptor with a stat before and after, so a write during the read is never cached under the wrong version.
+
+### Changed
+
+- **The contract cache is bounded (FQA-26).** It kept every configuration it ever loaded: 60 configurations of a 1 MB contract held 228 MB of heap. It now keeps the 8 most recently used (at most 16 MiB of source files), and never drops a contract of the configuration it is loading, so a larger configuration is still reused whole; a session keeps the contract it opened with, so an eviction or a changed file never changes a running session. A broken file is remembered for its version, so lanes and replay workers do not parse it again. A shared validator keeps no errors of a response once it was checked, nor do the functions it calls for referenced schemas (Ajv keeps the last errors on each, and they name response keys).
+- **Operations are looked up by index (FQA-25).** Every check of a response scanned the operations in order, and one response was matched up to four times (status, two body questions, schema). Literal paths are now looked up by text, templates are tried within their method only, and a response is matched once per session.
+
+## 1.0.6 (2026-12-01)
 
 API contracts in YAML and Swagger 2.0, contracts parsed once per server instead of once per session, and new README diagrams.
 

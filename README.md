@@ -22,7 +22,7 @@
 
 ---
 
-> **New in 1.0.5.** Parallel QA lanes: subagents test at the same time through one server, each in an isolated session · `expect_hidden`, `expect_value` and `expect_request` are stricter and say why when they cannot verify · prompt answers never leave the run · a replay never clicks another row's button · faster settle on pages with polling or streams. See the [changelog](CHANGELOG.md).
+> **New in 1.0.7.** API contract checks you can trust at scale: a contract is used whole or reported as not checked, never cut · a Swagger file endpoint that returns an HTML error page is caught from its header, without reading the body · a rewritten contract is always picked up, and the shared cache is bounded. 1.0.6 added contracts in YAML and Swagger 2.0. See the [changelog](CHANGELOG.md).
 
 ## Why FastQA?
 
@@ -161,7 +161,7 @@ Compared by default workflow, checked against `@playwright/mcp` 0.0.86 (its 25 t
    npx -y fastqa-mcp@latest
    ```
 
-   `@latest` picks up new releases; pin a version (`fastqa-mcp@1.0.5`) for teams and CI. Check it with `npx -y fastqa-mcp@latest --version`.
+   `@latest` picks up new releases; pin a version (`fastqa-mcp@1.0.7`) for teams and CI. Check it with `npx -y fastqa-mcp@latest --version`.
 3. **Ask your agent to test** an application you are allowed to test (see [your first test](#your-first-test)).
 
 | Client | Where the setup goes | Good for |
@@ -412,7 +412,7 @@ While steps run, FastQA watches the browser and applies deterministic rules (no 
 | 🌐 | **Network and page errors** | `NET-5XX`, `NET-4XX`, `NET-FAIL`, `JS-EXCEPTION`, `CONSOLE-ERROR` (first party only) |
 | 💬 | **What the person was told** | `SILENT-FAILURE` (a save failed and the page said nothing), `FALSE-SUCCESS` ("Saved!" although every save failed), `FALSE-FAILURE` (an error message although every call succeeded), `STUCK-LOADING` (a spinner outlives its calls) |
 | 🖱️ | **Clicks and submits** | `DUPLICATE-SUBMIT` (same body sent twice; idempotency keys respected), `KEYED-RETRY`, `DEAD-CLICK`, `BROKEN-IMAGE` |
-| ⚙️ | **Optional, when configured** | `BUSINESS-ERROR` (e.g. HTTP 200 with `success: false`), `ENVELOPE-ERROR`, `CONTRACT-*` (OpenAPI or Swagger, JSON or YAML), `PERF-SLOW`, `PERF-CALLS`, `PERF-BASELINE`, `STATE-INVARIANT` |
+| ⚙️ | **Optional, when configured** | `BUSINESS-ERROR` (e.g. HTTP 200 with `success: false`), `ENVELOPE-ERROR`, `CONTRACT-*` (OpenAPI or Swagger, JSON or YAML; body schemas need payload capture), `PERF-SLOW`, `PERF-CALLS`, `PERF-BASELINE`, `STATE-INVARIANT` |
 
 - **Honest attribution.** A request belongs to the action that started it, labelled `direct`, `inferred`, `ambiguous` or `unattributed`.
 - **Negative tests.** An asserted error (`expect_request "POST /api/orders" "422"`) or a scoped policy is reported as an expected failure, not as a finding.
