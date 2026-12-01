@@ -31,6 +31,7 @@
     "perf": "npm run build && node bench/perf.mjs",
     "test:package": "npm run build && node bench/package-smoke.mjs",
     "test:env": "npm run build && node bench/cdp-tls.mjs",
+    "test:soak": "npm run build && node bench/endurance.mjs",
     "bench": "npm run build && node bench/bench.mjs",
     "perf:scale": "npm run build && node bench/perf-scale.mjs",
     "perf:lanes": "npm run build && node bench/perf-lanes.mjs"
