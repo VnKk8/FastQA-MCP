@@ -136,7 +136,7 @@ When the failure arrives after the result has been returned, the result says the
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/media/positioning-dark.svg">
-    <img src="docs/media/positioning-light.svg" width="720" alt="Conceptual positioning chart: QA specialization against integration with external AI agents. FastQA sits highest on both. Argus and Reticle are also high on both. TestSprite and Hercules are specialized for QA with less integration with external agents. Chrome DevTools MCP and Playwright MCP integrate with agents but are not specialized for QA. Stagehand and Browser Use are lower on both. Based on product architecture and intended use, not measured performance or market share.">
+    <img src="docs/media/positioning-light.svg" width="720" alt="Conceptual positioning chart: QA specialization against integration with external AI agents. FastQA, Argus and Reticle are high on both. TestSprite and Hercules are specialized for QA with less integration with external agents. Chrome DevTools MCP and Playwright MCP integrate with agents but are not specialized for QA. Stagehand and Browser Use are lower on both. Based on product architecture and intended use, not measured performance or market share.">
   </picture>
 </p>
 

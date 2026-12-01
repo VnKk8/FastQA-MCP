@@ -74,8 +74,9 @@ function tag(t, x, y, text, anchor = 'middle', plate = false) {
 
 // ---------------------------------------------------------------- positioning
 // Positions from the owner's draft chart. x: integration with external AI agents, y: QA specialization, both 0..1.
+// FastQA was moved in from the corner: about as QA-specialized as a full testing platform (TestSprite), not more.
 const products = [
-  { name: 'FastQA', x: 0.898, y: 0.924, role: 'self', side: 'left' },
+  { name: 'FastQA', x: 0.86, y: 0.87, role: 'self', side: 'left' },
   { name: 'TestSprite', x: 0.379, y: 0.883, role: 'other', side: 'left' },
   { name: 'Argus', x: 0.773, y: 0.796, role: 'peer', side: 'left' },
   { name: 'Hercules', x: 0.206, y: 0.708, role: 'other', side: 'right' },
@@ -126,7 +127,7 @@ function positioning(t) {
 ${marks.join('\n')}
   <text x="${W / 2}" y="${H - 22}" text-anchor="middle" font-size="13" fill="${t.muted}">Conceptual positioning based on product architecture and intended use, not measured performance or market share.</text>`;
   return card(t, W, H, 'Where FastQA sits: QA specialization vs integration with external AI agents',
-    'Conceptual positioning chart. High QA specialization and high integration with external AI agents: FastQA (highest on both), Argus, Reticle. High QA specialization, lower integration: TestSprite, Hercules. High integration, lower QA specialization: Chrome DevTools MCP, Playwright MCP. Lower on both: Stagehand, Browser Use. Based on product architecture and intended use, not measured performance or market share.',
+    'Conceptual positioning chart. High QA specialization and high integration with external AI agents: FastQA, Argus, Reticle. High QA specialization, lower integration: TestSprite, Hercules. High integration, lower QA specialization: Chrome DevTools MCP, Playwright MCP. Lower on both: Stagehand, Browser Use. Based on product architecture and intended use, not measured performance or market share.',
     body);
 }
 
