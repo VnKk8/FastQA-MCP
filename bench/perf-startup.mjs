@@ -2,6 +2,7 @@
 // launch included) and the first act, plus server RSS. Builds alternate sample by sample, so both see the same machine.
 // Usage: node bench/perf-startup.mjs [--samples=10] [--dist=dist/index.js] [--compare=<other dist/index.js>,...] [--json=out.json]
 //        [--contract=json|yaml]   configure the demo shop contract (JSON or YAML), with payload capture for its origin
+//        [--think=ms]             wait this long after tools/list before the first open, as a model does before its first call
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { execSync } from 'node:child_process';
@@ -13,6 +14,7 @@ import { start } from './demo-server.mjs';
 
 const args = Object.fromEntries(process.argv.slice(2).map((a) => { const [k, v = 'true'] = a.replace(/^--/, '').split('='); return [k, v]; }));
 const SAMPLES = Number(args.samples || 10);
+const THINK = Number(args.think || 0);
 const dists = [path.resolve(args.dist || 'dist/index.js'), ...String(args.compare || '').split(',').filter(Boolean).map((d) => path.resolve(d))];
 const srv = await start();
 const base = `http://127.0.0.1:${srv.address().port}`;
@@ -44,6 +46,7 @@ async function sample(dist) {
   const tInit = performance.now();
   await c.listTools();
   const tTools = performance.now();
+  if (THINK) await new Promise((r) => setTimeout(r, THINK));
   await c.callTool({ name: 'open', arguments: { url: `${base}/orders?notify=off` } });
   const tOpen = performance.now();
   await c.callTool({ name: 'act', arguments: { steps: [{ do: 'click', target: 'Place order' }, { do: 'expect_text', value: 'Thank you for your order' }] } });
@@ -61,7 +64,7 @@ for (let i = 0; i < SAMPLES + 1; i++) {
   }
 }
 const stat = (xs) => { const s = [...xs].sort((a, b) => a - b); const q = (p) => s[Math.min(s.length - 1, Math.floor(p * s.length))]; return { median: +q(0.5).toFixed(1), p95: +q(0.95).toFixed(1) }; };
-const out = { when: new Date().toISOString(), node: process.version, platform: `${process.platform} ${process.arch}`, samples: SAMPLES, contract: args.contract ?? 'none', builds: {} };
+const out = { when: new Date().toISOString(), node: process.version, platform: `${process.platform} ${process.arch}`, samples: SAMPLES, thinkMs: THINK, contract: args.contract ?? 'none', builds: {} };
 for (const [k, d] of dists.entries()) {
   const r = runs[k];
   out.builds[d] = Object.fromEntries(['initMs', 'toolsMs', 'firstOpenMs', 'firstActMs', 'openOnlyMs', 'actOnlyMs', 'rssKb'].map((m) => [m, stat(r.map((x) => x[m]).filter((v) => v !== null))]));
