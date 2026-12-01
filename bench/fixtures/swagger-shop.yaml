@@ -1,0 +1,88 @@
+# The same DemoShop API as openapi-shop.json, written as Swagger 2.0 in YAML.
+# Test fixture for fastqa contract checks: both documents must give the same results.
+# Status 202 of POST /api/orders and all 5xx responses are deliberately not documented.
+swagger: "2.0"
+info:
+  title: DemoShop API (Swagger 2.0 test fixture)
+  version: 1.0.0
+basePath: /
+produces:
+  - application/json
+paths:
+  /api/orders:
+    post:
+      operationId: createOrder
+      consumes: [application/json]
+      parameters:
+        - in: body
+          name: order
+          required: true
+          schema: { $ref: "#/definitions/OrderRequest" }
+      responses:
+        "200": &orderResult
+          description: Order accepted
+          schema: { $ref: "#/definitions/OrderResult" }
+        "201":
+          <<: *orderResult
+          description: Order created
+        "422":
+          $ref: "#/responses/ValidationError"
+  /api/notifications:
+    post:
+      operationId: notify
+      responses:
+        200:
+          description: Notification queued
+          schema:
+            type: object
+            required: [queued]
+            properties:
+              queued: { type: boolean }
+  /api/stock/v2:
+    get:
+      operationId: getStock
+      responses:
+        200:
+          description: Stock level
+          schema:
+            type: object
+            required: [stock]
+            properties:
+              stock: { type: integer, minimum: 0 }
+  /api/prices:
+    get:
+      operationId: getPrices
+      responses:
+        200:
+          description: Price list revision
+          schema: { type: object, required: [n], properties: { n: { type: integer } } }
+  /api/poll:
+    get:
+      operationId: poll
+      responses:
+        200:
+          description: Heartbeat
+          schema: { type: object, required: [tick], properties: { tick: { type: integer } } }
+responses:
+  ValidationError:
+    description: Validation error
+    schema: { $ref: "#/definitions/Error" }
+definitions:
+  OrderRequest:
+    type: object
+    required: [product, qty]
+    properties:
+      product: { type: string }
+      qty: { type: integer, minimum: 1 }
+  OrderResult:
+    type: object
+    required: [success, orderId, total]
+    properties:
+      success: { type: boolean }
+      orderId: { type: string }
+      total: { type: number }
+  Error:
+    type: object
+    required: [error]
+    properties:
+      error: { type: string }

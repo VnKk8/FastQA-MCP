@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 384" width="1000" height="384" role="img" aria-labelledby="title desc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
+  <title id="title">Parallel QA agents through one FastQA server</title>
+  <desc id="desc">A parent agent splits the test plan. Subagent A uses lane invoice-create, subagent B lane invoice-validation and subagent C lane invoice-viewer, all in one FastQA server where the lanes run side by side, each with its own context, refs and evidence. Their reports come together in one verdict, by lane and session id.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#94a3b8"/>
+    </marker>
+  </defs>
+  <rect x="1" y="1" width="998" height="382" rx="16" fill="#f8fafc" stroke="#e2e8f0" stroke-width="2"/>
+  <rect x="368" y="40" width="352" height="304" rx="14" fill="#059669" fill-opacity="0.07" stroke="#059669" stroke-opacity="0.45" stroke-width="1.5"/>
+  <circle cx="388" cy="62" r="5" fill="#059669"/>
+  <text x="400" y="62" dy="0.35em" font-size="14" font-weight="700" fill="#0f172a">One FastQA server<tspan dx="10" font-weight="400" fill="#64748b">lanes run side by side</tspan></text>
+  <path d="M196 202 H232 V114 H390" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow)"/>
+  <path d="M196 202 H232 V202 H390" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow)"/>
+  <path d="M196 202 H232 V290 H390" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="300" y="97" dy="0.35em" text-anchor="middle" font-size="13" fill="#64748b">subagent A</text>
+  <text x="300" y="185" dy="0.35em" text-anchor="middle" font-size="13" fill="#64748b">subagent B</text>
+  <text x="300" y="273" dy="0.35em" text-anchor="middle" font-size="13" fill="#64748b">subagent C</text>
+  <path d="M696 114 H752 V202 H798" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow)"/>
+  <path d="M696 202 H752 V202 H798" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow)"/>
+  <path d="M696 290 H752 V202 H798" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow)"/>
+  <g>
+    <rect x="28" y="164" width="168" height="76" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+    <circle cx="48" cy="193" r="6" fill="#2563eb"/>
+    <text x="62" y="193" dy="0.35em" font-size="16" font-weight="600" fill="#0f172a">Parent agent</text>
+    <text x="62" y="215" dy="0.35em" font-size="13" fill="#64748b">splits the test plan</text>
+  </g>
+  <g>
+    <rect x="392" y="84" width="304" height="60" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+    <circle cx="412" cy="105" r="6" fill="#059669"/>
+    <text x="426" y="105" dy="0.35em" font-size="16" font-weight="600" fill="#0f172a"><tspan fill="#64748b" font-weight="500">lane </tspan><tspan font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Menlo, Consolas, monospace">invoice-create</tspan></text>
+    <text x="426" y="127" dy="0.35em" font-size="13" fill="#64748b">own context · refs · evidence</text>
+  </g>
+  <g>
+    <rect x="392" y="172" width="304" height="60" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+    <circle cx="412" cy="193" r="6" fill="#059669"/>
+    <text x="426" y="193" dy="0.35em" font-size="16" font-weight="600" fill="#0f172a"><tspan fill="#64748b" font-weight="500">lane </tspan><tspan font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Menlo, Consolas, monospace">invoice-validation</tspan></text>
+    <text x="426" y="215" dy="0.35em" font-size="13" fill="#64748b">own context · refs · evidence</text>
+  </g>
+  <g>
+    <rect x="392" y="260" width="304" height="60" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+    <circle cx="412" cy="281" r="6" fill="#059669"/>
+    <text x="426" y="281" dy="0.35em" font-size="16" font-weight="600" fill="#0f172a"><tspan fill="#64748b" font-weight="500">lane </tspan><tspan font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Menlo, Consolas, monospace">invoice-viewer</tspan></text>
+    <text x="426" y="303" dy="0.35em" font-size="13" fill="#64748b">own context · refs · evidence</text>
+  </g>
+  <g>
+    <rect x="800" y="164" width="172" height="76" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+    <circle cx="820" cy="193" r="6" fill="#2563eb"/>
+    <text x="834" y="193" dy="0.35em" font-size="16" font-weight="600" fill="#0f172a">One verdict</text>
+    <text x="834" y="215" dy="0.35em" font-size="13" fill="#64748b">by lane and session id</text>
+  </g>
+</svg>

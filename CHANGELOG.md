@@ -2,7 +2,25 @@
 
 All notable changes to `fastqa-mcp`. Versions follow [semantic versioning](https://semver.org/).
 
-## 1.0.5 (unreleased)
+## 1.0.6 (unreleased)
+
+API contracts in YAML and Swagger 2.0, contracts parsed once per server instead of once per session, and new README diagrams.
+
+### Added
+
+- **Contracts in YAML and Swagger 2.0.** `quality.contracts` also reads `.yaml` / `.yml` files, Swagger 2.0 documents (`basePath`, `produces`, `definitions`, shared responses, `x-nullable`) and OpenAPI 3.2 (`query`, `additionalOperations`). The demo shop contract as OpenAPI JSON, as YAML and as Swagger 2.0 YAML gives the same results (`bench/unit-contract.mjs`). YAML uses the core schema (no custom tags), bounded aliases and no circular ones; its parser (new dependency `yaml`, which has no dependencies) is loaded only when a YAML contract is configured.
+
+### Fixed
+
+- **A JSON contract saved with a byte order mark** (as some Windows editors do) is read instead of rejected as invalid JSON.
+- **Dependencies:** the lockfile now has `cross-spawn` 7.1.2 instead of 7.0.6 ([GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m), command injection on Windows when spawning batch files). It comes in through the MCP SDK; an install of the published package resolves its own version, so this concerns development and CI.
+
+### Changed
+
+- **A contract is parsed once.** Every session (`open`, each lane, each replay worker) loaded and converted the contract again; now it is reused, with its compiled validators, while the file is unchanged. A 2,500-operation spec: about 400 ms (YAML) or 30 ms (JSON) per session before, under 1 ms after the first.
+- **README:** a positioning chart (conceptual, from product architecture and intended use, not measured), and the QA loop and lanes diagrams redrawn as SVG cards with light and dark versions instead of Mermaid, whose edge labels were cut off on GitHub's dark theme (`docs/media/make-diagrams.mjs`).
+
+## 1.0.5 (2026-12-01)
 
 Parallel QA lanes for subagents, the findings of the second technical review (FQA-10 … FQA-24) and a faster settle. Every fix is covered by a check that fails on 1.0.4 (`bench/review-105.mjs`: 41 of its 60 checks fail there); lanes are tested over one real stdio connection (`bench/lanes.mjs`).
 
