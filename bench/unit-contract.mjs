@@ -244,8 +244,9 @@ test('no matching operation is "not evaluated", never a mismatch', () => {
 test('a remote $ref is not resolved and not fetched', () => {
   const remote = one(doc({ type: 'object', properties: { a: { $ref: 'https://schemas.example.test/a.json' } } })).checker;
   assert.deepEqual(remote.checkBody(rec('GET', '/thing', 200), { a: 1 }), { matched: true, issues: [], notEvaluated: 'remote $ref is not resolved' });
+  // 1.0.7 (FQA-44): a relative file is a local reference: resolved when it exists, otherwise not evaluated with the reason
   const file = one(doc({ $ref: 'other.json#/Thing' })).checker;
-  assert.equal(file.checkBody(rec('GET', '/thing', 200), {}).notEvaluated, 'remote $ref is not resolved');
+  assert.equal(file.checkBody(rec('GET', '/thing', 200), {}).notEvaluated, '$ref file other.json not found');
   // a remote ref hidden behind a local one, and a response object behind a remote ref
   const nested = one(doc({ $ref: '#/components/schemas/A' }, { components: { schemas: { A: { type: 'object', properties: { b: { $ref: 'http://x.test/b.json' } } } } } })).checker;
   assert.equal(nested.checkBody(rec('GET', '/thing', 200), {}).notEvaluated, 'remote $ref is not resolved');
@@ -426,7 +427,7 @@ test('Swagger 2.0: basePath, produces, x-nullable, shared responses and file res
       },
       '/report': { get: { produces: ['application/pdf'], responses: { 200: { description: 'a pdf', schema: { type: 'file' } }, 404: { $ref: '#/responses/NotFound' } } } },
       '/legacy': { get: { produces: [], responses: { 200: { description: 'any type', schema: { type: 'object', required: ['ok'] } } } } },
-      '/remote': { get: { responses: { 200: { $ref: 'other.yaml#/responses/Ok' } } } },
+      '/remote': { get: { responses: { 200: { $ref: 'https://specs.example.test/other.yaml#/responses/Ok' } } } },
     },
     responses: { NotFound: { description: 'missing', schema: { $ref: '#/definitions/Error' } } },
     definitions: {

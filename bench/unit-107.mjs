@@ -67,7 +67,7 @@ test('FQA-27: a request is never checked against the wrong operation because a c
 
 test('FQA-27: a path item behind a remote $ref blocks its path: not evaluated, never matched to a sibling template', () => {
   const byId = { get: { responses: { 200: { description: 'one', content: json({ type: 'object', required: ['id'] }) } } } };
-  const { checker, warnings } = one({ openapi: '3.0.3', info, paths: { '/orders/{id}': byId, '/orders/summary': { $ref: 'other.yaml#/paths/summary' } } });
+  const { checker, warnings } = one({ openapi: '3.0.3', info, paths: { '/orders/{id}': byId, '/orders/summary': { $ref: 'https://specs.example.test/other.yaml#/paths/summary' } } });
   assert.deepEqual(warnings, []);
   const blocked = { matched: true, issues: [], notEvaluated: 'remote $ref is not resolved' };
   assert.deepEqual(checker.checkResponse(rec('GET', '/orders/summary', 200)), blocked);
@@ -120,7 +120,7 @@ test('FQA-27: one unusable contract next to a valid one: the valid one works, th
 test('FQA-27: a remote path item blocks only its own contract; a later contract that defines the path still checks it', () => {
   const byId = (required) => ({ get: { responses: { 200: { description: 'one', content: json({ type: 'object', required: [required] }) } } } });
   const { base } = project({
-    'gateway.json': { openapi: '3.0.3', info, paths: { '/users/{id}': { $ref: 'users.yaml#/paths/~1users~1{id}' }, '/health': { $ref: 'ops.yaml#/health' } } },
+    'gateway.json': { openapi: '3.0.3', info, paths: { '/users/{id}': { $ref: 'https://specs.example.test/users.yaml#/paths/~1users~1{id}' }, '/health': { $ref: 'https://specs.example.test/ops.yaml#/health' } } },
     'users.json': { openapi: '3.0.3', info, paths: { '/users/{id}': byId('name') } },
   });
   const { checker, warnings } = loadContracts([{ spec: 'gateway.json' }, { spec: 'users.json' }], base);
@@ -132,7 +132,7 @@ test('FQA-27: a remote path item blocks only its own contract; a later contract 
 });
 
 test('FQA-27: a contract whose path items are all remote says so when it is loaded', () => {
-  const r = one({ openapi: '3.0.3', info, paths: { '/users': { $ref: './paths/users.yaml' }, '/orders': { $ref: './paths/orders.yaml' } } });
+  const r = one({ openapi: '3.0.3', info, paths: { '/users': { $ref: 'https://specs.example.test/paths/users.yaml' }, '/orders': { $ref: 'https://specs.example.test/paths/orders.yaml' } } });
   assert.deepEqual(r.warnings, ['contract "api.json": no operations found (2 path items behind a remote $ref, which is not resolved)']);
   assert.ok(r.checker);
 });
@@ -362,7 +362,7 @@ test('FQA-25: indexed lookup returns the same operation as the ordered scan, for
   const methods = ['get', 'post', 'delete', 'query'];
   const pathsDoc = {};
   tpl.forEach((p, i) => { pathsDoc[p] = Object.fromEntries(methods.filter((_, k) => (i + k) % 3 !== 0).map((m) => [m, { responses: okResponses }])); });
-  pathsDoc['/blocked/x'] = { $ref: 'remote.yaml#/x' };
+  pathsDoc['/blocked/x'] = { $ref: 'https://specs.example.test/remote.yaml#/x' };
   pathsDoc['/blocked/{id}'] = { get: { responses: okResponses } };
   pathsDoc['/cust'] = { get: { responses: okResponses }, additionalOperations: { PURGE: { responses: okResponses } } };
   const { base } = project({

@@ -225,3 +225,131 @@ test('FQA-43: server prefixes are bounded: aliases count against a route limit, 
   assert.equal(v.specs[0].ops.length, 1);
   assert.equal(who(v, 'GET', '/t39/api/x'), 'open');
 });
+
+// ---------------------------------------------------------------- FQA-44: local multi-file references
+
+const CANARY = 'CANARY-SECRET-7720';
+const writeTree = (base, files) => { for (const [name, content] of Object.entries(files)) { const f = path.join(base, name); mkdirSync(path.dirname(f), { recursive: true }); writeFileSync(f, typeof content === 'string' ? content : JSON.stringify(content)); } };
+const split = {
+  'openapi.yaml': [
+    'openapi: 3.0.3', 'info: {title: split, version: "1"}', 'paths:',
+    '  /orders/{id}: {$ref: "paths/orders.yaml#/one"}',
+    '  /orders: {$ref: "./paths/orders.yaml#/list"}',
+    '  /health: {$ref: "paths/missing.yaml"}', ''].join('\n'),
+  'paths/orders.yaml': [
+    'one:', '  get:', '    responses:', '      "200": {description: one, content: {application/json: {schema: {$ref: "../schemas/order.yaml#/Order"}}}}',
+    '      "404": {$ref: "../common.json#/responses/NotFound"}',
+    'list:', '  get:', '    responses:', '      "200": {description: list, content: {application/json: {schema: {type: array, items: {$ref: "../schemas/order.yaml#/Order"}}}}}', ''].join('\n'),
+  'schemas/order.yaml': [
+    'Order:', '  type: object', '  required: [id, lines]', '  properties:', '    id: {type: integer}', '    note: {type: string, nullable: true}',
+    '    lines: {type: array, items: {$ref: "line.yaml#/Line"}}', ''].join('\n'),
+  'schemas/line.yaml': ['Line:', '  type: object', '  required: [sku]', '  properties:', '    sku: {type: string}', '    parent: {$ref: "order.yaml#/Order"}', ''].join('\n'),
+  'common.json': { responses: { NotFound: { description: 'missing', content: { 'application/json': { schema: { $ref: '#/Error' } } } } }, Error: { type: 'object', required: ['error'] } },
+};
+
+test('FQA-44: a contract split over local files is checked like one file: nested relative refs, fragments, recursion', () => {
+  const { base } = project(); writeTree(base, split);
+  const { checker, warnings } = loadContracts([{ spec: 'openapi.yaml' }], base);
+  assert.deepEqual(warnings, []);
+  const body = (p, s, v) => checker.checkBody(rec('GET', p, s), v);
+  assert.deepEqual(body('/orders/7', 200, { id: 7, note: null, lines: [{ sku: 'a', parent: { id: 1, lines: [] } }] }).issues, []);
+  assert.match(body('/orders/7', 200, { id: 7, lines: [{ parent: { id: 'x', lines: [] } }] }).issues[0].message, /\/lines\/\*\/parent\/id must be integer|required property 'sku'/);
+  assert.match(body('/orders', 200, [{ id: 1 }]).issues[0].message, /required property 'lines'/);
+  // a shared response from another file, whose own refs are relative to that file
+  assert.match(body('/orders/7', 404, {}).issues[0].message, /required property 'error'/);
+  // a missing file: its path is not evaluated, with the reason; never matched to a neighbouring template
+  assert.deepEqual(checker.checkResponse(rec('GET', '/health', 200)), { matched: true, issues: [], notEvaluated: '$ref file paths/missing.yaml not found' });
+});
+
+test('FQA-44: a changed, removed or newly created referenced file is seen at the next session', async () => {
+  const { utimesSync } = await import('node:fs');
+  const { base } = project(); writeTree(base, split);
+  const first = loadContracts([{ spec: 'openapi.yaml' }], base).checker;
+  assert.equal(loadContracts([{ spec: 'openapi.yaml' }], base).checker.specs[0], first.specs[0]); // unchanged: reused
+  // same size, same modification time: still seen (change time, inode)
+  const line = path.join(base, 'schemas/line.yaml');
+  const t = new Date('2026-06-01T10:00:00Z'); utimesSync(line, t, t);
+  const again = loadContracts([{ spec: 'openapi.yaml' }], base).checker;
+  writeFileSync(line, split['schemas/line.yaml'].replace('required: [sku]', 'required: [qty]')); utimesSync(line, t, t);
+  const changed = loadContracts([{ spec: 'openapi.yaml' }], base).checker;
+  assert.notEqual(changed.specs[0], again.specs[0]);
+  assert.match(changed.checkBody(rec('GET', '/orders/7', 200), { id: 1, lines: [{ sku: 'a' }] }).issues[0].message, /required property 'qty'/);
+  assert.deepEqual(again.checkBody(rec('GET', '/orders/7', 200), { id: 1, lines: [{ sku: 'a' }] }).issues, []); // the earlier session keeps its version
+  // the missing file appears: the next session resolves it
+  writeTree(base, { 'paths/missing.yaml': 'get: {responses: {"200": {description: ok}}}\n' });
+  const healed = loadContracts([{ spec: 'openapi.yaml' }], base).checker.checkResponse(rec('GET', '/health', 200));
+  assert.equal(healed.notEvaluated, undefined);
+  assert.deepEqual(healed.issues, []);
+});
+
+test('FQA-44: only local files inside the allowed directories are read; URLs are never fetched', async () => {
+  const http = await import('node:http');
+  let hits = 0;
+  const srv = http.createServer((q, s) => { hits++; s.end('{}'); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const port = srv.address().port;
+  try {
+  const { root, base } = project();
+  writeTree(path.dirname(root), { [`fq-108-outside-${path.basename(root)}.yaml`]: 'X: {type: object}\n' });
+  const refs = {
+    '/url': `http://127.0.0.1:${port}/x.yaml#/X`, '/file-url': 'file:///etc/passwd', '/unc': '//server/share/x.yaml#/X',
+    '/absolute': '/etc/passwd#/X', '/drive': 'C:/Windows/win.ini#/X', '/escape': `../../fq-108-outside-${path.basename(root)}.yaml#/X`,
+    '/encoded': `%2e%2e/%2e%2e/fq-108-outside-${path.basename(root)}.yaml#/X`, '/anchor': 'schemas.yaml#Order',
+  };
+  writeTree(base, {
+    'api.json': { openapi: '3.0.3', info, paths: Object.fromEntries(Object.entries(refs).map(([p, ref]) => [p, { get: { responses: { 200: { description: 'd', content: { 'application/json': { schema: { $ref: ref } } } } } } }])) },
+    'schemas.yaml': 'Order: {type: object}\n',
+  });
+  const { checker, warnings } = loadContracts([{ spec: 'api.json' }], base);
+  assert.deepEqual(warnings, []);
+  const why = (p) => checker.checkBody(rec('GET', p, 200), {}).notEvaluated;
+  assert.equal(why('/url'), 'remote $ref is not resolved');
+  assert.equal(why('/file-url'), 'remote $ref is not resolved');
+  assert.equal(why('/unc'), 'remote $ref is not resolved');
+  assert.equal(why('/absolute'), '$ref /etc/passwd is not a relative path');
+  assert.equal(why('/drive'), '$ref C:/Windows/win.ini is not a relative path');
+  assert.match(why('/escape'), /^\$ref file \.\.\/\.\.\/fq-108-outside-.* is outside the fastqa and project directories$/);
+  assert.match(why('/encoded'), /is outside the fastqa and project directories$/);
+  assert.equal(why('/anchor'), '$ref schemas.yaml#Order: only JSON pointer fragments are supported');
+  assert.ok(!JSON.stringify(warnings).includes(root) && !why('/escape').includes(root), 'no absolute path in a message');
+  assert.equal(hits, 0, 'nothing was fetched');
+  } finally { srv.close(); }
+});
+
+test('FQA-44: broken, hostile, oversized or unsupported referenced files: bounded, explained, no content in messages', () => {
+  const ref = (p, r) => [p, { get: { responses: { 200: { description: 'd', content: { 'application/json': { schema: { $ref: r } } } } } } }];
+  const { base } = project();
+  const bomb = ['a: &a ["x","x","x","x","x","x","x","x","x","x"]', ...Array.from({ length: 8 }, (_, i) => `${String.fromCharCode(98 + i)}: &${String.fromCharCode(98 + i)} [*${String.fromCharCode(97 + i)},*${String.fromCharCode(97 + i)},*${String.fromCharCode(97 + i)},*${String.fromCharCode(97 + i)},*${String.fromCharCode(97 + i)},*${String.fromCharCode(97 + i)},*${String.fromCharCode(97 + i)},*${String.fromCharCode(97 + i)},*${String.fromCharCode(97 + i)},*${String.fromCharCode(97 + i)}]`), 'X: {type: object}', ''].join('\n');
+  writeTree(base, {
+    'api.json': { openapi: '3.0.3', info, paths: Object.fromEntries([ref('/broken', 'broken.yaml#/X'), ref('/bomb', 'bomb.yaml#/X'), ref('/ok', 'ok.json#/X')]) },
+    'broken.yaml': `X: {type: object\n  secret: ${CANARY}\n`, 'bomb.yaml': bomb, 'ok.json': { X: { type: 'object', required: ['a'] } },
+  });
+  const { checker } = loadContracts([{ spec: 'api.json' }], base);
+  const why = (p) => checker.checkBody(rec('GET', p, 200), {}).notEvaluated ?? checker.checkBody(rec('GET', p, 200), {}).issues[0]?.message;
+  assert.match(why('/broken'), /^\$ref file broken\.yaml: not valid YAML \(line \d+\)$/);
+  assert.match(why('/bomb'), /^\$ref file bomb\.yaml: YAML aliases are circular or expand too much$/);
+  assert.match(why('/ok'), /required property 'a'/); // one broken file does not stop the others
+  assert.ok(!JSON.stringify(checker.checkBody(rec('GET', '/broken', 200), {})).includes(CANARY));
+  // a referenced file that uses $id: the whole contract is refused (it would resolve against the wrong file)
+  const id = project(); writeTree(id.base, { 'api.json': { openapi: '3.1.0', info, paths: Object.fromEntries([ref('/x', 's.json#/X')]) }, 's.json': { X: { $id: 'https://example.test/x', type: 'object' } } });
+  assert.deepEqual(loadContracts([{ spec: 'api.json' }], id.base).warnings, ['contract "api.json": a referenced file uses $id or anchors, which local file references do not support; bundle the contract into one file']);
+  // referenced files together over the size limit: refused whole
+  const big = project(); const pad = 'x'.repeat(3_000_000);
+  writeTree(big.base, { 'api.json': { openapi: '3.0.3', info, paths: Object.fromEntries([ref('/a', 'a.json#/X'), ref('/b', 'b.json#/X')]) }, 'a.json': { X: { type: 'object', description: pad } }, 'b.json': { X: { type: 'object', description: pad } } });
+  assert.deepEqual(loadContracts([{ spec: 'api.json' }], big.base).warnings, ['contract "api.json": referenced files larger than 5 MiB together']);
+  // more referenced files than the bound
+  const many = project();
+  writeTree(many.base, { 'api.json': { openapi: '3.0.3', info, paths: Object.fromEntries(Array.from({ length: 205 }, (_, i) => ref(`/p${i}`, `s/f${i}.json#/X`))) }, ...Object.fromEntries(Array.from({ length: 205 }, (_, i) => [`s/f${i}.json`, { X: { type: 'object' } }])) });
+  assert.deepEqual(loadContracts([{ spec: 'api.json' }], many.base).warnings, ['contract "api.json": more than 200 referenced files']);
+});
+
+test('FQA-44: a single-file contract is not walked for file references; Swagger 2.0 splits work too', () => {
+  const { base } = project(); writeTree(base, {
+    'swagger.yaml': ['swagger: "2.0"', 'info: {title: s, version: "1"}', 'produces: [application/json]', 'paths:', '  /items: {$ref: "items.yaml"}', ''].join('\n'),
+    'items.yaml': ['get:', '  responses:', '    "200": {description: ok, schema: {$ref: "#/definitions/Item"}}', 'definitions:', '  Item: {type: object, required: [id], properties: {id: {type: integer}, note: {type: string, x-nullable: true}}}', ''].join('\n'),
+  });
+  const { checker, warnings } = loadContracts([{ spec: 'swagger.yaml' }], base);
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(checker.checkBody(rec('GET', '/items', 200), { id: 1, note: null }).issues, []);
+  assert.match(checker.checkBody(rec('GET', '/items', 200), { note: 'a' }).issues[0].message, /required property 'id'/);
+});

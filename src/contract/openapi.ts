@@ -49,13 +49,21 @@ const MAX_DEPTH = 200;
 /** Parsed contracts kept for reuse: entries and the size of their source files (a parsed contract is about 5× its file). */
 const CACHE_ENTRIES = 8;
 const CACHE_BYTES = 16 * 1024 * 1024;
+/** files a contract may reference besides itself (FQA-44); together they share the 5 MiB of one document */
+const MAX_REF_FILES = 200;
 const METHODS = ['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace', 'query'];
 const NO_OPERATION = 'no matching operation in the contract';
 const REMOTE_REF = 'remote $ref is not resolved';
 const DOC_KEY = 'fastqa-contract';
 const UNSUPPORTED = 'not an OpenAPI 3.0, 3.1, 3.2 or Swagger 2.0 document';
 
-class RemoteRefError extends Error {}
+/** A $ref left unresolved by the bundler names its reason after this prefix (see bundleRefs). */
+const UNRESOLVED = 'fastqa-unresolved:';
+/** A $ref that is not resolved: a remote one (never fetched), or a local file that could not be used, with the reason. */
+class RemoteRefError extends Error {
+  readonly reason: string;
+  constructor(ref: string) { super(ref); this.reason = ref.startsWith(UNRESOLVED) ? ref.slice(UNRESOLVED.length) : REMOTE_REF; }
+}
 /** A document that cannot be parsed; the message is safe to show (a line number, never the file's content). */
 class SpecFormatError extends Error {}
 /** A document over a limit; it is rejected whole. */
@@ -381,12 +389,97 @@ function matchOp(spec: Spec, method: string, p: string): Operation | undefined {
   return lit;
 }
 
+/** JSON or YAML by name, then by content (a file that does not start with { or [ is YAML). */
+function parseText(name: string, text: string): unknown {
+  const yaml = /\.ya?ml$/i.test(name) || (!/\.json$/i.test(name) && !/^\s*[{[]/.test(text));
+  return yaml ? parseYaml(text) : JSON.parse(text);
+}
+
+/** One file a contract was read from besides its own: where the reference pointed, what it resolved to, which version. */
+interface Dep { path: string; real: string; stamp?: Stamp }
+
+/** A $ref whose value does not start with "#" appears in the text (cheap: a contract without one is never walked). */
+const EXTERNAL_REF = /\$ref["']?\s*:\s*["']?(?!#)[^\s"',}]/;
+/** JSON Schema keywords that change how references resolve: a referenced file that uses them is not bundled. */
+const BASE_KEYWORDS = ['$id', '$anchor', '$dynamicAnchor', '$dynamicRef', '$recursiveAnchor', '$recursiveRef'];
+
+/**
+ * Local multi-file contracts (FQA-44): every `$ref` to another local file (`schemas/order.yaml#/Order`, relative to the
+ * file that contains it) is resolved inside the allowed directories, read once through the same reader and parser
+ * (JSON or YAML, the same safety rules), and put into the document under `x-fastqa-files`; the reference becomes an
+ * internal pointer. Nothing is inlined, so cycles between files stay references. URLs (any scheme), absolute paths and
+ * UNC paths are never read: they stay unresolved ("not evaluated" where used). A local file that is missing, outside
+ * the allowed directories, unreadable, not valid, or not addressable by a JSON pointer fragment is unresolved with that
+ * reason; one that uses $id or anchors makes the whole contract unusable (it would resolve against the wrong file).
+ * Bounded: MAX_REF_FILES files, and all of them together within the one-document size limit and node budget.
+ */
+function bundleRefs(doc: Record<string, any>, root: { real: string; base: string }, deps: Dep[], walk: Walk): number {
+  const files = new Map<string, string>([[root.real, '']]); // real path -> pointer of the file in the bundle ('' = root)
+  const container: Record<string, unknown> = {};
+  let bytes = 0;
+  const pending: Array<{ node: unknown; dir: string; prefix: string }> = [{ node: doc, dir: path.dirname(root.real), prefix: '' }];
+  const unresolved = (why: string) => `${UNRESOLVED}${why}`;
+  const resolve = (ref: string, dir: string, prefix: string): string => {
+    if (ref.startsWith('#')) return prefix ? `#${prefix}${ref.slice(1)}` : ref;
+    if (/^[a-z]:[\\/]/i.test(ref)) return unresolved(`$ref ${ref.split('#')[0].slice(0, 80)} is not a relative path`); // a drive, not a scheme
+    if (/^[a-z][a-z0-9+.-]*:/i.test(ref) || /^[\\/]{2}/.test(ref)) return ref; // remote: never fetched
+    const hash = ref.indexOf('#');
+    const rel = hash < 0 ? ref : ref.slice(0, hash);
+    const frag = hash < 0 ? '' : ref.slice(hash + 1);
+    const shown = rel.slice(0, 80);
+    let local: string;
+    try { local = decodeURIComponent(rel); } catch { return unresolved(`$ref ${shown} is not a valid file name`); }
+    if (!local || local.includes('\0') || path.isAbsolute(local) || /^[a-z]:/i.test(local)) return unresolved(`$ref ${shown} is not a relative path`);
+    if (frag && !frag.startsWith('/')) return unresolved(`$ref ${shown}#${frag.slice(0, 40)}: only JSON pointer fragments are supported`);
+    const target = path.resolve(dir, local);
+    let real: string;
+    try { real = realpathSync(target); } catch { deps.push({ path: target, real: '' }); return unresolved(`$ref file ${shown} not found`); }
+    try { inside(root.base, real); } catch { return unresolved(`$ref file ${shown} is outside the fastqa and project directories`); }
+    let at = files.get(real);
+    if (at === undefined) {
+      if (files.size > MAX_REF_FILES) throw new LimitError(`more than ${MAX_REF_FILES} referenced files`);
+      let read: { text: string; stamp: Stamp } | string;
+      try { read = statSync(real).isFile() ? readStable(real) : 'not a file'; } catch (e: any) { read = `cannot be read (${String(e?.code ?? 'error')})`; }
+      if (typeof read === 'string') { deps.push({ path: target, real }); return unresolved(`$ref file ${shown}: ${read}`); }
+      bytes += read.stamp.size;
+      if (bytes > MAX_SPEC_BYTES) throw new LimitError(`referenced files larger than ${MAX_SPEC_BYTES / 1024 / 1024} MiB together`);
+      deps.push({ path: target, real, stamp: read.stamp });
+      let sub: unknown;
+      try { sub = parseText(local, read.text); }
+      catch (e) { return unresolved(`$ref file ${shown}: ${e instanceof SpecFormatError ? e.message : 'not valid JSON'}`); }
+      at = `/x-fastqa-files/f${files.size}`;
+      files.set(real, at);
+      container[`f${files.size - 1}`] = sub;
+      pending.push({ node: sub, dir: path.dirname(real), prefix: at });
+    }
+    return `#${at}${frag}`;
+  };
+  // every $ref of every file, iteratively; data keywords (examples, enums) are not references
+  while (pending.length) {
+    const { node: top, dir, prefix } = pending.pop()!;
+    const stack: Array<[unknown, number, boolean]> = [[top, 1, false]];
+    while (stack.length) {
+      const [node, depth, nameMap] = stack.pop()!;
+      if (!node || typeof node !== 'object') continue;
+      enter(walk, depth);
+      if (Array.isArray(node)) { for (const x of node) stack.push([x, depth + 1, false]); continue; }
+      const o = node as Record<string, any>;
+      if (!nameMap) {
+        if (prefix && BASE_KEYWORDS.some((k) => typeof o[k] === 'string')) throw new SpecFormatError(`a referenced file uses $id or anchors, which local file references do not support; bundle the contract into one file`);
+        if (typeof o.$ref === 'string') o.$ref = resolve(o.$ref, dir, prefix);
+      }
+      eachChild(o, nameMap, (v, map) => stack.push([v, depth + 1, map]));
+    }
+  }
+  if (files.size > 1) doc['x-fastqa-files'] = container;
+  return bytes;
+}
+
 /** Turns the text of a contract into a Spec, or the reason it cannot be used. Never returns a partly converted document. */
-function build(c: { origin?: string; spec: string; basePath?: string }, text: string): Spec | string {
+function build(c: { origin?: string; spec: string; basePath?: string }, text: string, root: { real: string; base: string }, deps: Dep[]): Spec | string {
   let doc: any;
   try {
-    const yaml = /\.ya?ml$/i.test(c.spec) || (!/\.json$/i.test(c.spec) && !/^\s*[{[]/.test(text));
-    doc = yaml ? parseYaml(text) : JSON.parse(text);
+    doc = parseText(c.spec, text);
   } catch (e: any) {
     if (e instanceof SpecFormatError) return e.message;
     return e instanceof SyntaxError ? 'not valid JSON' : `cannot be parsed (${short(e).slice(0, 60)})`;
@@ -397,6 +490,7 @@ function build(c: { origin?: string; spec: string; basePath?: string }, text: st
   if (swagger ? version !== '2.0' : !/^3\.[012](\.|$)/.test(version)) return UNSUPPORTED;
   const v31 = !swagger && /^3\.[12]/.test(version);
   try {
+    if (EXTERNAL_REF.test(text)) bundleRefs(doc, root, deps, newWalk());
     if (swagger) swaggerNullable(doc, newWalk());
     if (!v31) convert30(doc, newWalk());
     if (swagger) fromSwagger2(doc);
@@ -419,7 +513,7 @@ function build(c: { origin?: string; spec: string; basePath?: string }, text: st
       try { item = deref(doc, rawItem, `/paths/${esc(p)}`); }
       catch (e) {
         // the path exists but its operations are unknown: it blocks its path, so no other template claims its requests
-        add({ method: '*', pointer: '', responses: {}, unresolved: e instanceof RemoteRefError ? REMOTE_REF : `unsupported contract: ${short(e)}` }, p, docPrefixes);
+        add({ method: '*', pointer: '', responses: {}, unresolved: e instanceof RemoteRefError ? e.reason : `unsupported contract: ${short(e)}` }, p, docPrefixes);
         continue;
       }
       if (!isObj(item.node)) continue;
@@ -440,7 +534,7 @@ function build(c: { origin?: string; spec: string; basePath?: string }, text: st
     collectVocabulary(doc, vocabulary, newWalk());
     return { label: c.spec, origin: c.origin, doc, v31, ops, ...indexOps(ops), vocabulary, validators: new Map() };
   } catch (e) {
-    if (e instanceof LimitError) return e.message;
+    if (e instanceof LimitError || e instanceof SpecFormatError) return e.message;
     throw e;
   }
 }
@@ -474,7 +568,20 @@ function readStable(file: string): { text: string; stamp: Stamp } | string {
  * changes a session that is already running. A contract that cannot be used is remembered for its file version too,
  * so a broken file is not parsed again by every session; any change to the file is read again.
  */
-const loaded = new Map<string, { stamp: Stamp; result: Spec | string; bytes: number }>();
+const loaded = new Map<string, { stamp: Stamp; result: Spec | string; bytes: number; deps: Dep[] }>();
+
+/** The files a cached contract was read from are the same versions (and a missing one is still missing). */
+function depsUnchanged(deps: Dep[], base: string): boolean {
+  try {
+    for (const d of deps) {
+      if (!d.real) { if (existsSync(d.path)) return false; continue; }
+      if (realpathSync(d.path) !== d.real) return false;
+      inside(base, d.real);
+      if (d.stamp && !sameStamp(d.stamp, stampOf(statSync(d.real)))) return false;
+    }
+    return true;
+  } catch { return false; }
+}
 let loadedBytes = 0;
 
 /**
@@ -482,7 +589,7 @@ let loadedBytes = 0;
  * configuration being loaded. A configuration larger than the bounds is kept whole (it is the user's own list), so the
  * next session reuses all of it instead of evicting its own contracts one by one.
  */
-function remember(key: string, entry: { stamp: Stamp; result: Spec | string; bytes: number }, pinned: Set<string>) {
+function remember(key: string, entry: { stamp: Stamp; result: Spec | string; bytes: number; deps: Dep[] }, pinned: Set<string>) {
   const old = loaded.get(key);
   if (old) { loaded.delete(key); loadedBytes -= old.bytes; }
   loaded.set(key, entry); loadedBytes += entry.bytes;
@@ -502,8 +609,8 @@ function loadSpec(c: { origin?: string; spec: string; basePath?: string }, baseD
   }
   if (!file) return escaped === bases.length ? 'path is outside the fastqa and project directories' : 'file not found in the fastqa or project directory';
   // checked at every open, cached or not: a link may have been pointed elsewhere since
-  let real: string;
-  try { real = realpathSync(file); inside(realpathSync(base), real); } catch { return 'path resolves outside the allowed directory'; }
+  let real: string; let realBase: string;
+  try { realBase = realpathSync(base); real = realpathSync(file); inside(realBase, real); } catch { return 'path resolves outside the allowed directory'; }
   const key = JSON.stringify([real, c.spec, c.origin ?? null, c.basePath ?? null]);
   pinned.add(key);
   let read: { text: string; stamp: Stamp } | string;
@@ -512,14 +619,16 @@ function loadSpec(c: { origin?: string; spec: string; basePath?: string }, baseD
     if (!st.isFile()) return 'not a file';
     if (st.size > MAX_SPEC_BYTES) return `larger than ${MAX_SPEC_BYTES / 1024 / 1024} MiB`;
     const hit = loaded.get(key);
-    if (hit && sameStamp(hit.stamp, stampOf(st))) { loaded.delete(key); loaded.set(key, hit); return hit.result; }
+    if (hit && sameStamp(hit.stamp, stampOf(st)) && depsUnchanged(hit.deps, realBase)) { loaded.delete(key); loaded.set(key, hit); return hit.result; }
     read = readStable(real);
   } catch (e: any) {
     return `cannot be read (${String(e?.code ?? e?.message ?? e).slice(0, 60)})`;
   }
   if (typeof read === 'string') return read; // not remembered: the next session tries again
-  const result = build(c, read.text);
-  remember(key, { stamp: read.stamp, result, bytes: typeof result === 'string' ? 0 : read.stamp.size }, pinned);
+  const deps: Dep[] = [];
+  const result = build(c, read.text, { real, base: realBase }, deps);
+  const bytes = read.stamp.size + deps.reduce((n, d) => n + (d.stamp?.size ?? 0), 0);
+  remember(key, { stamp: read.stamp, result, bytes: typeof result === 'string' ? 0 : bytes, deps }, pinned);
   return result;
 }
 
@@ -601,7 +710,7 @@ class Checker implements ContractChecker {
     if (rec.status === undefined) return { matched: true, issues: [] };
     let res: ResolvedResponse | undefined;
     try { res = this.response(h, rec.status); }
-    catch (e) { return { matched: true, issues: [], notEvaluated: e instanceof RemoteRefError ? REMOTE_REF : `unsupported contract: ${short(e)}` }; }
+    catch (e) { return { matched: true, issues: [], notEvaluated: e instanceof RemoteRefError ? e.reason : `unsupported contract: ${short(e)}` }; }
     const where = `${rec.method.toUpperCase()} ${h.op.template}`;
     if (!res) {
       const documented = Object.keys(h.op.responses).sort();
@@ -639,7 +748,7 @@ class Checker implements ContractChecker {
     if (rec.status === undefined) return { matched: true, issues: [] };
     let res: ResolvedResponse | undefined;
     try { res = this.response(h, rec.status); }
-    catch (e) { return { matched: true, issues: [], notEvaluated: e instanceof RemoteRefError ? REMOTE_REF : `unsupported contract: ${short(e)}` }; }
+    catch (e) { return { matched: true, issues: [], notEvaluated: e instanceof RemoteRefError ? e.reason : `unsupported contract: ${short(e)}` }; }
     const schema = res && this.schemaOf(res, rec.contentType);
     if (!res || !schema) return { matched: true, issues: [] }; // an undocumented status is reported by checkResponse
     const key = `${h.op.method} ${h.op.template}|${res.key}|${schema.media}`;
@@ -691,7 +800,7 @@ function compile(spec: Spec, schema: unknown, pointer: string): Compiled {
     }
     return { validate, subs: [...subs] };
   } catch (e) {
-    if (e instanceof RemoteRefError) return { notEvaluated: REMOTE_REF };
+    if (e instanceof RemoteRefError) return { notEvaluated: e.reason };
     return { notEvaluated: `unsupported schema: ${short(e)}` };
   }
 }
