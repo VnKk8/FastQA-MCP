@@ -28,8 +28,6 @@
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { Ajv } from 'ajv';
-import { Ajv2020 } from 'ajv/dist/2020.js';
 import { inside } from '../dirs.js';
 import { jsonPointer, patternToRegex } from '../util/paths.js';
 const MAX_SPEC_BYTES = 5 * 1024 * 1024;
@@ -56,6 +54,9 @@ class LimitError extends Error {
 }
 const requireCjs = createRequire(import.meta.url);
 let yamlLib;
+/** Ajv and its 2020-12 dialect, loaded at the first schema compile (FQA-50): a server without contracts never loads them. */
+let ajvLib;
+const ajvClasses = () => (ajvLib ??= { Ajv: requireCjs('ajv').Ajv, Ajv2020: requireCjs('ajv/dist/2020.js').Ajv2020 });
 /**
  * YAML 1.2 with the core schema (no custom tags, no timestamps) into plain JSON data. Aliases are bounded, a circular
  * alias is refused, and the round trip through JSON leaves no shared or cyclic objects for the converters below.
@@ -165,7 +166,37 @@ function enter(walk, depth) {
  * OpenAPI 3.0 schema objects -> JSON Schema draft-07, in place on a private copy of the document:
  * `nullable: true` becomes a type union (or an anyOf with null), boolean exclusive bounds become numeric.
  */
-function convert30(node, walk, depth = 1) {
+/** Keywords whose values are data, not schemas: never rewritten (an enum of objects, an example payload, a default). */
+const DATA_KEYWORDS = new Set(['enum', 'const', 'default', 'example', 'examples']);
+/** Keywords whose value maps names to schemas or other objects: its keys are names, never keywords. */
+const NAME_MAPS = new Set(['properties', 'patternProperties', 'definitions', '$defs', 'dependentSchemas', 'schemas', 'responses', 'paths',
+    'parameters', 'headers', 'content', 'callbacks', 'links', 'requestBodies', 'securitySchemes', 'encoding', 'variables', 'pathItems', 'webhooks', 'x-fastqa-files']);
+/**
+ * The child objects of a document node that can hold schemas: in a name map every value; otherwise every value except
+ * data keywords and vendor extensions (`x-…`, apart from the files a multi-file contract was bundled under).
+ */
+function eachChild(o, nameMap, fn) {
+    for (const [k, v] of Object.entries(o)) {
+        if (!v || typeof v !== 'object')
+            continue;
+        if (nameMap) {
+            fn(v, false);
+            continue;
+        }
+        if (DATA_KEYWORDS.has(k) || (k.startsWith('x-') && k !== 'x-fastqa-files'))
+            continue;
+        fn(v, NAME_MAPS.has(k));
+    }
+}
+/**
+ * OpenAPI 3.0 schema objects -> JSON Schema draft-07, in place on a private copy of the document (FQA-41).
+ * `nullable: true` (OAS 3.0.3 and later say how): it adds null to the type declared in the same schema; the other
+ * constraints keep their meaning, so an `enum` that does not list null still rejects it. Without a type, nullable adds
+ * nothing, except on an `allOf` / `anyOf` / `oneOf` / `$ref` wrapper: generators (Swashbuckle, NSwag, Springdoc) write
+ * `{nullable: true, allOf: [{$ref}]}` for a nullable reference, so that one accepts null as they mean it (documented).
+ * Boolean exclusive bounds become numeric. Data (enum, const, default, examples) and vendor extensions are not touched.
+ */
+function convert30(node, walk, depth = 1, nameMap = false) {
     if (!node || typeof node !== 'object')
         return;
     enter(walk, depth);
@@ -175,8 +206,9 @@ function convert30(node, walk, depth = 1) {
         return;
     }
     const o = node;
-    for (const v of Object.values(o))
-        convert30(v, walk, depth + 1);
+    eachChild(o, nameMap, (v, map) => convert30(v, walk, depth + 1, map));
+    if (nameMap)
+        return;
     for (const [excl, bound] of [['exclusiveMinimum', 'minimum'], ['exclusiveMaximum', 'maximum']]) {
         if (typeof o[excl] !== 'boolean')
             continue;
@@ -189,27 +221,31 @@ function convert30(node, walk, depth = 1) {
     }
     if (o.nullable === true) {
         delete o.nullable;
-        if (typeof o.type === 'string' && !o.allOf && !o.anyOf && !o.oneOf && !o.$ref) {
-            o.type = [o.type, 'null'];
-            if (Array.isArray(o.enum) && !o.enum.includes(null))
-                o.enum = [...o.enum, null];
-        }
-        else if (Array.isArray(o.type)) {
-            if (!o.type.includes('null'))
-                o.type = [...o.type, 'null'];
-        }
-        else {
+        const enumWithoutNull = Array.isArray(o.enum) && !o.enum.includes(null);
+        const wrapper = !!(o.allOf || o.anyOf || o.oneOf || o.$ref);
+        if (enumWithoutNull) { /* the enum decides: null is not one of its values */ }
+        else if (wrapper) {
             const rest = { ...o };
             for (const k of Object.keys(o))
                 delete o[k];
             o.anyOf = [rest, { type: 'null' }];
         }
+        else if (typeof o.type === 'string')
+            o.type = [o.type, 'null'];
+        else if (Array.isArray(o.type)) {
+            if (!o.type.includes('null'))
+                o.type = [...o.type, 'null'];
+        }
     }
     else if (o.nullable === false)
         delete o.nullable;
 }
-/** Swagger 2.0 `x-nullable: true` (go-swagger, NSwag and others) -> `nullable: true`, which convert30 then handles. */
-function swaggerNullable(node, walk, depth = 1) {
+/**
+ * Swagger 2.0 `x-nullable: true` (go-swagger, NSwag and others) -> `nullable: true`, which convert30 then handles. The
+ * extension means "the value may be null" in those generators, enum or not, so null is added to an enum here; plain
+ * OpenAPI 3.0 `nullable` follows the specification instead (see convert30).
+ */
+function swaggerNullable(node, walk, depth = 1, nameMap = false) {
     if (!node || typeof node !== 'object')
         return;
     enter(walk, depth);
@@ -219,13 +255,15 @@ function swaggerNullable(node, walk, depth = 1) {
         return;
     }
     const o = node;
-    if (typeof o['x-nullable'] === 'boolean') { // a boolean only: a property that is literally named x-nullable stays
-        if (o['x-nullable'] && o.nullable === undefined)
+    if (!nameMap && typeof o['x-nullable'] === 'boolean') { // a boolean only: a property that is literally named x-nullable stays
+        if (o['x-nullable'] && o.nullable === undefined) {
             o.nullable = true;
+            if (Array.isArray(o.enum) && !o.enum.includes(null))
+                o.enum = [...o.enum, null];
+        }
         delete o['x-nullable'];
     }
-    for (const v of Object.values(o))
-        swaggerNullable(v, walk, depth + 1);
+    eachChild(o, nameMap, (v, map) => swaggerNullable(v, walk, depth + 1, map));
 }
 /** Responses whose Content-Type describes no documented body: no content (204, 205), redirects and 304, HEAD. */
 const bodyless = (method, key) => method === 'head' || key === '204' || key === '205' || key.startsWith('3');
@@ -561,15 +599,32 @@ class Checker {
         const d = deref(h.spec.doc, r[key], `${h.op.pointer}/${esc(key)}`);
         return { key, node: d.node, pointer: d.pointer };
     }
-    /** The media entry that applies to this response and has a JSON schema, with the pointer of that schema. */
+    /**
+     * The JSON schema that applies to this response (FQA-42): the most specific declared media entry that matches its
+     * Content-Type (exact, then `type/*`, then `*\/*`, whatever the declaration order; parameters and case ignored). If that
+     * entry has no schema there is nothing to check: a less specific entry is never used instead. Without a Content-Type,
+     * the most JSON-specific entry. A response that is not JSON is not read.
+     */
     schemaOf(res, contentType) {
         const content = res.node?.content;
         if (!isObj(content))
             return undefined;
         const ct = mediaOf(contentType);
-        const keys = Object.keys(content);
-        const key = keys.find((k) => mediaOf(k) === ct) ?? keys.find((k) => mediaMatches(mediaOf(k), ct) && isJsonMedia(mediaOf(k))) ?? (ct ? undefined : keys.find((k) => isJsonMedia(mediaOf(k))));
-        if (key === undefined || !isJsonMedia(mediaOf(key)) || (ct && !isJsonMedia(ct)))
+        if (ct && !isJsonMedia(ct))
+            return undefined;
+        let key;
+        let best = 0;
+        for (const k of Object.keys(content)) {
+            const m = mediaOf(k);
+            const rank = ct
+                ? (m === ct ? 3 : m === '*/*' ? 1 : m.endsWith('/*') && ct.startsWith(m.slice(0, -1)) ? 2 : 0)
+                : (m === 'application/json' ? 4 : m.endsWith('+json') ? 3 : m === 'application/*' ? 2 : m === '*/*' ? 1 : 0);
+            if (rank > best) {
+                best = rank;
+                key = k;
+            }
+        }
+        if (key === undefined)
             return undefined;
         const schema = content[key]?.schema;
         if (schema === undefined || (typeof schema !== 'object' && typeof schema !== 'boolean'))
@@ -682,7 +737,8 @@ function compile(spec, schema, pointer) {
         scanRefs(spec.doc, schema, targets);
         if (!spec.ajv) {
             const opts = { strict: false, allErrors: true, validateFormats: false, unicodeRegExp: false, logger: false };
-            spec.ajv = spec.v31 ? new Ajv2020(opts) : new Ajv(opts);
+            const { Ajv: Draft07, Ajv2020: Draft2020 } = ajvClasses();
+            spec.ajv = spec.v31 ? new Draft2020(opts) : new Draft07(opts);
             // The whole document is registered once, so local and recursive refs resolve. It is not a schema itself: no meta validation.
             spec.ajv.addSchema(spec.doc, DOC_KEY, false, false);
         }

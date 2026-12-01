@@ -1,4 +1,3 @@
-import { chromium, devices } from 'playwright';
 import { snapshotInPage, domSettleInPage, deepTextInPage, iframeInfoInPage } from './snapshot.js';
 import { loadConfig } from './config.js';
 import { Observer } from './observation/observer.js';
@@ -155,7 +154,7 @@ export class Session {
             const tls = { ignoreHTTPSErrors: this.cfg.browser.ignoreHTTPSErrors };
             this.context = this.browser.contexts()[0] && env.FASTQA_CDP_URL
                 ? this.browser.contexts()[0]
-                : await this.browser.newContext(this.device ? { ...deviceProfile(this.device), ...tls } : { viewport: { width: w, height: h }, ...tls });
+                : await this.browser.newContext(this.device ? { ...deviceProfile((await playwright()).devices, this.device), ...tls } : { viewport: { width: w, height: h }, ...tls });
             this.context.setDefaultTimeout(DEFAULT_TIMEOUT);
             this.obs = new Observer(this.cfg, this.redactor);
             this.obs.environment.browser = `chromium ${this.browser.version()}`;
@@ -1289,7 +1288,7 @@ export function within(p, ms) {
         p.then(done, done);
     });
 }
-function deviceProfile(name) {
+function deviceProfile(devices, name) {
     const key = Object.keys(devices).find((k) => k.toLowerCase() === name.toLowerCase());
     if (!key)
         throw new Error(`Unknown device "${name}". Examples: "iPhone 13", "Pixel 7", "iPad Mini", "Galaxy S9+".`);
@@ -1312,7 +1311,15 @@ export async function closeBrowser(b, o = {}) {
     await within(Promise.race([whole, gone.then(() => within(whole, o.graceMs ?? CLOSE_GRACE_MS))]), Math.max(0, o.maxMs ?? CLOSE_MAX_MS));
     return exited ? 'closed' : 'pending';
 }
+let pw;
+/**
+ * Playwright, loaded when first needed (FQA-50): it is most of the server's start time (about 0.6 s here), and the
+ * handshake does not need it. The server starts loading it once the client has listed the tools (see index.ts), while
+ * the model is still thinking, so the first open usually finds it loaded. One load per process, shared by every lane.
+ */
+export const playwright = () => (pw ??= import('playwright'));
 export async function launch() {
+    const { chromium } = await playwright();
     if (env.FASTQA_CDP_URL)
         return chromium.connectOverCDP(env.FASTQA_CDP_URL);
     const headless = !/^(1|true|yes)$/i.test(env.FASTQA_HEADED || '');

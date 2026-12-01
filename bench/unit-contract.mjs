@@ -165,7 +165,10 @@ test('OpenAPI 3.0 nullable is honoured', () => {
     },
   }, { components: { schemas: { Owner: { type: 'object', required: ['id'], properties: { id: { type: 'integer' } } } } } }));
   const r = rec('GET', '/thing', 200);
-  assert.deepEqual(checker.checkBody(r, { note: null, status: null, owner: null, strict: 'x', price: 0.5 }).issues, []);
+  assert.deepEqual(checker.checkBody(r, { note: null, owner: null, strict: 'x', price: 0.5 }).issues, []);
+  // 1.0.7 (FQA-41): OAS 3.0.3 — nullable adds null to the type, but an enum that does not list null still rejects it.
+  // 1.0.6 added null to the enum, which let `status: null` pass although the contract allows only "a" or "b".
+  assert.match(checker.checkBody(r, { status: null }).issues[0].message, /\/status must be equal to one of the allowed values/);
   assert.deepEqual(checker.checkBody(r, { note: 'hi', status: 'a', owner: { id: 3 } }).issues, []);
   assert.match(checker.checkBody(r, { strict: null }).issues[0].message, /\/strict must be string \(is null\)/);
   assert.match(checker.checkBody(r, { note: 5 }).issues[0].message, /\/note must be string,null \(is integer\)/);

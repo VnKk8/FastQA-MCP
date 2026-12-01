@@ -3,7 +3,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import type { Browser } from 'playwright';
-import { Session, CLOSE_MAX_MS, launch, closeBrowser, within } from './session.js';
+import { Session, CLOSE_MAX_MS, launch, closeBrowser, within, playwright } from './session.js';
 import { inArrivalOrder, LANE_NAME, DEFAULT_LANE, type Gate } from './ordering.js';
 import { STEP_KINDS, labelOf } from './runner.js';
 import { runBatch, qualityOf, structured, type BatchResult, type QualityResult } from './exec.js';
@@ -613,6 +613,14 @@ if (argv[0] === 'run') {
   const transport = new StdioServerTransport();
   await server.connect(transport);
   gate = inArrivalOrder(transport);
+  // FQA-50: the browser library loads while the model thinks: right after the client has the tool list, never before the
+  // handshake (it is most of the start time). A failure here is ignored: the first open loads it again and reports it.
+  const sendOut = transport.send.bind(transport);
+  let warmed = false;
+  transport.send = async (message) => {
+    await sendOut(message);
+    if (!warmed && Array.isArray((message as { result?: { tools?: unknown } }).result?.tools)) { warmed = true; setImmediate(() => { playwright().catch(() => undefined); }); }
+  };
   // A failure in one lane's background work (a context that closes late, a page that crashes) must not end the process,
   // and with it every other lane: it is reported on stderr, sanitized and short.
   process.on('unhandledRejection', (e) => { console.error(`fastqa: ${redactor.text(String((e as Error)?.message ?? e).split('\n')[0]).slice(0, 300)}`); });
