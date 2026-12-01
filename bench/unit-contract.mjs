@@ -299,8 +299,8 @@ test('unusable documents give a warning and no crash', () => {
   assert.match(loadContracts([{ spec: 'empty.yml' }], base).warnings[0], /^contract "empty\.yml": no operations found/);
   // nothing usable at all: no checker, no throw
   assert.deepEqual(loadContracts([{ spec: 'bad.yaml' }], base).checker, undefined);
-  assert.deepEqual(loadContracts([], base), { warnings: [] });
-  assert.deepEqual(loadContracts(undefined, base), { warnings: [] });
+  assert.deepEqual(loadContracts([], base), { warnings: [], unavailable: [] });
+  assert.deepEqual(loadContracts(undefined, base), { warnings: [], unavailable: [] });
 });
 
 test('a document larger than 5 MiB is skipped', () => {

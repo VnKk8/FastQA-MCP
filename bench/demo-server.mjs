@@ -161,6 +161,11 @@ const Q = new URLSearchParams(location.search);
 if (Q.get('hang')) fetch('/api/hang').catch(() => {}); // a request that is still open when the popup goes away
 if (Q.get('close')) setTimeout(() => window.close(), Number(Q.get('close')));</script>`);
 
+// Invoice download (a binary response): ?as=html makes the API answer with an HTML error page instead of the PDF.
+const invoices = page('Invoices – DemoShop', `<h1>Invoices</h1><button id="dl">Download invoice</button> <span id="msg" role="status"></span>
+<script>const Q = new URLSearchParams(location.search);
+document.getElementById('dl').onclick = async () => { const r = await fetch('/api/invoice' + (Q.get('as') ? '?as=' + Q.get('as') : '')); await r.arrayBuffer(); document.getElementById('msg').textContent = 'Invoice ready'; };</script>`);
+
 // Service worker page: the worker makes its own failing call and relays the page's API calls (legacy assertions must not see worker traffic).
 const swPage = page('Worker – DemoShop', `<h1>Worker</h1><button id="ping">Ping</button> <span id="pong" role="status"></span>
 <script>navigator.serviceWorker.register('/sw.js');
@@ -180,6 +185,13 @@ function faultApi(req, res, body) {
     case '/orders': res.writeHead(200, { 'content-type': 'text/html' }); res.end(orders); return true;
     case '/receipt': res.writeHead(200, { 'content-type': 'text/html' }); res.end(receipt); return true;
     case '/sw-page': res.writeHead(200, { 'content-type': 'text/html' }); res.end(swPage); return true;
+    case '/invoices': res.writeHead(200, { 'content-type': 'text/html' }); res.end(invoices); return true;
+    case '/api/invoice': {
+      const html = u.searchParams.get('as') === 'html';
+      const data = html ? '<!doctype html><title>Error</title><p>Invoice service unavailable</p>' : '%PDF-1.4\n% demo invoice\n%%EOF\n';
+      setTimeout(() => { res.writeHead(200, { 'content-type': html ? 'text/html; charset=utf-8' : 'application/pdf', 'content-length': Buffer.byteLength(data) }); res.end(data); }, 20);
+      return true;
+    }
     case '/sw.js': res.writeHead(200, { 'content-type': 'text/javascript' }); res.end(swJs); return true;
     case '/api/orders': {
       const j = JSON.parse(body || '{}'); const mode = u.searchParams.get('mode');

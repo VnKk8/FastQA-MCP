@@ -13,14 +13,19 @@
 //     or an explicit basePath.
 //   - Response keys: exact status, `2XX`-style ranges and `default`.
 // Not supported (reported as a warning or as "not evaluated", never as a mismatch)
-//   - Swagger 1.x, remote or file `$ref`s (nothing is ever fetched), request validation.
+//   - Swagger 1.x, remote or file `$ref`s (nothing is ever fetched), request validation. A path item behind such a ref
+//     still owns its path: its requests are "not evaluated", never checked against a neighbouring template.
 //   - `format` is not validated; `discriminator`, `xml`, `example(s)` are ignored; `readOnly` / `writeOnly` are not enforced.
+// Limits: a document is used whole or not at all. More than 5,000 operations, more than 1,000,000 JSON nodes or more
+// than 200 levels of nesting reject the contract with that reason (a warning, and "not evaluated" in the session);
+// nothing is cut or half converted.
 // Privacy: issue texts are built from the contract only (pointer paths made of names the contract declares, keywords,
-// expected types). Response values and undeclared response keys are never echoed.
-// Bounds: the document is loaded once, validators are compiled lazily and cached per operation + status + media type.
-// Validation is synchronous; its input is already bounded by the payload capture limit. `pattern` regexes come from the
-// local contract, which is trusted configuration.
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+// expected types). Response values and undeclared response keys are never echoed, and a shared validator keeps no
+// errors of a response once it was checked.
+// Bounds: a document is loaded once per file version, validators are compiled lazily and cached per operation + status
+// + media type. Validation is synchronous; its input is already bounded by the payload capture limit. `pattern` regexes
+// come from the local contract, which is trusted configuration.
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { Ajv } from 'ajv';
@@ -29,7 +34,13 @@ import { inside } from '../dirs.js';
 import { jsonPointer, patternToRegex } from '../util/paths.js';
 const MAX_SPEC_BYTES = 5 * 1024 * 1024;
 const MAX_OPERATIONS = 5000;
-const MAX_NODES = 200_000;
+/** JSON objects and arrays in one document. A real 5 MiB contract has about a fifth of this. */
+const MAX_NODES = 1_000_000;
+/** Nesting levels of the document. Real contracts stay under 100; deeper input would only exhaust the stack. */
+const MAX_DEPTH = 200;
+/** Parsed contracts kept for reuse: entries and the size of their source files (a parsed contract is about 5× its file). */
+const CACHE_ENTRIES = 8;
+const CACHE_BYTES = 16 * 1024 * 1024;
 const METHODS = ['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace', 'query'];
 const NO_OPERATION = 'no matching operation in the contract';
 const REMOTE_REF = 'remote $ref is not resolved';
@@ -39,6 +50,9 @@ class RemoteRefError extends Error {
 }
 /** A document that cannot be parsed; the message is safe to show (a line number, never the file's content). */
 class SpecFormatError extends Error {
+}
+/** A document over a limit; it is rejected whole. */
+class LimitError extends Error {
 }
 const requireCjs = createRequire(import.meta.url);
 let yamlLib;
@@ -51,7 +65,9 @@ function parseYaml(text) {
     const d = yamlLib.parseDocument(text, { schema: 'core', merge: true, uniqueKeys: true, prettyErrors: false });
     if (d.errors.length) {
         const at = d.errors[0].pos?.[0];
-        throw new SpecFormatError(`not valid YAML${typeof at === 'number' ? ` (line ${text.slice(0, at).split('\n').length})` : ''}`);
+        const line = typeof at === 'number' ? ` (line ${text.slice(0, at).split('\n').length})` : '';
+        // the parser reports nesting deeper than it can follow as resource exhaustion
+        throw new SpecFormatError(d.errors[0].code === 'RESOURCE_EXHAUSTION' ? `YAML is nested too deeply${line}` : `not valid YAML${line}`);
     }
     let json;
     try {
@@ -70,6 +86,8 @@ const esc = (seg) => seg.replace(/~/g, '~0').replace(/\//g, '~1');
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const mediaOf = (ct) => (ct ?? '').split(';')[0].trim().toLowerCase();
 const isJsonMedia = (m) => m === 'application/json' || m.endsWith('+json') || m === '*/*' || m === 'application/*';
+/** Mirrors patternToRegex: a segment that is a parameter or has a wildcard makes the template a pattern. */
+const isLiteral = (template) => !template.includes('*') && !template.split('/').some((s) => /^\{[^}]+\}$/.test(s) || /^:[\w-]+$/.test(s));
 /** Path part of a server URL (`https://api.example.test/v1` -> `/v1`, `/v1/` -> `/v1`). Server variables stay as `{name}` segments. */
 function serverPath(url) {
     if (typeof url !== 'string')
@@ -93,52 +111,72 @@ function deref(doc, node, pointer) {
             throw new Error(`unresolved $ref ${ref}`);
         node = got.value;
     }
+    if (isObj(node) && typeof node.$ref === 'string')
+        throw new Error('$ref chain is too long');
     return { node, pointer };
 }
 /**
- * Walks a schema and everything it references. Throws on a remote ref, a dangling ref or an oversized schema.
- * `targets` collects every referenced schema, so each one can be checked against the meta-schema before compiling.
+ * Walks a schema and everything it references, without recursion. Throws on a remote ref, a dangling ref or an
+ * oversized schema. `targets` collects every referenced schema, so each one can be checked against the meta-schema
+ * before compiling.
  */
-function scanRefs(doc, node, seen, targets, budget) {
-    if (!node || typeof node !== 'object' || seen.has(node))
-        return;
-    seen.add(node);
-    if (budget.n-- <= 0)
-        throw new Error('schema is too large');
-    if (Array.isArray(node)) {
-        for (const x of node)
-            scanRefs(doc, x, seen, targets, budget);
-        return;
+function scanRefs(doc, root, targets) {
+    const seen = new Set();
+    const listed = new Set(targets);
+    const stack = [root];
+    let budget = 50_000;
+    while (stack.length) {
+        const node = stack.pop();
+        if (!node || typeof node !== 'object' || seen.has(node))
+            continue;
+        seen.add(node);
+        if (budget-- <= 0)
+            throw new Error('schema is too large');
+        if (Array.isArray(node)) {
+            for (const x of node)
+                stack.push(x);
+            continue;
+        }
+        const o = node;
+        if (typeof o.$ref === 'string') {
+            if (!o.$ref.startsWith('#'))
+                throw new RemoteRefError(o.$ref);
+            const got = jsonPointer(doc, decodeURIComponent(o.$ref.slice(1)));
+            if (!got.found)
+                throw new Error(`unresolved $ref ${o.$ref}`);
+            if (got.value && typeof got.value === 'object' && !listed.has(got.value)) {
+                listed.add(got.value);
+                targets.push(got.value);
+            }
+            stack.push(got.value);
+        }
+        for (const v of Object.values(o))
+            stack.push(v);
     }
-    const o = node;
-    if (typeof o.$ref === 'string') {
-        if (!o.$ref.startsWith('#'))
-            throw new RemoteRefError(o.$ref);
-        const got = jsonPointer(doc, decodeURIComponent(o.$ref.slice(1)));
-        if (!got.found)
-            throw new Error(`unresolved $ref ${o.$ref}`);
-        if (got.value && typeof got.value === 'object' && !seen.has(got.value))
-            targets.push(got.value);
-        scanRefs(doc, got.value, seen, targets, budget);
-    }
-    for (const v of Object.values(o))
-        scanRefs(doc, v, seen, targets, budget);
+}
+const newWalk = () => ({ n: MAX_NODES });
+function enter(walk, depth) {
+    if (--walk.n < 0)
+        throw new LimitError(`more than ${MAX_NODES} nodes`);
+    if (depth > MAX_DEPTH)
+        throw new LimitError(`nested more than ${MAX_DEPTH} levels`);
 }
 /**
  * OpenAPI 3.0 schema objects -> JSON Schema draft-07, in place on a private copy of the document:
  * `nullable: true` becomes a type union (or an anyOf with null), boolean exclusive bounds become numeric.
  */
-function convert30(node, budget) {
-    if (!node || typeof node !== 'object' || budget.n-- <= 0)
+function convert30(node, walk, depth = 1) {
+    if (!node || typeof node !== 'object')
         return;
+    enter(walk, depth);
     if (Array.isArray(node)) {
         for (const x of node)
-            convert30(x, budget);
+            convert30(x, walk, depth + 1);
         return;
     }
     const o = node;
     for (const v of Object.values(o))
-        convert30(v, budget);
+        convert30(v, walk, depth + 1);
     for (const [excl, bound] of [['exclusiveMinimum', 'minimum'], ['exclusiveMaximum', 'maximum']]) {
         if (typeof o[excl] !== 'boolean')
             continue;
@@ -171,12 +209,13 @@ function convert30(node, budget) {
         delete o.nullable;
 }
 /** Swagger 2.0 `x-nullable: true` (go-swagger, NSwag and others) -> `nullable: true`, which convert30 then handles. */
-function swaggerNullable(node, budget) {
-    if (!node || typeof node !== 'object' || budget.n-- <= 0)
+function swaggerNullable(node, walk, depth = 1) {
+    if (!node || typeof node !== 'object')
         return;
+    enter(walk, depth);
     if (Array.isArray(node)) {
         for (const x of node)
-            swaggerNullable(x, budget);
+            swaggerNullable(x, walk, depth + 1);
         return;
     }
     const o = node;
@@ -186,20 +225,23 @@ function swaggerNullable(node, budget) {
         delete o['x-nullable'];
     }
     for (const v of Object.values(o))
-        swaggerNullable(v, budget);
+        swaggerNullable(v, walk, depth + 1);
 }
+/** Statuses that have no body: a Content-Type on them describes nothing. */
+const BODYLESS = new Set(['204', '205', '304']);
 /**
  * Swagger 2.0 responses -> the OpenAPI 3.0 shape the checker reads, in place on the private copy. A response `schema`
  * moves under `content`, once per media type the operation `produces` (its own list, else the global one). With none
- * declared it goes under `*\/*`: a JSON body is still checked, and no media type is reported. A `#/responses/…` ref of
- * an operation is inlined, so it gets that operation's media types; a remote or dangling one stays and is "not
- * evaluated" when used. A `file` response has no schema to check. `definitions` stay where they are, so
- * `#/definitions/…` refs resolve unchanged.
+ * declared it goes under `*\/*`: a JSON body is still checked, and no media type is reported. A response without a
+ * JSON schema (none, or `type: file`) keeps the declared media types without a schema: the Content-Type is checked,
+ * the body is never read. A response without a body (204, 205, 304, HEAD) declares no media type. A `#/responses/…`
+ * ref of an operation is inlined, so it gets that operation's media types; a remote or dangling one stays and is "not
+ * evaluated" when used. `definitions` stay where they are, so `#/definitions/…` refs resolve unchanged.
  */
 function fromSwagger2(doc) {
     const list = (v) => (Array.isArray(v) ? v.filter((m) => typeof m === 'string' && m.trim() !== '') : undefined);
     const globalMedia = list(doc.produces) ?? [];
-    const toContent = (raw, media) => {
+    const toContent = (raw, media, bodyless) => {
         let node;
         try {
             node = deref(doc, raw, '').node;
@@ -210,8 +252,9 @@ function fromSwagger2(doc) {
         if (!isObj(node) || node.content !== undefined)
             return node;
         const { schema, ...rest } = node;
-        if (schema === undefined || schema === null || (isObj(schema) && schema.type === 'file'))
-            return rest;
+        if (schema === undefined || schema === null || (isObj(schema) && schema.type === 'file')) {
+            return media.length && !bodyless ? { ...rest, content: Object.fromEntries(media.map((m) => [m, {}])) } : rest;
+        }
         return { ...rest, content: Object.fromEntries((media.length ? media : ['*/*']).map((m) => [m, { schema }])) };
     };
     for (const [p, raw] of Object.entries(isObj(doc.paths) ? doc.paths : {})) {
@@ -229,17 +272,18 @@ function fromSwagger2(doc) {
             if (!isObj(op) || !isObj(op.responses))
                 continue;
             const media = list(op.produces) ?? globalMedia;
-            op.responses = Object.fromEntries(Object.entries(op.responses).map(([k, r]) => [k, toContent(r, media)]));
+            op.responses = Object.fromEntries(Object.entries(op.responses).map(([k, r]) => [k, toContent(r, media, m === 'head' || BODYLESS.has(k))]));
         }
     }
 }
-function collectVocabulary(node, out, budget, seen = new WeakSet()) {
-    if (!node || typeof node !== 'object' || seen.has(node) || budget.n-- <= 0)
+function collectVocabulary(node, out, walk, seen = new WeakSet(), depth = 1) {
+    if (!node || typeof node !== 'object' || seen.has(node))
         return;
     seen.add(node);
+    enter(walk, depth);
     if (Array.isArray(node)) {
         for (const x of node)
-            collectVocabulary(x, out, budget, seen);
+            collectVocabulary(x, out, walk, seen, depth + 1);
         return;
     }
     const o = node;
@@ -251,7 +295,166 @@ function collectVocabulary(node, out, budget, seen = new WeakSet()) {
             if (typeof k === 'string')
                 out.add(k);
     for (const v of Object.values(o))
-        collectVocabulary(v, out, budget, seen);
+        collectVocabulary(v, out, walk, seen, depth + 1);
+}
+/** Method -> literal templates and patterns, built once per document. The first operation in match order wins a template. */
+function indexOps(ops) {
+    const group = () => ({ literal: new Map(), patterns: [] });
+    const groups = new Map();
+    for (const o of ops)
+        if (o.method !== '*' && !groups.has(o.method))
+            groups.set(o.method, group());
+    const any = group();
+    for (const o of ops) {
+        for (const g of o.method === '*' ? [...groups.values(), any] : [groups.get(o.method)]) {
+            if (!o.literal)
+                g.patterns.push(o);
+            else if (!g.literal.has(o.template))
+                g.literal.set(o.template, o);
+        }
+    }
+    return { groups, any };
+}
+/**
+ * The first operation in match order whose template matches the path, as the ordered scan of 1.0.6 found it: a literal
+ * template is looked up (the path itself, or the path without one trailing slash), and only the patterns that come
+ * before it in match order are tried.
+ */
+function matchOp(spec, method, p) {
+    const g = spec.groups.get(method) ?? spec.any;
+    let lit = g.literal.get(p);
+    if (p.length > 1 && p.endsWith('/')) {
+        const alt = g.literal.get(p.slice(0, -1));
+        if (alt && (!lit || alt.index < lit.index))
+            lit = alt;
+    }
+    for (const o of g.patterns) {
+        if (lit && o.index > lit.index)
+            break;
+        if (o.regex.test(p))
+            return o;
+    }
+    return lit;
+}
+/** Turns the text of a contract into a Spec, or the reason it cannot be used. Never returns a partly converted document. */
+function build(c, text) {
+    let doc;
+    try {
+        const yaml = /\.ya?ml$/i.test(c.spec) || (!/\.json$/i.test(c.spec) && !/^\s*[{[]/.test(text));
+        doc = yaml ? parseYaml(text) : JSON.parse(text);
+    }
+    catch (e) {
+        if (e instanceof SpecFormatError)
+            return e.message;
+        return e instanceof SyntaxError ? 'not valid JSON' : `cannot be parsed (${short(e).slice(0, 60)})`;
+    }
+    if (!isObj(doc))
+        return 'not an OpenAPI document';
+    const swagger = doc.swagger !== undefined;
+    const version = versionOf(swagger ? doc.swagger : doc.openapi);
+    if (swagger ? version !== '2.0' : !/^3\.[012](\.|$)/.test(version))
+        return UNSUPPORTED;
+    const v31 = !swagger && /^3\.[12]/.test(version);
+    try {
+        if (swagger)
+            swaggerNullable(doc, newWalk());
+        if (!v31)
+            convert30(doc, newWalk());
+        if (swagger)
+            fromSwagger2(doc);
+        const prefix = c.basePath ?? serverPath(swagger ? doc.basePath : doc.servers?.[0]?.url);
+        const ops = [];
+        const add = (o) => {
+            if (ops.length >= MAX_OPERATIONS)
+                throw new LimitError(`more than ${MAX_OPERATIONS} operations`);
+            ops.push({ ...o, regex: patternToRegex(o.template), params: (o.template.match(/\{[^}]+\}/g) ?? []).length, literal: isLiteral(o.template), index: 0 });
+        };
+        for (const [p, rawItem] of Object.entries(isObj(doc.paths) ? doc.paths : {})) {
+            if (!p.startsWith('/'))
+                continue;
+            const template = joinPath(prefix, p);
+            let item;
+            try {
+                item = deref(doc, rawItem, `/paths/${esc(p)}`);
+            }
+            catch (e) {
+                // the path exists but its operations are unknown: it blocks its path, so no other template claims its requests
+                add({ method: '*', template, pointer: '', responses: {}, unresolved: e instanceof RemoteRefError ? REMOTE_REF : `unsupported contract: ${short(e)}` });
+                continue;
+            }
+            if (!isObj(item.node))
+                continue;
+            const found = METHODS.map((m) => [m, item.node[m], `${item.pointer}/${m}`]);
+            // OpenAPI 3.2: other HTTP methods, keyed by their name
+            const extra = /^3\.2/.test(version) && isObj(item.node.additionalOperations) ? item.node.additionalOperations : {};
+            for (const [m, op] of Object.entries(extra)) {
+                if (!METHODS.includes(m.toLowerCase()))
+                    found.push([m.toLowerCase(), op, `${item.pointer}/additionalOperations/${esc(m)}`]);
+            }
+            for (const [m, op, pointer] of found) {
+                if (isObj(op))
+                    add({ method: m, template, pointer: `${pointer}/responses`, responses: isObj(op.responses) ? op.responses : {} });
+            }
+        }
+        ops.sort((a, b) => a.params - b.params || b.template.length - a.template.length); // literal paths win over templates
+        ops.forEach((o, i) => { o.index = i; });
+        const vocabulary = new Set();
+        collectVocabulary(doc, vocabulary, newWalk());
+        return { origin: c.origin, doc, v31, ops, ...indexOps(ops), vocabulary, validators: new Map() };
+    }
+    catch (e) {
+        if (e instanceof LimitError)
+            return e.message;
+        throw e;
+    }
+}
+const stampOf = (s) => ({ dev: s.dev, ino: s.ino, size: s.size, mtimeMs: s.mtimeMs, ctimeMs: s.ctimeMs });
+const sameStamp = (a, b) => a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
+/** The file's text with the stamp of exactly that content: read through one descriptor, stat before and after, one retry. */
+function readStable(file) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+        const fd = openSync(file, 'r');
+        try {
+            const before = stampOf(fstatSync(fd));
+            if (before.size > MAX_SPEC_BYTES)
+                return `larger than ${MAX_SPEC_BYTES / 1024 / 1024} MiB`;
+            const buf = readFileSync(fd);
+            if (buf.length === before.size && sameStamp(before, stampOf(fstatSync(fd)))) {
+                return { text: buf.toString('utf8').replace(/^\uFEFF/, ''), stamp: before }; // editors on Windows may save a byte order mark
+            }
+        }
+        finally {
+            closeSync(fd);
+        }
+    }
+    return 'changed while it was read; it is read again at the next session';
+}
+/**
+ * Parsed contracts, most recently used last. Every new session (open, lane, replay worker) loads the configured
+ * contracts; a document is parsed once and reused, with its compiled validators, while its file is the same version
+ * (see Stamp). The checks are pure functions of the contract, so sharing them between sessions changes no result.
+ * A session keeps the contract it opened with (snapshot at open): a changed file, or an entry evicted here, never
+ * changes a session that is already running. A contract that cannot be used is remembered for its file version too,
+ * so a broken file is not parsed again by every session; any change to the file is read again.
+ */
+const loaded = new Map();
+let loadedBytes = 0;
+function remember(key, entry) {
+    const old = loaded.get(key);
+    if (old) {
+        loaded.delete(key);
+        loadedBytes -= old.bytes;
+    }
+    loaded.set(key, entry);
+    loadedBytes += entry.bytes;
+    for (const [k, e] of loaded) {
+        if (loaded.size <= CACHE_ENTRIES && loadedBytes <= CACHE_BYTES)
+            break;
+        if (k === key)
+            continue;
+        loaded.delete(k);
+        loadedBytes -= e.bytes;
+    }
 }
 function loadSpec(c, baseDir) {
     let file;
@@ -273,107 +476,64 @@ function loadSpec(c, baseDir) {
     }
     if (!file)
         return escaped === bases.length ? 'path is outside the fastqa and project directories' : 'file not found in the fastqa or project directory';
+    // checked at every open, cached or not: a link may have been pointed elsewhere since
+    let real;
     try {
-        inside(realpathSync(base), realpathSync(file));
+        real = realpathSync(file);
+        inside(realpathSync(base), real);
     }
     catch {
         return 'path resolves outside the allowed directory';
     }
-    let doc;
-    let stamp;
-    const key = JSON.stringify([file, c.spec, c.origin ?? null, c.basePath ?? null]);
+    const key = JSON.stringify([real, c.spec, c.origin ?? null, c.basePath ?? null]);
+    let read;
     try {
-        const st = statSync(file);
+        const st = statSync(real);
         if (!st.isFile())
             return 'not a file';
         if (st.size > MAX_SPEC_BYTES)
             return `larger than ${MAX_SPEC_BYTES / 1024 / 1024} MiB`;
-        stamp = { mtimeMs: st.mtimeMs, size: st.size };
         const hit = loaded.get(key);
-        if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size)
-            return hit.spec;
-        const text = readFileSync(file, 'utf8').replace(/^\uFEFF/, ''); // editors on Windows may save a byte order mark
-        const yaml = /\.ya?ml$/i.test(c.spec) || (!/\.json$/i.test(c.spec) && !/^\s*[{[]/.test(text));
-        doc = yaml ? parseYaml(text) : JSON.parse(text);
+        if (hit && sameStamp(hit.stamp, stampOf(st))) {
+            loaded.delete(key);
+            loaded.set(key, hit);
+            return hit.result;
+        }
+        read = readStable(real);
     }
     catch (e) {
-        if (e instanceof SpecFormatError)
-            return e.message;
-        return e instanceof SyntaxError ? 'not valid JSON' : `cannot be read (${String(e?.code ?? e?.message ?? e).slice(0, 60)})`;
+        return `cannot be read (${String(e?.code ?? e?.message ?? e).slice(0, 60)})`;
     }
-    if (!isObj(doc))
-        return 'not an OpenAPI document';
-    const swagger = doc.swagger !== undefined;
-    const version = versionOf(swagger ? doc.swagger : doc.openapi);
-    if (swagger ? version !== '2.0' : !/^3\.[012](\.|$)/.test(version))
-        return UNSUPPORTED;
-    const v31 = !swagger && /^3\.[12]/.test(version);
-    if (swagger)
-        swaggerNullable(doc, { n: MAX_NODES });
-    if (!v31)
-        convert30(doc, { n: MAX_NODES });
-    if (swagger)
-        fromSwagger2(doc);
-    const prefix = c.basePath ?? serverPath(swagger ? doc.basePath : doc.servers?.[0]?.url);
-    const ops = [];
-    for (const [p, rawItem] of Object.entries(isObj(doc.paths) ? doc.paths : {})) {
-        if (!p.startsWith('/') || ops.length >= MAX_OPERATIONS)
-            continue;
-        let item;
-        try {
-            item = deref(doc, rawItem, `/paths/${esc(p)}`);
-        }
-        catch {
-            continue;
-        } // a path item behind a remote ref is simply not known
-        if (!isObj(item.node))
-            continue;
-        const template = joinPath(prefix, p);
-        const found = METHODS.map((m) => [m, item.node[m], `${item.pointer}/${m}`]);
-        // OpenAPI 3.2: other HTTP methods, keyed by their name
-        const extra = /^3\.2/.test(version) && isObj(item.node.additionalOperations) ? item.node.additionalOperations : {};
-        for (const [m, op] of Object.entries(extra)) {
-            if (!METHODS.includes(m.toLowerCase()))
-                found.push([m.toLowerCase(), op, `${item.pointer}/additionalOperations/${esc(m)}`]);
-        }
-        for (const [m, op, pointer] of found) {
-            if (!isObj(op))
-                continue;
-            ops.push({
-                method: m, template, regex: patternToRegex(template), params: (template.match(/\{[^}]+\}/g) ?? []).length,
-                pointer: `${pointer}/responses`, responses: isObj(op.responses) ? op.responses : {},
-            });
-        }
-    }
-    ops.sort((a, b) => a.params - b.params || b.template.length - a.template.length); // literal paths win over templates
-    const vocabulary = new Set();
-    collectVocabulary(doc, vocabulary, { n: MAX_NODES });
-    const spec = { label: c.spec, origin: c.origin, doc, v31, ops, vocabulary, validators: new Map() };
-    loaded.set(key, { ...stamp, spec });
-    return spec;
+    if (typeof read === 'string')
+        return read; // not remembered: the next session tries again
+    const result = build(c, read.text);
+    remember(key, { stamp: read.stamp, result, bytes: typeof result === 'string' ? 0 : read.stamp.size });
+    return result;
 }
-/**
- * Every new session (open, lane, replay worker) loads the configured contracts. A document is parsed and converted once
- * and reused, with its compiled validators, while its file is unchanged (same size and modification time). The checks
- * are pure functions of the contract, so sharing them between sessions changes no result. One entry per configured
- * contract: a changed file replaces its entry.
- */
-const loaded = new Map();
 class Checker {
     specs;
+    /** per session: a response is matched once for its status check, the body questions and the schema check */
+    memo = new WeakMap();
     constructor(specs) {
         this.specs = specs;
     }
     find(rec) {
+        const m = this.memo.get(rec);
+        if (m && m.method === rec.method && m.path === rec.path && m.origin === rec.origin && m.firstParty === rec.firstParty)
+            return m.hit;
         const method = rec.method.toLowerCase();
+        let hit;
         for (const spec of this.specs) {
             if (spec.origin ? spec.origin !== rec.origin : !rec.firstParty)
                 continue;
-            const op = spec.ops.find((o) => o.method === method && o.regex.test(rec.path));
-            if (op)
-                return { spec, op };
+            const op = matchOp(spec, method, rec.path);
+            if (op) {
+                hit = { spec, op };
+                break;
+            }
         }
-        return undefined;
+        this.memo.set(rec, { method: rec.method, path: rec.path, origin: rec.origin, firstParty: rec.firstParty, hit });
+        return hit;
     }
     /** The documented response for a status: exact code, then the `2XX` range, then `default`. */
     response(h, status) {
@@ -404,6 +564,8 @@ class Checker {
         const h = this.find(rec);
         if (!h)
             return { matched: false, issues: [], notEvaluated: NO_OPERATION };
+        if (h.op.unresolved)
+            return { matched: true, issues: [], notEvaluated: h.op.unresolved };
         if (rec.status === undefined)
             return { matched: true, issues: [] };
         let res;
@@ -437,7 +599,7 @@ class Checker {
     }
     wantsBody(rec) {
         const h = this.find(rec);
-        if (!h || rec.status === undefined)
+        if (!h || h.op.unresolved || rec.status === undefined)
             return false;
         try {
             const res = this.response(h, rec.status);
@@ -451,6 +613,8 @@ class Checker {
         const h = this.find(rec);
         if (!h)
             return { matched: false, issues: [], notEvaluated: NO_OPERATION };
+        if (h.op.unresolved)
+            return { matched: true, issues: [], notEvaluated: h.op.unresolved };
         if (rec.status === undefined)
             return { matched: true, issues: [] };
         let res;
@@ -469,18 +633,24 @@ class Checker {
             c = compile(h.spec, schema.node, schema.pointer);
             h.spec.validators.set(key, c);
         }
-        if (!c.validate)
+        const validate = c.validate;
+        if (!validate)
             return { matched: true, issues: [], notEvaluated: c.notEvaluated };
-        let ok;
+        let errors = [];
         try {
-            ok = c.validate(json);
+            if (!validate(json))
+                errors = validate.errors ?? [];
         }
         catch (e) {
             return { matched: true, issues: [], notEvaluated: `unsupported schema: ${short(e)}` };
         }
-        if (ok)
+        // the validator is shared by every session: it keeps nothing of this response (its errors name response keys)
+        finally {
+            validate.errors = null;
+        }
+        if (!errors.length)
             return { matched: true, issues: [] };
-        return { matched: true, issues: [schemaIssue(h, res.key, c.validate.errors ?? [], json)] };
+        return { matched: true, issues: [schemaIssue(h, res.key, errors, json)] };
     }
 }
 function mediaMatches(declared, actual) {
@@ -490,7 +660,7 @@ const short = (e) => String(e?.message ?? e).replace(/\s+/g, ' ').slice(0, 100);
 function compile(spec, schema, pointer) {
     try {
         const targets = [schema];
-        scanRefs(spec.doc, schema, new Set(), targets, { n: 50_000 });
+        scanRefs(spec.doc, schema, targets);
         if (!spec.ajv) {
             const opts = { strict: false, allErrors: true, validateFormats: false, unicodeRegExp: false, logger: false };
             spec.ajv = spec.v31 ? new Ajv2020(opts) : new Ajv(opts);
@@ -551,11 +721,13 @@ function schemaIssue(h, statusKey, errors, json) {
     };
 }
 /**
- * Loads the configured contracts. A document that cannot be used produces a warning and is skipped; it never throws.
- * Returns no checker when no contract could be loaded.
+ * Loads the configured contracts. A document that cannot be used produces a warning, is listed in `unavailable` and is
+ * skipped; it never throws, and it never makes the other contracts unusable. Returns no checker when no contract could
+ * be loaded.
  */
 export function loadContracts(contracts, baseDir) {
     const warnings = [];
+    const unavailable = [];
     const specs = [];
     for (const c of contracts ?? []) {
         let res;
@@ -567,6 +739,7 @@ export function loadContracts(contracts, baseDir) {
         }
         if (typeof res === 'string') {
             warnings.push(`contract "${c.spec}": ${res}`);
+            unavailable.push({ spec: c.spec, reason: res });
             continue;
         }
         if (!res.ops.length)
@@ -574,7 +747,7 @@ export function loadContracts(contracts, baseDir) {
         specs.push(res);
     }
     if (!specs.length)
-        return { warnings };
+        return { warnings, unavailable };
     specs.sort((a, b) => Number(!!b.origin) - Number(!!a.origin)); // a contract bound to an origin wins over an unbound one
-    return { checker: new Checker(specs), warnings };
+    return { checker: new Checker(specs), warnings, unavailable };
 }
