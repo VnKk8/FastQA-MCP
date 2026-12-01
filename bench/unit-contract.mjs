@@ -2,10 +2,12 @@
 // Run: npm run build && node --test bench/unit-contract.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import yaml from 'yaml';
 import { loadContracts } from '../dist/contract/openapi.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -280,23 +282,23 @@ test('local and recursive refs are resolved; a response can be a $ref', () => {
 
 test('unusable documents give a warning and no crash', () => {
   const { base } = project({
-    'api.yaml': 'openapi: 3.0.3\n', 'api.yml': 'openapi: 3.0.3\n', 'broken.json': '{ "openapi": ', 'swagger.json': { swagger: '2.0', paths: {} },
-    'other.json': { hello: 'world' }, 'array.json': [1, 2], 'ok.json': doc({ type: 'object' }),
+    'bad.yaml': `openapi: 3.0.3\npaths:\n  /thing: [\n${CANARY}: {\n`, 'broken.json': '{ "openapi": ', 'swagger1.json': { swagger: '1.2', paths: {} },
+    'other.json': { hello: 'world' }, 'array.json': [1, 2], 'ok.json': doc({ type: 'object' }), 'empty.yml': 'openapi: 3.0.3\n',
   });
   const { checker, warnings } = loadContracts([
-    { spec: 'api.yaml' }, { spec: 'api.yml' }, { spec: 'broken.json' }, { spec: 'swagger.json' }, { spec: 'other.json' }, { spec: 'array.json' }, { spec: 'missing.json' }, { spec: 'ok.json' },
+    { spec: 'bad.yaml' }, { spec: 'broken.json' }, { spec: 'swagger1.json' }, { spec: 'other.json' }, { spec: 'array.json' }, { spec: 'missing.json' }, { spec: 'ok.json' },
   ], base);
-  assert.equal(warnings.length, 7);
-  assert.match(warnings[0], /^contract "api\.yaml": YAML is not supported/);
-  assert.match(warnings[1], /YAML is not supported/);
-  assert.match(warnings[2], /^contract "broken\.json": not valid JSON/);
-  assert.match(warnings[3], /Swagger 2\.0 is not supported/);
-  assert.match(warnings[4], /not an OpenAPI 3\.0 or 3\.1 document/);
-  assert.match(warnings[5], /not an OpenAPI document/);
-  assert.match(warnings[6], /file not found/);
+  assert.equal(warnings.length, 6);
+  assert.match(warnings[0], /^contract "bad\.yaml": not valid YAML \(line \d+\)$/); // a line number, never the content
+  assert.match(warnings[1], /^contract "broken\.json": not valid JSON/);
+  assert.match(warnings[2], /not an OpenAPI 3\.0, 3\.1, 3\.2 or Swagger 2\.0 document/);
+  assert.match(warnings[3], /not an OpenAPI 3\.0, 3\.1, 3\.2 or Swagger 2\.0 document/);
+  assert.match(warnings[4], /not an OpenAPI document/);
+  assert.match(warnings[5], /file not found/);
   assert.equal(checker.checkResponse(rec('GET', '/thing', 200)).matched, true); // the one good document still works
+  assert.match(loadContracts([{ spec: 'empty.yml' }], base).warnings[0], /^contract "empty\.yml": no operations found/);
   // nothing usable at all: no checker, no throw
-  assert.deepEqual(loadContracts([{ spec: 'api.yaml' }], base).checker, undefined);
+  assert.deepEqual(loadContracts([{ spec: 'bad.yaml' }], base).checker, undefined);
   assert.deepEqual(loadContracts([], base), { warnings: [] });
   assert.deepEqual(loadContracts(undefined, base), { warnings: [] });
 });
@@ -370,18 +372,203 @@ test('responses without a JSON schema ask for no body and report nothing', () =>
   assert.deepEqual(checker.checkResponse(rec('GET', '/empty', undefined)), { matched: true, issues: [] });
 });
 
-test('the demo shop scenarios used by the integration tests', () => {
-  const { checker } = shop();
-  // ?mode=contract: orderId is a number and total a string
-  assert.equal(checker.checkBody(rec('POST', '/api/orders', 201), { success: true, orderId: 1001, total: '19.99' }).issues[0].kind, 'schema');
-  // ?mode=undoc: 202 is not documented
-  assert.equal(checker.checkResponse(rec('POST', '/api/orders', 202)).issues[0].kind, 'status');
-  // the other documented endpoints pass with the bodies the demo server sends
-  assert.deepEqual(checker.checkBody(rec('POST', '/api/notifications', 200), { queued: true }).issues, []);
-  assert.deepEqual(checker.checkBody(rec('GET', '/api/stock/v2', 200), { stock: 5 }).issues, []);
-  assert.deepEqual(checker.checkBody(rec('GET', '/api/prices', 200), { n: 1 }).issues, []);
-  assert.deepEqual(checker.checkBody(rec('GET', '/api/poll', 200), { tick: 12 }).issues, []);
-  // /api/stock (the 302 hop) and /api/slow are not in the contract
-  assert.equal(checker.checkResponse(rec('GET', '/api/stock', 302)).matched, false);
-  assert.equal(checker.checkResponse(rec('GET', '/api/slow', 200)).notEvaluated, 'no matching operation in the contract');
+/** The same shop API as OpenAPI 3.0 JSON, the same document in YAML, and as Swagger 2.0 YAML (anchors, merge key, global response). */
+function shopVariants() {
+  const { base } = project({ 'shop.yaml': yaml.stringify(JSON.parse(readFileSync(path.join(FIXTURES, 'openapi-shop.json'), 'utf8'))) });
+  copyFileSync(path.join(FIXTURES, 'swagger-shop.yaml'), path.join(base, 'swagger-shop.yaml'));
+  return [['OpenAPI JSON', shop()], ...['shop.yaml', 'swagger-shop.yaml'].map((spec) => [spec, loadContracts([{ spec }], base)])];
+}
+
+test('the demo shop scenarios used by the integration tests, in every supported format', () => {
+  for (const [name, { checker, warnings }] of shopVariants()) {
+    assert.deepEqual(warnings, [], name);
+    // ?mode=contract: orderId is a number and total a string
+    const bad = checker.checkBody(rec('POST', '/api/orders', 201), { success: true, orderId: 1001, total: '19.99' }).issues[0];
+    assert.equal(bad.kind, 'schema', name);
+    assert.match(bad.message, /\/orderId must be string \(is integer\).*\/total must be number \(is string\)/, name);
+    assert.deepEqual(checker.checkBody(rec('POST', '/api/orders', 201), { success: true, orderId: 'ORD-1', total: 19.99 }).issues, [], name);
+    // the documented error response of a negative test, a shared response in Swagger
+    assert.deepEqual(checker.checkResponse(rec('POST', '/api/orders', 422)).issues, [], name);
+    assert.equal(checker.checkBody(rec('POST', '/api/orders', 422), { message: 'x' }).issues[0]?.kind, 'schema', name);
+    // ?mode=undoc: 202 is not documented
+    const undoc = checker.checkResponse(rec('POST', '/api/orders', 202)).issues[0];
+    assert.equal(undoc.kind, 'status', name);
+    assert.match(undoc.expected, /one of 200, 201, 422/, name);
+    // a documented media type is checked
+    assert.equal(checker.checkResponse(rec('POST', '/api/orders', 201, { contentType: 'text/html' })).issues[0]?.kind, 'media', name);
+    // the other documented endpoints pass with the bodies the demo server sends
+    assert.deepEqual(checker.checkBody(rec('POST', '/api/notifications', 200), { queued: true }).issues, [], name);
+    assert.deepEqual(checker.checkBody(rec('GET', '/api/stock/v2', 200), { stock: 5 }).issues, [], name);
+    assert.equal(checker.checkBody(rec('GET', '/api/stock/v2', 200), { stock: -1 }).issues[0]?.kind, 'schema', name);
+    assert.deepEqual(checker.checkBody(rec('GET', '/api/prices', 200), { n: 1 }).issues, [], name);
+    assert.deepEqual(checker.checkBody(rec('GET', '/api/poll', 200), { tick: 12 }).issues, [], name);
+    // /api/stock (the 302 hop) and /api/slow are not in the contract
+    assert.equal(checker.checkResponse(rec('GET', '/api/stock', 302)).matched, false, name);
+    assert.equal(checker.checkResponse(rec('GET', '/api/slow', 200)).notEvaluated, 'no matching operation in the contract', name);
+  }
+});
+
+test('Swagger 2.0: basePath, produces, x-nullable, shared responses and file responses', () => {
+  const { checker, warnings } = one({
+    swagger: '2.0', info: { title: 't', version: '1' }, basePath: '/v1/', produces: ['application/json'],
+    paths: {
+      '/items/{id}': {
+        get: {
+          responses: {
+            200: { description: 'ok', schema: { $ref: '#/definitions/Item' } },
+            404: { $ref: '#/responses/NotFound' },
+          },
+        },
+        delete: { responses: { 204: { description: 'gone' } } },
+      },
+      '/report': { get: { produces: ['application/pdf'], responses: { 200: { description: 'a pdf', schema: { type: 'file' } }, 404: { $ref: '#/responses/NotFound' } } } },
+      '/legacy': { get: { produces: [], responses: { 200: { description: 'any type', schema: { type: 'object', required: ['ok'] } } } } },
+      '/remote': { get: { responses: { 200: { $ref: 'other.yaml#/responses/Ok' } } } },
+    },
+    responses: { NotFound: { description: 'missing', schema: { $ref: '#/definitions/Error' } } },
+    definitions: {
+      Item: {
+        type: 'object', required: ['id', 'note'],
+        properties: {
+          id: { type: 'integer', minimum: 1, exclusiveMinimum: true },
+          note: { type: 'string', 'x-nullable': true },
+          'x-nullable': { type: 'string' }, // a property with that name is a property, not the extension
+        },
+      },
+      Error: { type: 'object', required: ['error'], properties: { error: { type: 'string' } } },
+    },
+  });
+  assert.deepEqual(warnings, []);
+  // the base path prefixes every path
+  assert.equal(checker.checkResponse(rec('GET', '/items/7', 200)).matched, false);
+  assert.equal(checker.checkResponse(rec('GET', '/v1/items/7', 200)).matched, true);
+  // x-nullable and the boolean exclusiveMinimum of Swagger's JSON Schema
+  assert.deepEqual(checker.checkBody(rec('GET', '/v1/items/7', 200), { id: 2, note: null }).issues, []);
+  assert.match(checker.checkBody(rec('GET', '/v1/items/7', 200), { id: 1, note: 'a' }).issues[0].message, /\/id must be > 1/);
+  assert.match(checker.checkBody(rec('GET', '/v1/items/7', 200), { id: 2, note: 'a', 'x-nullable': 5 }).issues[0].message, /\/x-nullable must be string/);
+  // a shared response: its schema applies, with the media types of the operation that uses it
+  assert.match(checker.checkBody(rec('GET', '/v1/items/7', 404), { message: 'x' }).issues[0].message, /\(root\) must have required property 'error'/);
+  assert.deepEqual(checker.checkResponse(rec('GET', '/v1/report', 404, { contentType: 'application/pdf' })).issues, []);
+  assert.equal(checker.checkResponse(rec('GET', '/v1/report', 404)).issues[0]?.kind, 'media');
+  // a response without a schema, and a file response: nothing to check in the body
+  assert.equal(checker.wantsBody(rec('DELETE', '/v1/items/7', 204, { contentType: undefined })), false);
+  assert.deepEqual(checker.checkResponse(rec('GET', '/v1/report', 200, { contentType: 'application/pdf' })).issues, []);
+  assert.equal(checker.wantsBody(rec('GET', '/v1/report', 200, { contentType: 'application/pdf' })), false);
+  // no media type declared: a JSON body is still checked and no media type is reported
+  assert.deepEqual(checker.checkResponse(rec('GET', '/v1/legacy', 200, { contentType: 'text/plain' })).issues, []);
+  assert.equal(checker.wantsBody(rec('GET', '/v1/legacy', 200)), true);
+  assert.match(checker.checkBody(rec('GET', '/v1/legacy', 200), {}).issues[0].message, /must have required property 'ok'/);
+  // a remote response ref is not evaluated, never a mismatch
+  assert.deepEqual(checker.checkResponse(rec('GET', '/v1/remote', 200)), { matched: true, issues: [], notEvaluated: 'remote $ref is not resolved' });
+});
+
+test('YAML: anchors, merge keys, unquoted versions and comments', () => {
+  const { base } = project({
+    'api.yml': [
+      '# an OpenAPI 3.0 document in YAML',
+      'openapi: 3.0 # unquoted: a number in YAML',
+      'info: { title: t, version: 1 }',
+      'servers: [{ url: "https://api.example.test/v2" }]',
+      'x-common: &common',
+      '  type: object',
+      '  required: [id]',
+      'paths:',
+      '  /things:',
+      '    get:',
+      '      responses:',
+      '        200:',
+      '          description: ok',
+      '          content:',
+      '            application/json:',
+      '              schema:',
+      '                <<: *common',
+      '                properties:',
+      '                  id: { type: string }',
+      '                  label: { type: string, nullable: true }',
+    ].join('\n'),
+    'swagger.yml': 'swagger: 2.0\ninfo: {title: t, version: "1"}\npaths:\n  /a:\n    get:\n      responses:\n        200: {description: ok, schema: {type: integer}}\n',
+  });
+  const { checker, warnings } = loadContracts([{ spec: 'api.yml' }, { spec: 'swagger.yml' }], base);
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(checker.checkBody(rec('GET', '/v2/things', 200), { id: 'a', label: null }).issues, []);
+  assert.match(checker.checkBody(rec('GET', '/v2/things', 200), { label: 'x' }).issues[0].message, /must have required property 'id'/);
+  assert.match(checker.checkBody(rec('GET', '/a', 200), 'x').issues[0].message, /\(root\) must be integer \(is string\)/);
+});
+
+test('YAML is parsed safely: no custom tags, bounded aliases, no content in warnings', () => {
+  const laughs = ['a: &a ["lol","lol","lol","lol","lol","lol","lol","lol","lol"]'];
+  for (let i = 1; i < 9; i++) laughs.push(`${String.fromCharCode(97 + i)}: &${String.fromCharCode(97 + i)} [${Array(9).fill('*' + String.fromCharCode(96 + i)).join(',')}]`);
+  const { base } = project({
+    'laughs.yaml': laughs.join('\n'),
+    'loop.yaml': 'openapi: 3.0.3\nx: &x\n  self: *x\n',
+    'tags.yaml': `openapi: 3.0.3\ninfo: {title: t, version: "1"}\nx-run: !!js/function "function () { globalThis.FQ_PWNED = 1 }"\nx-obj: !!python/object:os.system ["echo ${CANARY}"]\npaths: {}\n`,
+    'dupe.yaml': `openapi: 3.0.3\nopenapi: 3.1.0\nx: ${CANARY}\n`,
+  });
+  assert.match(loadContracts([{ spec: 'laughs.yaml' }], base).warnings[0], /YAML aliases .*expand too much/);
+  assert.match(loadContracts([{ spec: 'loop.yaml' }], base).warnings[0], /YAML aliases are circular/);
+  // unknown tags are plain values: nothing is constructed or run
+  assert.match(loadContracts([{ spec: 'tags.yaml' }], base).warnings[0], /no operations found/);
+  assert.equal(globalThis.FQ_PWNED, undefined);
+  const dupe = loadContracts([{ spec: 'dupe.yaml' }], base).warnings[0];
+  assert.match(dupe, /not valid YAML \(line 2\)/);
+  assert.ok(!dupe.includes(CANARY));
+});
+
+test('format detection: extension first, then content; a byte order mark is fine', () => {
+  const { base } = project({
+    'contracts/api': 'openapi: 3.1.0\ninfo: {title: t, version: "1"}\npaths:\n  /thing:\n    get:\n      responses:\n        "200": {description: ok}\n',
+    'bom.json': '\uFEFF' + JSON.stringify(doc({ type: 'object' })),
+    'yaml-in.json': 'openapi: 3.0.3\n',
+    'json-in.yaml': JSON.stringify(doc({ type: 'integer' })), // JSON is YAML too
+  });
+  for (const spec of ['contracts/api', 'bom.json', 'json-in.yaml']) {
+    const { checker, warnings } = loadContracts([{ spec }], base);
+    assert.deepEqual(warnings, [], spec);
+    assert.equal(checker.checkResponse(rec('GET', '/thing', 200)).matched, true, spec);
+  }
+  assert.match(loadContracts([{ spec: 'yaml-in.json' }], base).warnings[0], /not valid JSON/);
+});
+
+test('OpenAPI 3.2: the query method, additional operations and JSON Schema 2020-12', () => {
+  const { checker, warnings } = one({
+    openapi: '3.2.0', info: { title: 't', version: '1' },
+    paths: {
+      '/search': {
+        query: { responses: { 200: { description: 'ok', content: { 'application/json': { schema: { type: 'array', prefixItems: [{ type: 'string' }, { type: ['integer', 'null'] }] } } } } } },
+        additionalOperations: { PURGE: { responses: { 204: { description: 'purged' } } } },
+      },
+    },
+  });
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(checker.checkBody(rec('QUERY', '/search', 200), ['a', null]).issues, []);
+  assert.match(checker.checkBody(rec('QUERY', '/search', 200), ['a', 'b']).issues[0].message, /\/\* must be integer,null/);
+  assert.deepEqual(checker.checkResponse(rec('PURGE', '/search', 204, { contentType: undefined })).issues, []);
+  assert.equal(checker.checkResponse(rec('PURGE', '/search', 200)).issues[0].kind, 'status');
+});
+
+test('a document is parsed once while its file is unchanged, and again after it changes', () => {
+  const { base } = project({ 'api.yaml': yaml.stringify(doc({ type: 'object', required: ['a'] })) });
+  const first = loadContracts([{ spec: 'api.yaml' }], base).checker;
+  const again = loadContracts([{ spec: 'api.yaml' }], base).checker;
+  assert.equal(again.specs[0], first.specs[0]); // the same parsed document and compiled validators
+  assert.notEqual(loadContracts([{ spec: 'api.yaml', basePath: '/v9' }], base).checker.specs[0], first.specs[0]); // another entry, another prefix
+  assert.match(again.checkBody(rec('GET', '/thing', 200), {}).issues[0].message, /required property 'a'/);
+  writeFileSync(path.join(base, 'api.yaml'), yaml.stringify(doc({ type: 'object', required: ['bb'] })));
+  const changed = loadContracts([{ spec: 'api.yaml' }], base).checker;
+  assert.notEqual(changed.specs[0], first.specs[0]);
+  assert.match(changed.checkBody(rec('GET', '/thing', 200), {}).issues[0].message, /required property 'bb'/);
+});
+
+test('the YAML parser is loaded only when a YAML contract is configured', () => {
+  const { base } = project({ 'a.json': doc({ type: 'object' }), 'a.yaml': 'openapi: 3.0.3\npaths: {}\n' });
+  const script = `
+    import { createRequire } from 'node:module';
+    const { loadContracts } = await import(${JSON.stringify(pathToFileURL(path.join(here, '..', 'dist', 'contract', 'openapi.js')).href)});
+    const loaded = () => Object.keys(createRequire(import.meta.url).cache).some((k) => /[\\\\/]node_modules[\\\\/]yaml[\\\\/]/.test(k));
+    loadContracts([{ spec: 'a.json' }], ${JSON.stringify(base)});
+    const before = loaded();
+    loadContracts([{ spec: 'a.yaml' }], ${JSON.stringify(base)});
+    console.log(JSON.stringify({ before, after: loaded() }));`;
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' });
+  assert.deepEqual(JSON.parse(out), { before: false, after: true });
 });

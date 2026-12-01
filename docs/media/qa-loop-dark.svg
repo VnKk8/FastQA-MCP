@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 372" width="1040" height="372" role="img" aria-labelledby="title desc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
+  <title id="title">The QA feedback loop</title>
+  <desc id="desc">Your agent sends intent and assertions in one act call. Inside FastQA MCP, which uses deterministic rules and no model: Execute runs the batched steps and drives your app in a real browser; Observe records network, console and page signals as the steps run; Correlate ties them to actions and applies the QA rules; Verdict returns leads and a next check. The verdict reaches the agent in the same tool result.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#6e7681"/>
+    </marker>
+  </defs>
+  <rect x="1" y="1" width="1038" height="370" rx="16" fill="#161b22" stroke="#30363d" stroke-width="2"/>
+  <rect x="268" y="40" width="744" height="160" rx="14" fill="#0fa572" fill-opacity="0.09" stroke="#0fa572" stroke-opacity="0.5" stroke-width="1.5"/>
+  <circle cx="288" cy="62" r="5" fill="#0fa572"/>
+  <text x="300" y="62" dy="0.35em" font-size="14" font-weight="700" fill="#f0f6fc">FastQA MCP<tspan dx="10" font-weight="400" fill="#8b949e">deterministic rules · no model inside</tspan></text>
+  <path d="M178 127 H284" fill="none" stroke="#6e7681" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="223" y="111" dy="0.35em" text-anchor="middle" font-size="13" fill="#8b949e">one act call</text>
+  <path d="M438 127 H469" fill="none" stroke="#6e7681" stroke-width="2" marker-end="url(#arrow)"/>
+  <path d="M623 127 H654" fill="none" stroke="#6e7681" stroke-width="2" marker-end="url(#arrow)"/>
+  <path d="M808 127 H839" fill="none" stroke="#6e7681" stroke-width="2" marker-end="url(#arrow)"/>
+  <path d="M346 162 V254" fill="none" stroke="#6e7681" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="330" y="228" dy="0.35em" text-anchor="end" font-size="13" fill="#8b949e">drives</text>
+  <path d="M548 256 V164" fill="none" stroke="#6e7681" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="564" y="228" dy="0.35em" text-anchor="start" font-size="13" fill="#8b949e">network · console · page</text>
+  <path d="M917 162 V344 H103 V164" fill="none" stroke="#6e7681" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrow)"/>
+  <rect x="724.7" y="333" width="125.6" height="22" rx="6" fill="#161b22"/>
+  <text x="787.5" y="344" dy="0.35em" text-anchor="middle" font-size="13" fill="#8b949e">same tool result</text>
+  <g>
+    <rect x="28" y="92" width="150" height="70" rx="12" fill="#1f2630" stroke="#3d4550" stroke-width="1.5"/>
+    <circle cx="48" cy="118" r="6" fill="#3b82f6"/>
+    <text x="62" y="118" dy="0.35em" font-size="16" font-weight="600" fill="#f0f6fc">Your agent</text>
+    <text x="62" y="140" dy="0.35em" font-size="13" fill="#8b949e">intent + assertions</text>
+  </g>
+  <g>
+    <rect x="286" y="92" width="152" height="70" rx="12" fill="#1f2630" stroke="#3d4550" stroke-width="1.5"/>
+    <circle cx="306" cy="118" r="6" fill="#0fa572"/>
+    <text x="320" y="118" dy="0.35em" font-size="16" font-weight="600" fill="#f0f6fc">Execute</text>
+    <text x="320" y="140" dy="0.35em" font-size="13" fill="#8b949e">batched steps</text>
+  </g>
+  <g>
+    <rect x="471" y="92" width="152" height="70" rx="12" fill="#1f2630" stroke="#3d4550" stroke-width="1.5"/>
+    <circle cx="491" cy="118" r="6" fill="#0fa572"/>
+    <text x="505" y="118" dy="0.35em" font-size="16" font-weight="600" fill="#f0f6fc">Observe</text>
+    <text x="505" y="140" dy="0.35em" font-size="13" fill="#8b949e">as steps run</text>
+  </g>
+  <g>
+    <rect x="656" y="92" width="152" height="70" rx="12" fill="#1f2630" stroke="#3d4550" stroke-width="1.5"/>
+    <circle cx="676" cy="118" r="6" fill="#0fa572"/>
+    <text x="690" y="118" dy="0.35em" font-size="16" font-weight="600" fill="#f0f6fc">Correlate</text>
+    <text x="690" y="140" dy="0.35em" font-size="13" fill="#8b949e">+ QA rules</text>
+  </g>
+  <g>
+    <rect x="841" y="92" width="152" height="70" rx="12" fill="#1f2630" stroke="#3d4550" stroke-width="1.5"/>
+    <circle cx="861" cy="118" r="6" fill="#0fa572"/>
+    <text x="875" y="118" dy="0.35em" font-size="16" font-weight="600" fill="#f0f6fc">Verdict</text>
+    <text x="875" y="140" dy="0.35em" font-size="13" fill="#8b949e">leads · next check</text>
+  </g>
+  <g>
+    <rect x="316" y="256" width="262" height="60" rx="12" fill="#1f2630" stroke="#3d4550" stroke-width="1.5"/>
+    <circle cx="336" cy="277" r="6" fill="#6e7681"/>
+    <text x="350" y="277" dy="0.35em" font-size="16" font-weight="600" fill="#f0f6fc">Your app</text>
+    <text x="350" y="299" dy="0.35em" font-size="13" fill="#8b949e">in a real browser</text>
+  </g>
+</svg>

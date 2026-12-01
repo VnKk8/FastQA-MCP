@@ -1,10 +1,11 @@
 // Package smoke test: npm pack -> install the tarball into an empty project -> run the installed package as an MCP server.
 // Nothing is published. Needs network access (or a warm npm cache) for the dependencies.
 // Usage: node bench/package-smoke.mjs      (after npm run build)
-import { execSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { start } from './demo-server.mjs';
@@ -35,6 +36,17 @@ check('installed package: bin entry exists', existsSync(path.join(installed, bin
 has('installed bin prints the package version', sh('npx --no-install fastqa-mcp --version', app).trim(), pkg.version);
 has('installed bin prints help', sh('npx --no-install fastqa-mcp --help', app), 'fastqa-mcp run <flow|*>', '--mode=observe|strict|off');
 has('installed bin validates configuration', sh('npx --no-install fastqa-mcp config', app), '"mode": "observe"');
+// the YAML parser is loaded lazily: only an installed package shows whether it is a real dependency
+{
+  const fq = path.join(work, 'contracts-dir');
+  mkdirSync(fq, { recursive: true });
+  writeFileSync(path.join(fq, 'swagger.yml'), readFileSync('bench/fixtures/swagger-shop.yaml'));
+  const script = `const { loadContracts } = await import(${JSON.stringify(pathToFileURL(path.join(installed, 'dist', 'contract', 'openapi.js')).href)});
+    const { checker, warnings } = loadContracts([{ spec: 'swagger.yml' }], ${JSON.stringify(fq)});
+    console.log(JSON.stringify({ warnings, matched: checker?.checkResponse({ method: 'POST', path: '/api/orders', status: 202, contentType: 'application/json', firstParty: true }).issues[0]?.kind }));`;
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: app, encoding: 'utf8' });
+  has('installed package reads a Swagger 2.0 YAML contract', out, '{"warnings":[],"matched":"status"}');
+}
 
 // ---- 3. the installed server over real MCP stdio
 const srv = await start();

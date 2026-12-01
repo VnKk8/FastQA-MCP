@@ -3,12 +3,17 @@
 // Supported
 //   - OpenAPI 3.0.x: schemas are compiled as JSON Schema draft-07 after converting `nullable: true` to a type union
 //     and the boolean `exclusiveMinimum` / `exclusiveMaximum` to their numeric form.
-//   - OpenAPI 3.1.x: schemas are compiled as JSON Schema 2020-12 (ajv/dist/2020).
-//   - Local JSON documents only, at most 5 MiB, read from the fastqa dir or the project root. Local `#/…` refs,
-//     including recursive ones. Path templates (`/orders/{id}`), `servers[0].url` path prefix or an explicit basePath.
+//   - OpenAPI 3.1.x and 3.2.x: schemas are compiled as JSON Schema 2020-12 (ajv/dist/2020). 3.2 adds the `query`
+//     method and `additionalOperations`.
+//   - Swagger 2.0: converted to the 3.0 shape (see fromSwagger2), so the same checks apply.
+//   - JSON or YAML documents (`.yaml` / `.yml`, or any other name whose content does not start with `{`), at most
+//     5 MiB, read from the fastqa dir or the project root. YAML is parsed with the core schema only (no custom tags),
+//     aliases are bounded and the parser is loaded only when a YAML contract is configured. Local `#/…` refs,
+//     including recursive ones. Path templates (`/orders/{id}`), `servers[0].url` (Swagger: `basePath`) path prefix
+//     or an explicit basePath.
 //   - Response keys: exact status, `2XX`-style ranges and `default`.
 // Not supported (reported as a warning or as "not evaluated", never as a mismatch)
-//   - Swagger 2.0, YAML, remote or file `$ref`s (nothing is ever fetched), request validation.
+//   - Swagger 1.x, remote or file `$ref`s (nothing is ever fetched), request validation.
 //   - `format` is not validated; `discriminator`, `xml`, `example(s)` are ignored; `readOnly` / `writeOnly` are not enforced.
 // Privacy: issue texts are built from the contract only (pointer paths made of names the contract declares, keywords,
 // expected types). Response values and undeclared response keys are never echoed.
@@ -16,6 +21,7 @@
 // Validation is synchronous; its input is already bounded by the payload capture limit. `pattern` regexes come from the
 // local contract, which is trusted configuration.
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { Ajv } from 'ajv';
 import { Ajv2020 } from 'ajv/dist/2020.js';
@@ -24,12 +30,42 @@ import { jsonPointer, patternToRegex } from '../util/paths.js';
 const MAX_SPEC_BYTES = 5 * 1024 * 1024;
 const MAX_OPERATIONS = 5000;
 const MAX_NODES = 200_000;
-const METHODS = ['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'];
+const METHODS = ['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace', 'query'];
 const NO_OPERATION = 'no matching operation in the contract';
 const REMOTE_REF = 'remote $ref is not resolved';
 const DOC_KEY = 'fastqa-contract';
+const UNSUPPORTED = 'not an OpenAPI 3.0, 3.1, 3.2 or Swagger 2.0 document';
 class RemoteRefError extends Error {
 }
+/** A document that cannot be parsed; the message is safe to show (a line number, never the file's content). */
+class SpecFormatError extends Error {
+}
+const requireCjs = createRequire(import.meta.url);
+let yamlLib;
+/**
+ * YAML 1.2 with the core schema (no custom tags, no timestamps) into plain JSON data. Aliases are bounded, a circular
+ * alias is refused, and the round trip through JSON leaves no shared or cyclic objects for the converters below.
+ */
+function parseYaml(text) {
+    yamlLib ??= requireCjs('yaml');
+    const d = yamlLib.parseDocument(text, { schema: 'core', merge: true, uniqueKeys: true, prettyErrors: false });
+    if (d.errors.length) {
+        const at = d.errors[0].pos?.[0];
+        throw new SpecFormatError(`not valid YAML${typeof at === 'number' ? ` (line ${text.slice(0, at).split('\n').length})` : ''}`);
+    }
+    let json;
+    try {
+        json = JSON.stringify(d.toJS({ maxAliasCount: 100 })) ?? 'null';
+    }
+    catch {
+        throw new SpecFormatError('YAML aliases are circular or expand too much');
+    }
+    if (json.length > 2 * MAX_SPEC_BYTES)
+        throw new SpecFormatError('YAML aliases expand too much');
+    return JSON.parse(json);
+}
+/** `openapi: 3.0` and `swagger: 2.0` without quotes are numbers in YAML. */
+const versionOf = (v) => (typeof v === 'number' ? v.toFixed(1) : typeof v === 'string' ? v.trim() : '');
 const esc = (seg) => seg.replace(/~/g, '~0').replace(/\//g, '~1');
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const mediaOf = (ct) => (ct ?? '').split(';')[0].trim().toLowerCase();
@@ -134,12 +170,76 @@ function convert30(node, budget) {
     else if (o.nullable === false)
         delete o.nullable;
 }
-function collectVocabulary(node, out, budget) {
+/** Swagger 2.0 `x-nullable: true` (go-swagger, NSwag and others) -> `nullable: true`, which convert30 then handles. */
+function swaggerNullable(node, budget) {
     if (!node || typeof node !== 'object' || budget.n-- <= 0)
         return;
     if (Array.isArray(node)) {
         for (const x of node)
-            collectVocabulary(x, out, budget);
+            swaggerNullable(x, budget);
+        return;
+    }
+    const o = node;
+    if (typeof o['x-nullable'] === 'boolean') { // a boolean only: a property that is literally named x-nullable stays
+        if (o['x-nullable'] && o.nullable === undefined)
+            o.nullable = true;
+        delete o['x-nullable'];
+    }
+    for (const v of Object.values(o))
+        swaggerNullable(v, budget);
+}
+/**
+ * Swagger 2.0 responses -> the OpenAPI 3.0 shape the checker reads, in place on the private copy. A response `schema`
+ * moves under `content`, once per media type the operation `produces` (its own list, else the global one). With none
+ * declared it goes under `*\/*`: a JSON body is still checked, and no media type is reported. A `#/responses/…` ref of
+ * an operation is inlined, so it gets that operation's media types; a remote or dangling one stays and is "not
+ * evaluated" when used. A `file` response has no schema to check. `definitions` stay where they are, so
+ * `#/definitions/…` refs resolve unchanged.
+ */
+function fromSwagger2(doc) {
+    const list = (v) => (Array.isArray(v) ? v.filter((m) => typeof m === 'string' && m.trim() !== '') : undefined);
+    const globalMedia = list(doc.produces) ?? [];
+    const toContent = (raw, media) => {
+        let node;
+        try {
+            node = deref(doc, raw, '').node;
+        }
+        catch {
+            return raw;
+        }
+        if (!isObj(node) || node.content !== undefined)
+            return node;
+        const { schema, ...rest } = node;
+        if (schema === undefined || schema === null || (isObj(schema) && schema.type === 'file'))
+            return rest;
+        return { ...rest, content: Object.fromEntries((media.length ? media : ['*/*']).map((m) => [m, { schema }])) };
+    };
+    for (const [p, raw] of Object.entries(isObj(doc.paths) ? doc.paths : {})) {
+        let item;
+        try {
+            item = deref(doc, raw, `/paths/${esc(p)}`).node;
+        }
+        catch {
+            continue;
+        }
+        if (!isObj(item))
+            continue;
+        for (const m of METHODS) {
+            const op = item[m];
+            if (!isObj(op) || !isObj(op.responses))
+                continue;
+            const media = list(op.produces) ?? globalMedia;
+            op.responses = Object.fromEntries(Object.entries(op.responses).map(([k, r]) => [k, toContent(r, media)]));
+        }
+    }
+}
+function collectVocabulary(node, out, budget, seen = new WeakSet()) {
+    if (!node || typeof node !== 'object' || seen.has(node) || budget.n-- <= 0)
+        return;
+    seen.add(node);
+    if (Array.isArray(node)) {
+        for (const x of node)
+            collectVocabulary(x, out, budget, seen);
         return;
     }
     const o = node;
@@ -151,11 +251,9 @@ function collectVocabulary(node, out, budget) {
             if (typeof k === 'string')
                 out.add(k);
     for (const v of Object.values(o))
-        collectVocabulary(v, out, budget);
+        collectVocabulary(v, out, budget, seen);
 }
 function loadSpec(c, baseDir) {
-    if (/\.ya?ml$/i.test(c.spec))
-        return 'YAML is not supported; convert the document to JSON';
     let file;
     let base = '';
     let escaped = 0;
@@ -182,27 +280,41 @@ function loadSpec(c, baseDir) {
         return 'path resolves outside the allowed directory';
     }
     let doc;
+    let stamp;
+    const key = JSON.stringify([file, c.spec, c.origin ?? null, c.basePath ?? null]);
     try {
         const st = statSync(file);
         if (!st.isFile())
             return 'not a file';
         if (st.size > MAX_SPEC_BYTES)
             return `larger than ${MAX_SPEC_BYTES / 1024 / 1024} MiB`;
-        doc = JSON.parse(readFileSync(file, 'utf8'));
+        stamp = { mtimeMs: st.mtimeMs, size: st.size };
+        const hit = loaded.get(key);
+        if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size)
+            return hit.spec;
+        const text = readFileSync(file, 'utf8').replace(/^\uFEFF/, ''); // editors on Windows may save a byte order mark
+        const yaml = /\.ya?ml$/i.test(c.spec) || (!/\.json$/i.test(c.spec) && !/^\s*[{[]/.test(text));
+        doc = yaml ? parseYaml(text) : JSON.parse(text);
     }
     catch (e) {
+        if (e instanceof SpecFormatError)
+            return e.message;
         return e instanceof SyntaxError ? 'not valid JSON' : `cannot be read (${String(e?.code ?? e?.message ?? e).slice(0, 60)})`;
     }
     if (!isObj(doc))
         return 'not an OpenAPI document';
-    if (doc.swagger !== undefined)
-        return 'Swagger 2.0 is not supported';
-    if (typeof doc.openapi !== 'string' || !/^3\.[01](\.|$)/.test(doc.openapi))
-        return 'not an OpenAPI 3.0 or 3.1 document';
-    const v31 = /^3\.1/.test(doc.openapi);
+    const swagger = doc.swagger !== undefined;
+    const version = versionOf(swagger ? doc.swagger : doc.openapi);
+    if (swagger ? version !== '2.0' : !/^3\.[012](\.|$)/.test(version))
+        return UNSUPPORTED;
+    const v31 = !swagger && /^3\.[12]/.test(version);
+    if (swagger)
+        swaggerNullable(doc, { n: MAX_NODES });
     if (!v31)
         convert30(doc, { n: MAX_NODES });
-    const prefix = c.basePath ?? serverPath(doc.servers?.[0]?.url);
+    if (swagger)
+        fromSwagger2(doc);
+    const prefix = c.basePath ?? serverPath(swagger ? doc.basePath : doc.servers?.[0]?.url);
     const ops = [];
     for (const [p, rawItem] of Object.entries(isObj(doc.paths) ? doc.paths : {})) {
         if (!p.startsWith('/') || ops.length >= MAX_OPERATIONS)
@@ -217,21 +329,36 @@ function loadSpec(c, baseDir) {
         if (!isObj(item.node))
             continue;
         const template = joinPath(prefix, p);
-        for (const m of METHODS) {
-            const op = item.node[m];
+        const found = METHODS.map((m) => [m, item.node[m], `${item.pointer}/${m}`]);
+        // OpenAPI 3.2: other HTTP methods, keyed by their name
+        const extra = /^3\.2/.test(version) && isObj(item.node.additionalOperations) ? item.node.additionalOperations : {};
+        for (const [m, op] of Object.entries(extra)) {
+            if (!METHODS.includes(m.toLowerCase()))
+                found.push([m.toLowerCase(), op, `${item.pointer}/additionalOperations/${esc(m)}`]);
+        }
+        for (const [m, op, pointer] of found) {
             if (!isObj(op))
                 continue;
             ops.push({
                 method: m, template, regex: patternToRegex(template), params: (template.match(/\{[^}]+\}/g) ?? []).length,
-                pointer: `${item.pointer}/${m}/responses`, responses: isObj(op.responses) ? op.responses : {},
+                pointer: `${pointer}/responses`, responses: isObj(op.responses) ? op.responses : {},
             });
         }
     }
     ops.sort((a, b) => a.params - b.params || b.template.length - a.template.length); // literal paths win over templates
     const vocabulary = new Set();
     collectVocabulary(doc, vocabulary, { n: MAX_NODES });
-    return { label: c.spec, origin: c.origin, doc, v31, ops, vocabulary, validators: new Map() };
+    const spec = { label: c.spec, origin: c.origin, doc, v31, ops, vocabulary, validators: new Map() };
+    loaded.set(key, { ...stamp, spec });
+    return spec;
 }
+/**
+ * Every new session (open, lane, replay worker) loads the configured contracts. A document is parsed and converted once
+ * and reused, with its compiled validators, while its file is unchanged (same size and modification time). The checks
+ * are pure functions of the contract, so sharing them between sessions changes no result. One entry per configured
+ * contract: a changed file replaces its entry.
+ */
+const loaded = new Map();
 class Checker {
     specs;
     constructor(specs) {

@@ -296,7 +296,7 @@ What the pieces mean:
 | `ENVELOPE-ERROR` (1.0.4) | A 2xx JSON response whose top-level result envelope says it failed: `success`, `isSuccess`, `succeeded` or `ok` false, `status` "error"/"fail", a non-empty `error` or `errors`, a non-zero `errorCode`. Keys are matched in any case, so the .NET shape (`IsSuccess`, `Errors`, `ErrorCode`) counts. Only the key and flag are reported, never an error text of the body. Skipped for an endpoint that has a `businessRules` entry (the configured rule is the authority); off with `quality.envelopeErrors: false` | low, low confidence. Needs payload capture, like every body rule. |
 | `KEYED-RETRY` (1.0.4) | One action sent the same `Idempotency-Key` more than once. The key shows the client meant a retry, not that the backend honours it, so it is a lead to verify (one record, one charge), not proof of safety | info |
 | `BUSINESS-ERROR` | A configured response invariant is violated, e.g. HTTP 200 with `success: false` | high. Needs payload capture; otherwise "not evaluated". |
-| `CONTRACT-STATUS`, `CONTRACT-MEDIA`, `CONTRACT-SCHEMA` | Response does not match a configured OpenAPI document | medium / low / medium. Schema checks need payload capture. |
+| `CONTRACT-STATUS`, `CONTRACT-MEDIA`, `CONTRACT-SCHEMA` | Response does not match a configured OpenAPI or Swagger document | medium / low / medium. Schema checks need payload capture. |
 | `PERF-SLOW`, `PERF-CALLS`, `PERF-BASELINE` | Slower than a configured limit, more calls than a configured limit, slower than a recorded baseline | low. Off until configured. |
 | `STATE-INVARIANT` | A configured UI expectation is not met after a matching response | medium. Off until configured. |
 | `SILENT-FAILURE` (v2) | A submission (POST, PUT, PATCH, DELETE) of a click, press, select, check or upload failed (4xx, 5xx or no response), and until the batch ended the page showed nothing: no message, dialog, new or revealed text, validation bubble, field change, download or new page. Reads (GET) are left out because pages retry them, and so is a submission the page sent again with the same identity (method, URL and body; v1 only compared the route) | medium. Also in a negative test: an expected error the person never sees is still a bug. |
@@ -400,7 +400,7 @@ Optional: `.fastqa/config.json` (inside `FASTQA_DIR`). A full example is in [con
 | `quality.onIncomplete` | `fail` | Strict replay: what an incomplete observation means. |
 | `quality.performance` | off | `slowMs`, `endpoints[{path, maxMs}]`, `maxCalls[{path, max, per}]`, `baseline{factor, minDeltaMs, minSamples}`. |
 | `quality.stateRules` | `[]` | `{id, after:{method, path, status}, expectText / expectNoText, withinMs}`. |
-| `quality.contracts` | `[]` | `{origin, spec, basePath}`: local OpenAPI JSON files. |
+| `quality.contracts` | `[]` | `{origin, spec, basePath}`: local OpenAPI 3.x or Swagger 2.0 files, JSON or YAML. |
 | `capture.payloads` | `off` | `json` captures response bodies. Needs `capture.allowedOrigins`. |
 | `capture.allowedEndpoints` | all on allowed origins | Narrow capture to listed endpoints. |
 | `capture.maxEvents` / `maxBytes` / `maxBodyBytes` | 2,000 / 8 MiB / 16 KiB | Retention budgets. Hard caps: 20,000 / 64 MiB / 256 KiB. |
@@ -642,10 +642,20 @@ With `quality.mode: "discovery"` fastqa keeps a bounded graph of what it observe
 
 ## Contracts
 
-`quality.contracts` points at local OpenAPI JSON files, resolved inside `.fastqa/` or the project root.
+`quality.contracts` points at local API descriptions, resolved inside `.fastqa/` or the project root. FastQA reads the files listed there; it does not search the project for others.
 
-- Supported: OpenAPI 3.0.x and 3.1.x in JSON, local `#/…` references, path templates, `servers[0].url` or `basePath` prefixes, exact statuses, `2XX` ranges and `default`.
-- Not supported: YAML, Swagger 2.0, remote `$ref`. Such a document is skipped with a warning; it never stops a session.
+```json
+{ "quality": { "contracts": [
+  { "spec": "contracts/openapi.yaml" },
+  { "origin": "https://legacy.example.test", "spec": "contracts/swagger.json" }
+] } }
+```
+
+- Supported: OpenAPI 3.0.x, 3.1.x and 3.2.x, and Swagger 2.0, in JSON or YAML (`.json`, `.yaml`, `.yml`; a file with another name is read as JSON when it starts with `{`, else as YAML). Local `#/…` references, path templates, `servers[0].url` (Swagger: `basePath`) or `basePath` prefixes, exact statuses, `2XX` ranges and `default`. OpenAPI 3.2 adds the `query` method and `additionalOperations`.
+- Swagger 2.0 is read as its OpenAPI 3.0 equivalent. A response `schema` applies to the media types the operation `produces` (its own list, else the global one); with none declared, a JSON body is still checked and no media type is reported. `x-nullable` is honoured, a shared `#/responses/…` entry gets the media types of the operation that uses it, and a `file` response has no body check.
+- YAML is read with the YAML 1.2 core schema: custom tags such as `!!js/function` stay plain text, merge keys (`<<`) work, aliases are bounded and a circular alias is refused. A YAML error names a line, never the file's content. The parser is loaded only when a YAML contract is configured.
+- A contract is parsed once and reused by every later session (`open`, lanes, replay workers) while its file is unchanged; a changed file is read again.
+- Not supported: Swagger 1.x, remote `$ref`. Such a document is skipped with a warning; it never stops a session.
 - `format`, `discriminator` and request bodies are not validated.
 - An endpoint that is not in the document is "not evaluated", not a finding. So is an unsupported schema.
 - Findings name JSON paths and types, never response values.

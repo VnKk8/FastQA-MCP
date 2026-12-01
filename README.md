@@ -111,24 +111,12 @@ When the failure arrives after the result has been returned, the result says the
 
 ### The QA feedback loop
 
-```mermaid
-%%{init: {"theme": "base", "themeVariables": {"fontSize": "15px", "lineColor": "#94a3b8", "textColor": "#334155", "edgeLabelBackground": "#e2e8f0"}}}%%
-flowchart LR
-    A(["🤖 Your agent<br/>intent + assertions"]) -- "one act call" --> B["▶️ Execute<br/>batched steps"]
-    B --> C[("🌐 Your app")]
-    C -- "network · console · page" --> D["📡 Observe"]
-    D --> E["🔗 Correlate<br/>+ QA rules"]
-    E --> F["💬 Verdict, leads,<br/>next check"]
-    F -. "same tool result" .-> A
-    classDef agent fill:#6366f1,stroke:#4f46e5,color:#ffffff,stroke-width:2px
-    classDef engine fill:#0ea5e9,stroke:#0284c7,color:#ffffff,stroke-width:2px
-    classDef qa fill:#10b981,stroke:#059669,color:#ffffff,stroke-width:2px
-    classDef app fill:#475569,stroke:#334155,color:#ffffff,stroke-width:2px
-    class A agent
-    class B,D engine
-    class E,F qa
-    class C app
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/qa-loop-dark.svg">
+    <img src="docs/media/qa-loop-light.svg" alt="The QA feedback loop. Your agent sends intent and assertions in one act call. Inside FastQA MCP (deterministic rules, no model inside): Execute runs the batched steps and drives your app in a real browser; Observe records network, console and page signals as the steps run; Correlate ties them to actions and applies the QA rules; Verdict returns leads and a next check. The verdict reaches the agent in the same tool result.">
+  </picture>
+</p>
 
 | | Stage | What FastQA does | What the agent gains |
 | :---: | :--- | :--- | :--- |
@@ -144,6 +132,13 @@ flowchart LR
 <a id="not-playwright-mcp-and-not-the-playwright-command-line"></a>
 
 ### FastQA, Playwright MCP and browser agents
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/positioning-dark.svg">
+    <img src="docs/media/positioning-light.svg" width="720" alt="Conceptual positioning chart: QA specialization against integration with external AI agents. FastQA sits highest on both. Argus and Reticle are also high on both. TestSprite and Hercules are specialized for QA with less integration with external agents. Chrome DevTools MCP and Playwright MCP integrate with agents but are not specialized for QA. Stagehand and Browser Use are lower on both. Based on product architecture and intended use, not measured performance or market share.">
+  </picture>
+</p>
 
 | | 🌐 General browser agents<br><sub>ChatGPT, Claude</sub> | 🎭 Playwright MCP<br><sub>@playwright/mcp</sub> | 🧪 FastQA MCP<br><sub>this project</sub> |
 | :--- | :--- | :--- | :--- |
@@ -286,35 +281,12 @@ Without lanes, those three missions wait in one queue, one after the other. With
 
 How it works: a parent agent splits a test into independent missions and gives each subagent a **lane**, a name it passes on every call (`"lane": "invoice-create"`). FastQA gives each lane its own browser context, refs, recording, evidence and secrets. Calls of one lane run in order; different lanes run at the same time.
 
-```mermaid
-%%{init: {"theme": "base", "themeVariables": {"fontSize": "15px", "lineColor": "#94a3b8", "textColor": "#334155", "edgeLabelBackground": "#e2e8f0"}}}%%
-flowchart LR
-    P(["🧭 Parent agent<br/>test plan"])
-    subgraph S["⚡ One FastQA server"]
-        direction TB
-        L1["lane invoice-create<br/>own context · refs · evidence"]
-        L2["lane invoice-validation<br/>own context · refs · evidence"]
-        L3["lane invoice-viewer<br/>own context · refs · evidence"]
-    end
-    R(["📋 One verdict<br/>by lane and session id"])
-    P -- "subagent A" --> L1
-    P -- "subagent B" --> L2
-    P -- "subagent C" --> L3
-    L1 --> R
-    L2 --> R
-    L3 --> R
-    classDef parent fill:#6366f1,stroke:#4f46e5,color:#ffffff,stroke-width:2px
-    classDef laneA fill:#0ea5e9,stroke:#0284c7,color:#ffffff,stroke-width:2px
-    classDef laneB fill:#10b981,stroke:#059669,color:#ffffff,stroke-width:2px
-    classDef laneC fill:#8b5cf6,stroke:#7c3aed,color:#ffffff,stroke-width:2px
-    classDef verdict fill:#f59e0b,stroke:#d97706,color:#ffffff,stroke-width:2px
-    class P parent
-    class L1 laneA
-    class L2 laneB
-    class L3 laneC
-    class R verdict
-    style S fill:transparent,stroke:#38bdf8,stroke-width:2px,stroke-dasharray:6 4,color:#0ea5e9
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/lanes-dark.svg">
+    <img src="docs/media/lanes-light.svg" alt="Parallel QA agents. A parent agent splits the test plan. Subagent A uses lane invoice-create, subagent B lane invoice-validation and subagent C lane invoice-viewer, all in one FastQA server where the lanes run side by side, each with its own context, refs and evidence. Their reports come together in one verdict, by lane and session id.">
+  </picture>
+</p>
 
 ```json
 [
@@ -429,7 +401,7 @@ Environment variables in the client's `env` / `environment` block. All optional.
 }
 ```
 
-Business rules on responses, OpenAPI contracts, performance limits, UI state rules and scoped payload capture are documented in the [reference](docs/REFERENCE.md#configuration-file), with a [full example](docs/config.example.json).
+Business rules on responses, API contracts (OpenAPI 3.x or Swagger 2.0, in JSON or YAML), performance limits, UI state rules and scoped payload capture are documented in the [reference](docs/REFERENCE.md#configuration-file), with a [full example](docs/config.example.json).
 
 ## What FastQA finds
 
@@ -440,7 +412,7 @@ While steps run, FastQA watches the browser and applies deterministic rules (no 
 | 🌐 | **Network and page errors** | `NET-5XX`, `NET-4XX`, `NET-FAIL`, `JS-EXCEPTION`, `CONSOLE-ERROR` (first party only) |
 | 💬 | **What the person was told** | `SILENT-FAILURE` (a save failed and the page said nothing), `FALSE-SUCCESS` ("Saved!" although every save failed), `FALSE-FAILURE` (an error message although every call succeeded), `STUCK-LOADING` (a spinner outlives its calls) |
 | 🖱️ | **Clicks and submits** | `DUPLICATE-SUBMIT` (same body sent twice; idempotency keys respected), `KEYED-RETRY`, `DEAD-CLICK`, `BROKEN-IMAGE` |
-| ⚙️ | **Optional, when configured** | `BUSINESS-ERROR` (e.g. HTTP 200 with `success: false`), `ENVELOPE-ERROR`, `CONTRACT-*` (OpenAPI), `PERF-SLOW`, `PERF-CALLS`, `PERF-BASELINE`, `STATE-INVARIANT` |
+| ⚙️ | **Optional, when configured** | `BUSINESS-ERROR` (e.g. HTTP 200 with `success: false`), `ENVELOPE-ERROR`, `CONTRACT-*` (OpenAPI or Swagger, JSON or YAML), `PERF-SLOW`, `PERF-CALLS`, `PERF-BASELINE`, `STATE-INVARIANT` |
 
 - **Honest attribution.** A request belongs to the action that started it, labelled `direct`, `inferred`, `ambiguous` or `unattributed`.
 - **Negative tests.** An asserted error (`expect_request "POST /api/orders" "422"`) or a scoped policy is reported as an expected failure, not as a finding.
