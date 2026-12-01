@@ -337,18 +337,20 @@ test('FQA-26: a configuration with more contracts than the cache holds is still 
  * in the tier matches.
  */
 function oracle(checker, r) {
+  const cmp = (a, b) => a.params - b.params || b.template.length - a.template.length;
   for (const bound of [true, false]) {
     let best; let tie; let blocked;
     for (const spec of checker.specs) {
       if (bound ? !spec.origin || spec.origin !== r.origin : spec.origin || !r.firstParty) continue;
       const op = spec.ops.find((o) => (o.method === r.method.toLowerCase() || o.method === '*') && o.regex.test(r.path));
       if (!op) continue;
-      if (op.unresolved) { blocked ??= { spec, op }; continue; }
-      const d = best ? op.params - best.op.params || best.op.template.length - op.template.length : -1;
+      if (op.unresolved) { if (!blocked || cmp(op, blocked.op) < 0) blocked = { spec, op }; continue; }
+      if (best?.spec === spec) continue;
+      const d = best ? cmp(op, best.op) : -1;
       if (d < 0) { best = { spec, op }; tie = undefined; } else if (d === 0) tie ??= spec;
     }
+    if (blocked && (!best || cmp(blocked.op, best.op) < 0)) return blocked;
     if (best) return { ...best, ambiguous: !!tie };
-    if (blocked) return blocked;
   }
   return undefined;
 }

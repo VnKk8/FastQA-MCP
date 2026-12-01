@@ -39,15 +39,10 @@ export interface QualityBlock {
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
 /**
- * The order a result shows its findings in (FQA-35): severity first, so a severe lead is never behind a lesser one; then
- * a lead not shown before ahead of a known one of the same severity, because the first one gets the "Next:" check and
- * the known one was explained already; then byImportance (confidence, first seen). Presentation only: storage, policy
- * and evidence keep byImportance. A new array; the input is not changed.
- */
-/**
- * FQA-45: the other shown findings that came from the same action as the top lead, both tied to it directly or by
- * timing (never an ambiguous or unattributed one): one check may explain them together. A shared request is said when
- * there is one. It is a hint for the order of investigation, never a claim of a common cause; every finding stays.
+ * FQA-45: the other shown findings tied to the same action as the top lead, directly or by timing (never an ambiguous or
+ * unattributed one): one check may explain them together. "same request" marks the ones that share a request with the
+ * top lead; "by timing" says when a link is inferred. A hint for the order of investigation, never a claim of a common
+ * cause; every finding stays.
  */
 export function relatedNote(inline: Finding[]): string {
   const [top, ...rest] = inline;
@@ -56,10 +51,17 @@ export function relatedNote(inline: Finding[]): string {
   if (!action || !tied(top)) return '';
   const same = rest.filter((f) => f.association.actionId === action && tied(f));
   if (!same.length) return '';
-  const request = same.some((f) => f.requestIds.some((r) => top.requestIds.includes(r)));
-  return `. ${same.map((f) => f.id).join(', ')} ${same.length === 1 ? 'is' : 'are'} from the same action (${action})${request ? ', the same request' : ''}: possibly one failure, cause not proven`;
+  const names = same.map((f) => `${f.id}${f.requestIds.some((r) => top.requestIds.includes(r)) ? ' (same request)' : ''}`);
+  const timing = [top, ...same].some((f) => f.association.confidence === 'inferred') ? ', by timing' : '';
+  return `. ${names.join(', ')} ${same.length === 1 ? 'is' : 'are'} tied to the same action (${action}${timing}): possibly one failure, cause not proven`;
 }
 
+/**
+ * The order a result shows its findings in (FQA-35): severity first, so a severe lead is never behind a lesser one; then
+ * a lead not shown before ahead of a known one of the same severity, because the first one gets the "Next:" check and
+ * the known one was explained already; then byImportance (confidence, first seen). Presentation only: storage, policy
+ * and evidence keep byImportance. A new array; the input is not changed.
+ */
 export function presentationOrder(findings: Finding[], again: Set<string>): Finding[] {
   return [...findings].sort((a, b) => sevRank(b.severity) - sevRank(a.severity) || Number(again.has(a.id)) - Number(again.has(b.id)) || byImportance(a, b));
 }

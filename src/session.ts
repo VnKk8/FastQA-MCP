@@ -1138,7 +1138,7 @@ let pw: Promise<typeof import('playwright')> | undefined;
  * handshake does not need it. The server starts loading it once the client has listed the tools (see index.ts), while
  * the model is still thinking, so the first open usually finds it loaded. One load per process, shared by every lane.
  */
-export const playwright = () => (pw ??= import('playwright'));
+export const playwright = () => (pw ??= import('playwright').catch((e) => { pw = undefined; throw e; })); // a failed load is tried again
 
 export async function launch(): Promise<Browser> {
   const { chromium } = await playwright();

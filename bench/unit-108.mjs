@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -208,7 +208,7 @@ test('FQA-43: across contracts, origin binding first, then the most specific mat
   assert.match(who(reversed, 'GET', '/api/items'), /^not evaluated: matched equally/);
 });
 
-test('FQA-43: server prefixes are bounded: aliases count against a route limit, too many variable values stay open', () => {
+test('FQA-43: server prefixes are bounded: aliases count against a route limit, an oversized servers list is refused', () => {
   const paths = Object.fromEntries(Array.from({ length: 2600 }, (_, i) => [`/r${i}`, { get: { responses: { 200: { description: 'ok' } } } }]));
   const servers = (n) => Array.from({ length: n }, (_, i) => ({ url: `/v${i}` }));
   // 2,600 operations under 7 prefixes: 18,200 routes, accepted; under 8 prefixes: 20,800, refused whole
@@ -218,12 +218,16 @@ test('FQA-43: server prefixes are bounded: aliases count against a route limit, 
   const over = (() => { const { base } = project({ 'a.json': { openapi: '3.0.3', info, servers: servers(8), paths } }); return loadContracts([{ spec: 'a.json' }], base); })();
   assert.ok(!over.checker);
   assert.deepEqual(over.warnings, ['contract "a.json": more than 20000 operation paths with their server prefixes']);
-  // a variable with more values than the prefix bound is left open instead of expanded
+  // a servers list that would give more than 16 path prefixes is refused clearly, not cut
   const many = Array.from({ length: 40 }, (_, i) => `t${i}`);
   const { base } = project({ 'v.json': { openapi: '3.0.3', info, servers: [{ url: '/{tenant}/api', variables: { tenant: { default: 't0', enum: many } } }], paths: { '/x': { get: op('open') } } } });
-  const v = loadContracts([{ spec: 'v.json' }], base).checker;
-  assert.equal(v.specs[0].ops.length, 1);
-  assert.equal(who(v, 'GET', '/t39/api/x'), 'open');
+  assert.deepEqual(loadContracts([{ spec: 'v.json' }], base).warnings, ['contract "v.json": a servers list with more than 16 path prefixes']);
+  // host variables are never expanded (the host is not used): they never use up the bound
+  const host = project({ 'h.json': { openapi: '3.0.3', info, servers: [{ url: 'https://{region}.example.test/{v}/api', variables: { region: { default: 'eu', enum: many }, v: { default: 'v1', enum: ['v1', 'v2'] } } }], paths: { '/x': { get: op('host') } } } });
+  const h = loadContracts([{ spec: 'h.json' }], host.base);
+  assert.deepEqual(h.warnings, []);
+  assert.equal(who(h.checker, 'GET', '/v2/api/x'), 'host');
+  assert.equal(who(h.checker, 'GET', '/v3/api/x'), 'none');
 });
 
 // ---------------------------------------------------------------- FQA-44: local multi-file references
@@ -352,4 +356,100 @@ test('FQA-44: a single-file contract is not walked for file references; Swagger 
   assert.deepEqual(warnings, []);
   assert.deepEqual(checker.checkBody(rec('GET', '/items', 200), { id: 1, note: null }).issues, []);
   assert.match(checker.checkBody(rec('GET', '/items', 200), { note: 'a' }).issues[0].message, /required property 'id'/);
+});
+
+// ---------------------------------------------------------------- third review: fixes to FQA-43/44
+
+test('review: a $ref that lands on a string, a number or a prose file is not evaluated, never an always-valid schema', () => {
+  const { base } = project(); writeTree(base, {
+    'api.yaml': ['openapi: 3.0.3', 'info: {title: t, version: "1"}', 'paths:',
+      '  /prose: {get: {responses: {"200": {description: d, content: {application/json: {schema: {$ref: "docs/order.md"}}}}}}}',
+      '  /typo: {get: {responses: {"200": {description: d, content: {application/json: {schema: {$ref: "s.yaml#/Order/type"}}}}}}}',
+      '  /ok: {get: {responses: {"200": {description: d, content: {application/json: {schema: {$ref: "s.yaml#/Order"}}}}}}}', ''].join('\n'),
+    'docs/order.md': 'An order is what a customer buys.\n', 's.yaml': 'Order: {type: object, required: [id]}\n',
+  });
+  const { checker } = loadContracts([{ spec: 'api.yaml' }], base);
+  const r = (p) => checker.checkBody(rec('GET', p, 200), {});
+  assert.equal(r('/prose').notEvaluated, '$ref file docs/order.md: not a JSON or YAML object');
+  assert.match(r('/typo').notEvaluated, /^unsupported schema: \$ref #\/x-fastqa-files\/f\d\/Order\/type does not point to a schema$/);
+  assert.match(r('/ok').issues[0].message, /required property 'id'/);
+});
+
+test('review: an unresolved path more specific than another contract\'s template owns the request; a duplicate entry is one contract', () => {
+  const { base } = project(); writeTree(base, {
+    'gateway.json': { openapi: '3.0.3', info, paths: { '/orders/export': { $ref: 'paths/export.yaml' } } },
+    'orders.json': { openapi: '3.0.3', info, paths: { '/orders/{id}': { get: op('id') } } },
+  });
+  const { checker } = loadContracts([{ spec: 'gateway.json' }, { spec: 'orders.json' }], base);
+  assert.equal(who(checker, 'GET', '/orders/export'), 'not evaluated: $ref file paths/export.yaml not found');
+  assert.equal(who(checker, 'GET', '/orders/7'), 'id');
+  // the same contract twice in the configuration: checked once, never "matched equally" by itself
+  const twice = loadContracts([{ spec: 'orders.json' }, { spec: 'orders.json' }], base).checker;
+  assert.equal(who(twice, 'GET', '/orders/7'), 'id');
+});
+
+test('review: a bundled file is re-based everywhere: vendor extensions, and names that look like keywords', () => {
+  const { base } = project(); writeTree(base, {
+    'api.json': { openapi: '3.0.3', info, paths: {
+      '/a': { get: { responses: { 200: { description: 'd', content: { 'application/json': { schema: { $ref: 'shared.yaml#/x-models/Order' } } } } } } },
+      '/b': { get: { responses: { 200: { description: 'd', content: { 'application/json': { schema: { $ref: 'names.yaml#/default' } } } } } } } },
+      components: { schemas: { Item: { type: 'object' } } } },
+    'shared.yaml': 'x-models:\n  Order: {type: object, properties: {items: {type: array, items: {$ref: "#/components/schemas/Item"}}}}\ncomponents:\n  schemas:\n    Item: {type: object, required: [sku]}\n',
+    'names.yaml': 'default: {type: object, properties: {n: {type: integer, minimum: 0, exclusiveMinimum: true}}}\n',
+  });
+  const { checker } = loadContracts([{ spec: 'api.json' }], base);
+  // the file's own Item (sku required), never the root's loose one
+  assert.match(checker.checkBody(rec('GET', '/a', 200), { items: [{}] }).issues[0].message, /required property 'sku'/);
+  // a schema named "default" in a file of schemas is converted like any other (boolean exclusiveMinimum)
+  assert.match(checker.checkBody(rec('GET', '/b', 200), { n: 0 }).issues[0].message, /\/n must be > 0/);
+});
+
+test('review: a file that could not be used is read once; the files of one contract share one expansion budget', () => {
+  const { base } = project();
+  const broken = 'X: {type: object\n' + '# padding\n'.repeat(100_000);
+  writeTree(base, { 'api.json': { openapi: '3.0.3', info, paths: Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`/p${i}`, { get: { responses: { 200: { description: 'd', content: { 'application/json': { schema: { $ref: 'broken.yaml#/X' } } } } } } }])) }, 'broken.yaml': broken });
+  const { checker, warnings } = loadContracts([{ spec: 'api.json' }], base);
+  assert.deepEqual(warnings, []); // 6 refs to a 1 MiB broken file: one read, never "larger than 5 MiB together"
+  assert.match(checker.checkBody(rec('GET', '/p5', 200), {}).notEvaluated, /^\$ref file broken\.yaml: not valid YAML/);
+  // two small YAML files whose aliases (99, under the per-file bound) expand to 6 MB each: over 10 MiB together
+  const big = 'x'.repeat(60_000);
+  const bomb = ['s: &s "' + big + '"', 'l: [' + Array.from({ length: 99 }, () => '*s').join(',') + ']', 'X: {type: object}', ''].join('\n');
+  const e = project(); writeTree(e.base, { 'api.json': { openapi: '3.0.3', info, paths: { '/a': { get: { responses: { 200: { description: 'd', content: { 'application/json': { schema: { $ref: 'a.yaml#/X' } } } } } } }, '/b': { get: { responses: { 200: { description: 'd', content: { 'application/json': { schema: { $ref: 'b.yaml#/X' } } } } } } } } }, 'a.yaml': bomb, 'b.yaml': bomb });
+  assert.deepEqual(loadContracts([{ spec: 'api.json' }], e.base).warnings, ['contract "api.json": the contract and its referenced files expand to more than 10 MiB together']);
+});
+
+test('review: a file that was too large or not a file is read again once it changes; a contract in .fastqa may use project files', () => {
+  const { root, base } = project();
+  writeTree(base, { 'api.json': { openapi: '3.0.3', info, paths: { '/x': { get: { responses: { 200: { description: 'd', content: { 'application/json': { schema: { $ref: '../schemas/x.json#/X' } } } } } } } } } });
+  mkdirSync(path.join(root, 'schemas', 'x.json'), { recursive: true }); // a directory where the file should be
+  assert.equal(loadContracts([{ spec: 'api.json' }], base).checker.checkBody(rec('GET', '/x', 200), {}).notEvaluated, '$ref file ../schemas/x.json: not a file');
+  rmSync(path.join(root, 'schemas', 'x.json'), { recursive: true });
+  writeFileSync(path.join(root, 'schemas', 'x.json'), JSON.stringify({ X: { type: 'object', description: 'x'.repeat(6_000_000) } }));
+  assert.equal(loadContracts([{ spec: 'api.json' }], base).checker.checkBody(rec('GET', '/x', 200), {}).notEvaluated, '$ref file ../schemas/x.json: larger than 5 MiB');
+  writeFileSync(path.join(root, 'schemas', 'x.json'), JSON.stringify({ X: { type: 'object', required: ['ok'] } }));
+  assert.match(loadContracts([{ spec: 'api.json' }], base).checker.checkBody(rec('GET', '/x', 200), {}).issues[0].message, /required property 'ok'/);
+});
+
+test('review: a linked directory of referenced files: a retarget is seen, a link out of the project is refused', (t) => {
+  const { root, base } = project();
+  writeTree(base, { 'api.json': { openapi: '3.0.3', info, paths: { '/x': { get: { responses: { 200: { description: 'd', content: { 'application/json': { schema: { $ref: 'shared/x.json#/X' } } } } } } } } },
+    'a/x.json': { X: { type: 'object', required: ['a'] } }, 'b/x.json': { X: { type: 'object', required: ['b'] } } });
+  const link = path.join(base, 'shared');
+  const point = (to) => { try { unlinkSync(link); } catch { try { rmdirSync(link); } catch { /* none yet */ } } symlinkSync(to, link, 'junction'); };
+  try { point(path.join(base, 'a')); } catch (e) { t.skip(`links not available here (${e.code})`); return; }
+  const need = () => loadContracts([{ spec: 'api.json' }], base).checker.checkBody(rec('GET', '/x', 200), {});
+  assert.match(need().issues[0].message, /required property 'a'/);
+  point(path.join(base, 'b'));
+  assert.match(need().issues[0].message, /required property 'b'/);
+  const outside = mkdtempSync(path.join(tmpdir(), 'fq-108-out-'));
+  writeFileSync(path.join(outside, 'x.json'), JSON.stringify({ X: { type: 'object' } }));
+  point(outside);
+  assert.equal(need().notEvaluated, '$ref file shared/x.json is outside the fastqa and project directories');
+  try { unlinkSync(link); } catch { rmdirSync(link); }
+  assert.ok(!root.includes('fq-108-out-'));
+});
+
+test('review: a contract cannot write the marker of an unresolved reference', () => {
+  const { base } = project(); writeTree(base, { 'api.json': { openapi: '3.0.3', info, paths: { '/x': { get: { responses: { 200: { description: 'd', content: { 'application/json': { schema: { $ref: 'fastqa-unresolved:any text the contract likes' } } } } } } } } } });
+  assert.equal(loadContracts([{ spec: 'api.json' }], base).checker.checkBody(rec('GET', '/x', 200), {}).notEvaluated, 'remote $ref is not resolved');
 });

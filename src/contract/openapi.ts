@@ -58,11 +58,11 @@ const DOC_KEY = 'fastqa-contract';
 const UNSUPPORTED = 'not an OpenAPI 3.0, 3.1, 3.2 or Swagger 2.0 document';
 
 /** A $ref left unresolved by the bundler names its reason after this prefix (see bundleRefs). */
-const UNRESOLVED = 'fastqa-unresolved:';
+const UNRESOLVED = `fastqa-unresolved-${Math.random().toString(36).slice(2, 10)}:`; // the random part cannot be written in a contract
 /** A $ref that is not resolved: a remote one (never fetched), or a local file that could not be used, with the reason. */
 class RemoteRefError extends Error {
   readonly reason: string;
-  constructor(ref: string) { super(ref); this.reason = ref.startsWith(UNRESOLVED) ? ref.slice(UNRESOLVED.length) : REMOTE_REF; }
+  constructor(ref: string) { super(ref); this.reason = ref.startsWith(UNRESOLVED) ? ref.slice(UNRESOLVED.length, UNRESOLVED.length + 200) : REMOTE_REF; }
 }
 /** A document that cannot be parsed; the message is safe to show (a line number, never the file's content). */
 class SpecFormatError extends Error {}
@@ -79,7 +79,7 @@ const ajvClasses = () => (ajvLib ??= { Ajv: (requireCjs('ajv') as typeof import(
  * YAML 1.2 with the core schema (no custom tags, no timestamps) into plain JSON data. Aliases are bounded, a circular
  * alias is refused, and the round trip through JSON leaves no shared or cyclic objects for the converters below.
  */
-function parseYaml(text: string): unknown {
+function parseYaml(text: string): { value: unknown; size: number } {
   yamlLib ??= requireCjs('yaml') as typeof import('yaml');
   const d = yamlLib.parseDocument(text, { schema: 'core', merge: true, uniqueKeys: true, prettyErrors: false });
   if (d.errors.length) {
@@ -92,7 +92,7 @@ function parseYaml(text: string): unknown {
   try { json = JSON.stringify(d.toJS({ maxAliasCount: 100 })) ?? 'null'; }
   catch { throw new SpecFormatError('YAML aliases are circular or expand too much'); }
   if (json.length > 2 * MAX_SPEC_BYTES) throw new SpecFormatError('YAML aliases expand too much');
-  return JSON.parse(json);
+  return { value: JSON.parse(json), size: json.length };
 }
 
 /** `openapi: 3.0` and `swagger: 2.0` without quotes are numbers in YAML. */
@@ -166,17 +166,23 @@ function joinPath(base: string, p: string): string {
 function serverPrefixes(servers: unknown): string[] | undefined {
   if (!Array.isArray(servers) || !servers.length) return undefined;
   const out = new Set<string>();
+  const tooMany = () => new LimitError(`a servers list with more than ${MAX_SERVER_PREFIXES} path prefixes`);
   for (const s of servers) {
     if (!isObj(s) || typeof s.url !== 'string') continue;
-    let urls = [s.url];
+    const pathPart = s.url.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, ''); // the host is never used: its variables are not expanded
+    let urls = [pathPart];
     for (const [name, v] of Object.entries(isObj(s.variables) ? s.variables : {})) {
+      const token = `{${name}}`;
+      if (!pathPart.includes(token)) continue;
       let values = isObj(v) && Array.isArray(v.enum) ? [...new Set(v.enum.filter((x): x is string => typeof x === 'string'))] : [];
       // an open variable that shares its path segment with other text cannot be a whole-segment wildcard: its default
-      if (!values.length && isObj(v) && typeof v.default === 'string' && new RegExp(`[^/]\\{${name.replace(/[^\w-]/g, '')}\\}|\\{${name.replace(/[^\w-]/g, '')}\\}[^/]`).test(s.url.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, ''))) values = [v.default];
-      if (!values.length || !s.url.includes(`{${name}}`) || (out.size + urls.length * values.length) > MAX_SERVER_PREFIXES) continue;
-      urls = urls.flatMap((u) => values.map((val) => u.split(`{${name}}`).join(val)));
+      if (!values.length && isObj(v) && typeof v.default === 'string' && !pathPart.split('/').includes(token)) values = [v.default];
+      if (!values.length) continue; // open, a whole segment: it matches any segment
+      if (urls.length * values.length > MAX_SERVER_PREFIXES) throw tooMany();
+      urls = urls.flatMap((u) => values.map((val) => u.split(token).join(val)));
     }
-    for (const u of urls) { if (out.size < MAX_SERVER_PREFIXES) out.add(serverPath(u)); }
+    for (const u of urls) out.add(serverPath(u));
+    if (out.size > MAX_SERVER_PREFIXES) throw tooMany();
   }
   return out.size ? [...out] : undefined;
 }
@@ -213,7 +219,9 @@ function scanRefs(doc: any, root: unknown, targets: unknown[]) {
       if (!o.$ref.startsWith('#')) throw new RemoteRefError(o.$ref);
       const got = jsonPointer(doc, decodeURIComponent(o.$ref.slice(1)));
       if (!got.found) throw new Error(`unresolved $ref ${o.$ref}`);
-      if (got.value && typeof got.value === 'object' && !listed.has(got.value)) { listed.add(got.value); targets.push(got.value); }
+      // a string or a number is no schema: Ajv would accept every body against it
+      if (typeof got.value !== 'boolean' && (!got.value || typeof got.value !== 'object' || Array.isArray(got.value))) throw new Error(`$ref ${o.$ref.slice(0, 80)} does not point to a schema`);
+      if (typeof got.value === 'object' && !listed.has(got.value)) { listed.add(got.value); targets.push(got.value); }
       stack.push(got.value);
     }
     for (const v of Object.values(o)) stack.push(v);
@@ -228,24 +236,25 @@ function enter(walk: Walk, depth: number) {
   if (depth > MAX_DEPTH) throw new LimitError(`nested more than ${MAX_DEPTH} levels`);
 }
 
-/**
- * OpenAPI 3.0 schema objects -> JSON Schema draft-07, in place on a private copy of the document:
- * `nullable: true` becomes a type union (or an anyOf with null), boolean exclusive bounds become numeric.
- */
 /** Keywords whose values are data, not schemas: never rewritten (an enum of objects, an example payload, a default). */
 const DATA_KEYWORDS = new Set(['enum', 'const', 'default', 'example', 'examples']);
 /** Keywords whose value maps names to schemas or other objects: its keys are names, never keywords. */
 const NAME_MAPS = new Set(['properties', 'patternProperties', 'definitions', '$defs', 'dependentSchemas', 'schemas', 'responses', 'paths',
-  'parameters', 'headers', 'content', 'callbacks', 'links', 'requestBodies', 'securitySchemes', 'encoding', 'variables', 'pathItems', 'webhooks', 'x-fastqa-files']);
+  'parameters', 'headers', 'content', 'callbacks', 'links', 'requestBodies', 'securitySchemes', 'encoding', 'variables', 'pathItems', 'webhooks', 'dependencies']);
+/** A bundled file's top level is a schema when it has schema keywords; otherwise its keys are names (a file of schemas). */
+const SCHEMA_KEYS = ['type', 'properties', 'items', 'allOf', 'anyOf', 'oneOf', '$ref', 'enum', 'required', 'additionalProperties', 'not'];
+const fileIsSchema = (f: object) => SCHEMA_KEYS.some((k) => k in f);
 /**
  * The child objects of a document node that can hold schemas: in a name map every value; otherwise every value except
- * data keywords and vendor extensions (`x-…`, apart from the files a multi-file contract was bundled under).
+ * data keywords and, unless `vendor`, vendor extensions (`x-…`). The files a multi-file contract was bundled under
+ * (`x-fastqa-files`) are always visited, each from its top level.
  */
-function eachChild(o: Record<string, unknown>, nameMap: boolean, fn: (v: unknown, nameMap: boolean) => void) {
+function eachChild(o: Record<string, unknown>, nameMap: boolean, fn: (v: unknown, nameMap: boolean) => void, vendor = false) {
   for (const [k, v] of Object.entries(o)) {
     if (!v || typeof v !== 'object') continue;
     if (nameMap) { fn(v, false); continue; }
-    if (DATA_KEYWORDS.has(k) || (k.startsWith('x-') && k !== 'x-fastqa-files')) continue;
+    if (k === 'x-fastqa-files') { for (const f of Object.values(v)) if (f && typeof f === 'object') fn(f, !fileIsSchema(f)); continue; }
+    if (DATA_KEYWORDS.has(k) || (k.startsWith('x-') && !vendor)) continue;
     fn(v, NAME_MAPS.has(k));
   }
 }
@@ -254,8 +263,9 @@ function eachChild(o: Record<string, unknown>, nameMap: boolean, fn: (v: unknown
  * OpenAPI 3.0 schema objects -> JSON Schema draft-07, in place on a private copy of the document (FQA-41).
  * `nullable: true` (OAS 3.0.3 and later say how): it adds null to the type declared in the same schema; the other
  * constraints keep their meaning, so an `enum` that does not list null still rejects it. Without a type, nullable adds
- * nothing, except on an `allOf` / `anyOf` / `oneOf` / `$ref` wrapper: generators (Swashbuckle, NSwag, Springdoc) write
- * `{nullable: true, allOf: [{$ref}]}` for a nullable reference, so that one accepts null as they mean it (documented).
+ * nothing, except on an `allOf` / `anyOf` / `oneOf` / `$ref` wrapper, typed or not: generators (Swashbuckle, NSwag,
+ * Springdoc) write `{nullable: true, allOf: [{$ref}]}` for a nullable reference, so a wrapper accepts null as they mean
+ * it (documented). An enum without null still decides first.
  * Boolean exclusive bounds become numeric. Data (enum, const, default, examples) and vendor extensions are not touched.
  */
 function convert30(node: unknown, walk: Walk, depth = 1, nameMap = false) {
@@ -390,13 +400,13 @@ function matchOp(spec: Spec, method: string, p: string): Operation | undefined {
 }
 
 /** JSON or YAML by name, then by content (a file that does not start with { or [ is YAML). */
-function parseText(name: string, text: string): unknown {
+function parseText(name: string, text: string): { value: unknown; size: number } {
   const yaml = /\.ya?ml$/i.test(name) || (!/\.json$/i.test(name) && !/^\s*[{[]/.test(text));
-  return yaml ? parseYaml(text) : JSON.parse(text);
+  return yaml ? parseYaml(text) : { value: JSON.parse(text), size: text.length };
 }
 
 /** One file a contract was read from besides its own: where the reference pointed, what it resolved to, which version. */
-interface Dep { path: string; real: string; stamp?: Stamp }
+interface Dep { path: string; real: string; stamp?: Stamp; outside?: true }
 
 /** A $ref whose value does not start with "#" appears in the text (cheap: a contract without one is never walked). */
 const EXTERNAL_REF = /\$ref["']?\s*:\s*["']?(?!#)[^\s"',}]/;
@@ -405,19 +415,26 @@ const BASE_KEYWORDS = ['$id', '$anchor', '$dynamicAnchor', '$dynamicRef', '$recu
 
 /**
  * Local multi-file contracts (FQA-44): every `$ref` to another local file (`schemas/order.yaml#/Order`, relative to the
- * file that contains it) is resolved inside the allowed directories, read once through the same reader and parser
- * (JSON or YAML, the same safety rules), and put into the document under `x-fastqa-files`; the reference becomes an
- * internal pointer. Nothing is inlined, so cycles between files stay references. URLs (any scheme), absolute paths and
- * UNC paths are never read: they stay unresolved ("not evaluated" where used). A local file that is missing, outside
- * the allowed directories, unreadable, not valid, or not addressable by a JSON pointer fragment is unresolved with that
- * reason; one that uses $id or anchors makes the whole contract unusable (it would resolve against the wrong file).
- * Bounded: MAX_REF_FILES files, and all of them together within the one-document size limit and node budget.
+ * file that contains it) is resolved inside the allowed directories (the project root, which holds the fastqa dir),
+ * read once through the same reader and parser (JSON or YAML, the same safety rules), and put into the document under
+ * `x-fastqa-files`; the reference becomes an internal pointer. Nothing is inlined, so cycles between files stay
+ * references. URLs (any scheme), absolute, drive and UNC paths are never read: they stay unresolved ("not evaluated"
+ * where used). A local file that is missing, outside the allowed directories, unreadable, not valid, not an object, or
+ * not addressable by a JSON pointer fragment is unresolved with that reason, read once; one that uses $id or anchors
+ * makes the whole contract unusable (it would resolve against the wrong file). Bounded: MAX_REF_FILES files, 5 MiB of
+ * source and 10 MiB once YAML aliases are expanded for all files together, and the node budget over all of them.
+ * `transient` is set when a file could not be read for a reason that may pass (a lock, a write during the read): the
+ * contract is then not remembered, so the next session reads it again.
  */
-function bundleRefs(doc: Record<string, any>, root: { real: string; base: string }, deps: Dep[], walk: Walk): number {
-  const files = new Map<string, string>([[root.real, '']]); // real path -> pointer of the file in the bundle ('' = root)
+function bundleRefs(doc: Record<string, any>, ctx: { real: string; allowed: string; expanded: number; transient?: boolean }, deps: Dep[], walk: Walk) {
+  const canon = (p: string) => realpathSync.native(p); // one spelling per file, case included
+  const files = new Map<string, string>([[canon(ctx.real), '']]); // real path -> pointer of the file in the bundle ('' = root)
+  const failed = new Map<string, string>(); // real path -> why it cannot be used: read once
+  const listed = new Set<string>();
+  const dep = (d: Dep) => { if (!listed.has(d.path)) { listed.add(d.path); deps.push(d); } };
   const container: Record<string, unknown> = {};
-  let bytes = 0;
-  const pending: Array<{ node: unknown; dir: string; prefix: string }> = [{ node: doc, dir: path.dirname(root.real), prefix: '' }];
+  let bytes = 0; let expanded = ctx.expanded;
+  const pending: Array<{ node: unknown; dir: string; prefix: string }> = [{ node: doc, dir: path.dirname(ctx.real), prefix: '' }];
   const unresolved = (why: string) => `${UNRESOLVED}${why}`;
   const resolve = (ref: string, dir: string, prefix: string): string => {
     if (ref.startsWith('#')) return prefix ? `#${prefix}${ref.slice(1)}` : ref;
@@ -433,31 +450,43 @@ function bundleRefs(doc: Record<string, any>, root: { real: string; base: string
     if (frag && !frag.startsWith('/')) return unresolved(`$ref ${shown}#${frag.slice(0, 40)}: only JSON pointer fragments are supported`);
     const target = path.resolve(dir, local);
     let real: string;
-    try { real = realpathSync(target); } catch { deps.push({ path: target, real: '' }); return unresolved(`$ref file ${shown} not found`); }
-    try { inside(root.base, real); } catch { return unresolved(`$ref file ${shown} is outside the fastqa and project directories`); }
+    try { real = canon(target); } catch { dep({ path: target, real: '' }); return unresolved(`$ref file ${shown} not found`); }
+    try { inside(ctx.allowed, real); } catch { dep({ path: target, real, outside: true }); return unresolved(`$ref file ${shown} is outside the fastqa and project directories`); }
     let at = files.get(real);
     if (at === undefined) {
-      if (files.size > MAX_REF_FILES) throw new LimitError(`more than ${MAX_REF_FILES} referenced files`);
+      const known = failed.get(real);
+      if (known) return unresolved(`$ref file ${shown}: ${known}`);
+      if (files.size + failed.size > MAX_REF_FILES) throw new LimitError(`more than ${MAX_REF_FILES} referenced files`);
+      const fail = (why: string, d: Dep, transient = false) => { failed.set(real, why); dep(d); if (transient) ctx.transient = true; return unresolved(`$ref file ${shown}: ${why}`); };
+      let st: Stats;
+      try { st = statSync(real); } catch (e: any) { return fail(`cannot be read (${String(e?.code ?? 'error')})`, { path: target, real }, true); }
+      if (!st.isFile()) return fail('not a file', { path: target, real, stamp: stampOf(st) });
+      if (st.size > MAX_SPEC_BYTES) return fail(`larger than ${MAX_SPEC_BYTES / 1024 / 1024} MiB`, { path: target, real, stamp: stampOf(st) });
       let read: { text: string; stamp: Stamp } | string;
-      try { read = statSync(real).isFile() ? readStable(real) : 'not a file'; } catch (e: any) { read = `cannot be read (${String(e?.code ?? 'error')})`; }
-      if (typeof read === 'string') { deps.push({ path: target, real }); return unresolved(`$ref file ${shown}: ${read}`); }
+      try { read = readStable(real); } catch (e: any) { read = `cannot be read (${String(e?.code ?? 'error')})`; }
+      if (typeof read === 'string') return fail(read, { path: target, real }, true);
+      const d = { path: target, real, stamp: read.stamp };
+      dep(d);
       bytes += read.stamp.size;
       if (bytes > MAX_SPEC_BYTES) throw new LimitError(`referenced files larger than ${MAX_SPEC_BYTES / 1024 / 1024} MiB together`);
-      deps.push({ path: target, real, stamp: read.stamp });
-      let sub: unknown;
+      let sub: { value: unknown; size: number };
       try { sub = parseText(local, read.text); }
-      catch (e) { return unresolved(`$ref file ${shown}: ${e instanceof SpecFormatError ? e.message : 'not valid JSON'}`); }
+      catch (e) { return fail(e instanceof SpecFormatError ? e.message : e instanceof SyntaxError ? 'not valid JSON' : 'cannot be parsed', d); }
+      expanded += sub.size;
+      if (expanded > 2 * MAX_SPEC_BYTES) throw new LimitError(`the contract and its referenced files expand to more than ${2 * MAX_SPEC_BYTES / 1024 / 1024} MiB together`);
+      if (!isObj(sub.value)) return fail('not a JSON or YAML object', d);
       at = `/x-fastqa-files/f${files.size}`;
       files.set(real, at);
-      container[`f${files.size - 1}`] = sub;
-      pending.push({ node: sub, dir: path.dirname(real), prefix: at });
+      container[`f${files.size - 1}`] = sub.value;
+      pending.push({ node: sub.value, dir: path.dirname(real), prefix: at });
     }
     return `#${at}${frag}`;
   };
-  // every $ref of every file, iteratively; data keywords (examples, enums) are not references
+  // every $ref of every file, iteratively, vendor extensions included; data keywords (examples, enums) are not
+  // references. A bundled file's top level is walked as names unless it is itself a schema.
   while (pending.length) {
     const { node: top, dir, prefix } = pending.pop()!;
-    const stack: Array<[unknown, number, boolean]> = [[top, 1, false]];
+    const stack: Array<[unknown, number, boolean]> = [[top, 1, !!prefix && !fileIsSchema(top as object)]];
     while (stack.length) {
       const [node, depth, nameMap] = stack.pop()!;
       if (!node || typeof node !== 'object') continue;
@@ -468,18 +497,17 @@ function bundleRefs(doc: Record<string, any>, root: { real: string; base: string
         if (prefix && BASE_KEYWORDS.some((k) => typeof o[k] === 'string')) throw new SpecFormatError(`a referenced file uses $id or anchors, which local file references do not support; bundle the contract into one file`);
         if (typeof o.$ref === 'string') o.$ref = resolve(o.$ref, dir, prefix);
       }
-      eachChild(o, nameMap, (v, map) => stack.push([v, depth + 1, map]));
+      eachChild(o, nameMap, (v, map) => stack.push([v, depth + 1, map]), true);
     }
   }
   if (files.size > 1) doc['x-fastqa-files'] = container;
-  return bytes;
 }
 
 /** Turns the text of a contract into a Spec, or the reason it cannot be used. Never returns a partly converted document. */
-function build(c: { origin?: string; spec: string; basePath?: string }, text: string, root: { real: string; base: string }, deps: Dep[]): Spec | string {
-  let doc: any;
+function build(c: { origin?: string; spec: string; basePath?: string }, text: string, root: { real: string; allowed: string; transient?: boolean }, deps: Dep[]): Spec | string {
+  let doc: any; let size = 0;
   try {
-    doc = parseText(c.spec, text);
+    ({ value: doc, size } = parseText(c.spec, text));
   } catch (e: any) {
     if (e instanceof SpecFormatError) return e.message;
     return e instanceof SyntaxError ? 'not valid JSON' : `cannot be parsed (${short(e).slice(0, 60)})`;
@@ -490,7 +518,7 @@ function build(c: { origin?: string; spec: string; basePath?: string }, text: st
   if (swagger ? version !== '2.0' : !/^3\.[012](\.|$)/.test(version)) return UNSUPPORTED;
   const v31 = !swagger && /^3\.[12]/.test(version);
   try {
-    if (EXTERNAL_REF.test(text)) bundleRefs(doc, root, deps, newWalk());
+    if (EXTERNAL_REF.test(text)) { const ctx = { ...root, expanded: size }; bundleRefs(doc, ctx, deps, newWalk()); root.transient = ctx.transient; }
     if (swagger) swaggerNullable(doc, newWalk());
     if (!v31) convert30(doc, newWalk());
     if (swagger) fromSwagger2(doc);
@@ -570,13 +598,17 @@ function readStable(file: string): { text: string; stamp: Stamp } | string {
  */
 const loaded = new Map<string, { stamp: Stamp; result: Spec | string; bytes: number; deps: Dep[] }>();
 
-/** The files a cached contract was read from are the same versions (and a missing one is still missing). */
-function depsUnchanged(deps: Dep[], base: string): boolean {
+/**
+ * The files a cached contract was read from are the same versions: each still resolves to the same file, inside the
+ * allowed directories, with the same stamp; a missing one is still missing; one outside still points outside.
+ */
+function depsUnchanged(deps: Dep[], allowed: string): boolean {
   try {
     for (const d of deps) {
       if (!d.real) { if (existsSync(d.path)) return false; continue; }
-      if (realpathSync(d.path) !== d.real) return false;
-      inside(base, d.real);
+      if (realpathSync.native(d.path) !== d.real) return false;
+      if (d.outside) continue;
+      inside(allowed, d.real);
       if (d.stamp && !sameStamp(d.stamp, stampOf(statSync(d.real)))) return false;
     }
     return true;
@@ -609,8 +641,8 @@ function loadSpec(c: { origin?: string; spec: string; basePath?: string }, baseD
   }
   if (!file) return escaped === bases.length ? 'path is outside the fastqa and project directories' : 'file not found in the fastqa or project directory';
   // checked at every open, cached or not: a link may have been pointed elsewhere since
-  let real: string; let realBase: string;
-  try { realBase = realpathSync(base); real = realpathSync(file); inside(realBase, real); } catch { return 'path resolves outside the allowed directory'; }
+  let real: string; let realBase: string; let allowed: string;
+  try { realBase = realpathSync(base); real = realpathSync(file); inside(realBase, real); allowed = realpathSync.native(path.dirname(baseDir)); } catch { return 'path resolves outside the allowed directory'; }
   const key = JSON.stringify([real, c.spec, c.origin ?? null, c.basePath ?? null]);
   pinned.add(key);
   let read: { text: string; stamp: Stamp } | string;
@@ -619,14 +651,16 @@ function loadSpec(c: { origin?: string; spec: string; basePath?: string }, baseD
     if (!st.isFile()) return 'not a file';
     if (st.size > MAX_SPEC_BYTES) return `larger than ${MAX_SPEC_BYTES / 1024 / 1024} MiB`;
     const hit = loaded.get(key);
-    if (hit && sameStamp(hit.stamp, stampOf(st)) && depsUnchanged(hit.deps, realBase)) { loaded.delete(key); loaded.set(key, hit); return hit.result; }
+    if (hit && sameStamp(hit.stamp, stampOf(st)) && depsUnchanged(hit.deps, allowed)) { loaded.delete(key); loaded.set(key, hit); return hit.result; }
     read = readStable(real);
   } catch (e: any) {
     return `cannot be read (${String(e?.code ?? e?.message ?? e).slice(0, 60)})`;
   }
   if (typeof read === 'string') return read; // not remembered: the next session tries again
   const deps: Dep[] = [];
-  const result = build(c, read.text, { real, base: realBase }, deps);
+  const root: { real: string; allowed: string; transient?: boolean } = { real, allowed };
+  const result = build(c, read.text, root, deps);
+  if (root.transient) return result; // a referenced file could not be read for now: not remembered, read again next session
   const bytes = read.stamp.size + deps.reduce((n, d) => n + (d.stamp?.size ?? 0), 0);
   remember(key, { stamp: read.stamp, result, bytes: typeof result === 'string' ? 0 : bytes, deps }, pinned);
   return result;
@@ -651,18 +685,22 @@ class Checker implements ContractChecker {
     // two contracts matching equally are not guessed between: not evaluated, naming both.
     for (const bound of [true, false]) {
       let best: Hit | undefined; let tie: Spec | undefined; let blocked: Hit | undefined;
+      const cmp = (a: Operation, b: Operation) => a.params - b.params || b.template.length - a.template.length;
       for (const spec of this.specs) {
         if (bound ? spec.origin === undefined || spec.origin !== rec.origin : spec.origin !== undefined || !rec.firstParty) continue;
         const op = matchOp(spec, method, rec.path);
         if (!op) continue;
-        // an unresolved path item stops its own contract's templates; another contract that defines the path still applies
-        if (op.unresolved) { blocked ??= { spec, op, notEvaluated: op.unresolved }; continue; }
-        const d = best ? op.params - best.op.params || best.op.template.length - op.template.length : -1;
+        if (op.unresolved) { if (!blocked || cmp(op, blocked.op) < 0) blocked = { spec, op, notEvaluated: op.unresolved }; continue; }
+        if (best?.spec === spec) continue; // the same contract configured twice is one contract
+        const d = best ? cmp(op, best.op) : -1;
         if (d < 0) { best = { spec, op }; tie = undefined; } else if (d === 0) tie ??= spec;
       }
-      if (best && tie) hit = { ...best, notEvaluated: `matched equally by contracts "${best.spec.label}" and "${tie.label}"; bind each to its origin or basePath` };
-      else hit = best ?? blocked;
-      if (hit) break;
+      // an unresolved path item (its operations are unknown) that is more specific than every operation owns the request:
+      // not evaluated, never checked against a template of another contract; at equal specificity the operation is used
+      if (blocked && (!best || cmp(blocked.op, best.op) < 0)) hit = blocked;
+      else if (best && tie) hit = { ...best, notEvaluated: `matched equally by contracts "${best.spec.label}" and "${tie.label}"; bind each to its origin or basePath` };
+      else hit = best;
+      if (hit) break; // a tier that has a match (or an unresolved path item) decides: a contract bound to the origin first
     }
     this.memo.set(rec, { method: rec.method, path: rec.path, origin: rec.origin, firstParty: rec.firstParty, hit });
     return hit;
