@@ -22,7 +22,7 @@
 
 ---
 
-> **New in 1.0.7.** API contract checks you can trust at scale: a contract is used whole or reported as not checked, never cut · a Swagger file endpoint that returns an HTML error page is caught from its header, without reading the body · a rewritten contract is always picked up, and the shared cache is bounded. 1.0.6 added contracts in YAML and Swagger 2.0. See the [changelog](CHANGELOG.md).
+> **New in 1.0.7.** Results you can take at their word: "clean" covers only what that result observed, an open lead or a check that could not run is always said, and every finding has a specific next check that never retries · API contracts are used whole or reported as not checked, a Swagger file endpoint that returns an HTML error page is caught from its header, and large contracts are matched by index. See the [changelog](CHANGELOG.md).
 
 ## Why FastQA?
 
@@ -89,17 +89,16 @@ FastQA is a browser execution and QA layer for AI agents, built on Playwright. W
 </tr>
 </table>
 
-Two tool calls on the bundled demo shop: `open`, then one `act` with a click and an assertion. This is the real `act` result of 1.0.5 (`node bench/readme-demo.mjs --print`):
+Two tool calls on the bundled demo shop: `open`, then one `act` with a click and an assertion. This is the real `act` result of 1.0.7 (`node bench/readme-demo.mjs --print`):
 
 ```text
-PASSED 2/2 steps in 211ms
-✓ click "Place order" (44ms)
-  ↳ POST /api/notifications 500 13ms · POST /api/orders 201 69ms
-✓ expect_text "Thank you for your order" (2ms)
+PASSED 2/2 steps in 209ms
+✓ click "Place order" (36ms)
+  ↳ POST /api/notifications 500 14ms · POST /api/orders 201 74ms
+✓ expect_text "Thank you for your order" (1ms)
 --- changes ---
 url: http://127.0.0.1:4321/orders?notify=500
 + status "Thank you for your order"
-⚠ 1 JS error(s), 1 failed request(s) so far — call evidence for details
 QA: 1 new candidate finding (highest HIGH) · 2 requests observed · 1/1 assertion passed
   F-001 HIGH NET-5XX POST /api/notifications returned 500 — A-2 click "Place order" (inferred) — E-10
   → leads, not confirmed defects. F-001: the server failed POST /api/notifications; what it should have saved or sent may be missing (not verified); other calls of the same action succeeded (POST /api/orders 201): a partial success. Next: check the resulting state (the record, message or email it should create) without submitting it again
@@ -107,7 +106,7 @@ QA: 1 new candidate finding (highest HIGH) · 2 requests observed · 1/1 asserti
 
 The steps still pass: a finding never changes them unless you run in strict mode. `inferred` means the link to the click is by timing, not proof. The failed call is an observation; a missing notification is a hypothesis, not a confirmed defect. The last line is written by FastQA itself, so the agent can check the resulting state without repeating the submission. To make such a failure fail the test, assert it (`expect_no_errors`, `expect_request`) or use strict mode.
 
-When the failure arrives after the result has been returned, the result says the observation is not complete instead of "clean", and the next result (or `evidence {view:"findings"}`) shows it, marked `late`. An asserted negative test reads `QA: clean · … · 1 expected failure (422 POST /api/orders; asserted, not a lead)`. A clean run costs one line: `QA: clean · 3 requests observed · 2/2 assertions passed`.
+When the failure arrives after the result has been returned, the result says the observation is not complete instead of "clean", and the next result (or `evidence {view:"findings"}`) shows it, marked `late`. An asserted negative test reads `QA: clean · … · 1 expected failure (422 POST /api/orders; asserted, not a lead)`. A clean run costs one line: `QA: clean · 3 requests observed · 2/2 assertions passed`. "Clean" is about that result only: a later quiet batch reads `QA: no new findings · 1 earlier candidate still open (F-001 HIGH)`, and a batch whose checks could not all run says which one and why (`1 check not evaluated (CONTRACT-SCHEMA: response body not available (capture-off))`).
 
 ### The QA feedback loop
 

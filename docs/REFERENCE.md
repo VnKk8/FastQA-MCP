@@ -253,24 +253,23 @@ QA: clean · 4 requests observed
 When something was noticed, even though no step asserted it:
 
 ```
-PASSED 2/2 steps in 323ms
-✓ click "Place order" (38ms)
-  ↳ POST /api/notifications 500 14ms · POST /api/orders 201 66ms
+PASSED 2/2 steps in 209ms
+✓ click "Place order" (36ms)
+  ↳ POST /api/notifications 500 14ms · POST /api/orders 201 74ms
 ✓ expect_text "Thank you for your order" (1ms)
 --- changes ---
 url: http://127.0.0.1:4321/orders?notify=500
 + status "Thank you for your order"
-⚠ 1 JS error(s), 1 failed request(s) so far — call evidence for details
 QA: 1 new candidate finding (highest HIGH) · 2 requests observed · 1/1 assertion passed
-  F-001 HIGH NET-5XX POST /api/notifications returned 500 — A-7 click "Place order" (inferred) — E-21
+  F-001 HIGH NET-5XX POST /api/notifications returned 500 — A-2 click "Place order" (inferred) — E-10
   → leads, not confirmed defects. F-001: the server failed POST /api/notifications; what it should have saved or sent may be missing (not verified); other calls of the same action succeeded (POST /api/orders 201): a partial success. Next: check the resulting state (the record, message or email it should create) without submitting it again
 ```
 
-(Real output from `npm run demo`, page `/orders?notify=500`. The `⚠` line is the 0.3 summary and is unchanged.)
+(Real output of 1.0.7 from `node bench/readme-demo.mjs --print`, page `/orders?notify=500`. Until 1.0.6 a 0.3 line `⚠ 1 JS error(s), 1 failed request(s) so far — call evidence for details` came before the QA line and on every later result; since 1.0.7 it appears only with `FASTQA_QUALITY=off`, because the QA line says the same with ids and does not count asserted negative tests.)
 
 What the pieces mean:
 
-- **The last line explains the most important lead** in plain words, written by fastqa itself (no model): what it may mean, always marked "not verified", and one next check that is safe to run (read-only; never "submit it again"). When the failed call was one of several submissions of its action and the others succeeded, it says so (a partial success). `evidence {finding:"F-001"}` shows the same explanation as `what it may mean` and `safe next check`, and structured content carries it as `explanation`, so text and structured results never disagree.
+- **The last line explains the most important lead** in plain words, written by fastqa itself (no model): what it may mean, always marked "not verified", and one next check that is safe to run: it never asks to submit, click or retry again, never promises that repeating a request is harmless, and names an `evidence` query with the finding's own id only when the result does not already show the fact. Contract findings (`CONTRACT-STATUS`, `-MEDIA`, `-SCHEMA`) are explained from the contract text the finding carries: the documented statuses or types, or where the schema list is. When the failed call was one of several submissions of its action and the others succeeded, it says so (a partial success). `evidence {finding:"F-001"}` shows the same explanation as `what it may mean` and `safe next check`, and structured content carries it as `explanation`, so text and structured results never disagree.
 - **The QA line of `act` says whether anything was verified:** `· 1/1 assertion passed`, `· 1 of 2 assertions failed`, or `· no assertions` when the batch only ran steps. A batch without assertions verifies nothing, whatever else it shows.
 - **Steps and assertions keep their own result.** `PASSED 2/2` is about the steps. A finding never changes it in the default mode.
 - **A finding is a candidate.** It is a lead to verify, not a confirmed defect. Severity is an impact estimate; confidence is how strong the evidence is.
@@ -282,7 +281,8 @@ What the pieces mean:
   The decision is made when the request **starts**. A response that arrives while a later step runs still belongs to the action that started it.
 - **Late findings.** A response can arrive after its batch returned. The finding then shows up in the next result, under its original id, marked `late`. Until then the QA line says `coverage partial (1 pending)`.
 - **Coverage** is `complete`, `partial` (requests still pending, or events dropped by the retention budget) or `disabled`. It describes what the browser showed in this session. Backend-only traffic, service workers and WebSockets are not covered, and it is never a statement about the whole product.
-- A finding is listed when it is new. If it happens again in a later batch it is listed again as `known finding seen again`, with its count (`×2 (again)`), so a repeated failure never reads as "clean". A batch in which nothing happened is clean. At most 3 are listed inline; the rest are in `evidence`.
+- A finding is listed when it is new. If it happens again in a later batch it is listed again as `known finding seen again`, with its count (`×2 (again)`), so a repeated failure never reads as "clean". Among leads of the same severity, one not shown before is listed first (it gets the explanation line). At most 3 are listed inline; the rest are in `evidence`.
+- **"Clean" is about that result only.** `QA: clean` means: nothing found in what this result observed, coverage complete, every applicable check ran and no assertion failed. Otherwise the line says which part is missing: `QA: no new findings · 1 earlier candidate still open (F-001 HIGH)` (a quiet batch while an earlier lead is open: it is never called resolved), `QA: no findings in the checks that ran · … · 1 check not evaluated (CONTRACT-SCHEMA: response body not available (capture-off))` (a check that could not run in this batch, with the reason; earlier ones stay in `evidence {view:"summary"}`), `QA: no findings` next to a failed assertion, or `QA: no findings so far` while requests are pending. A route that no configured contract describes is outside the contracts, not a missing check. Structured content keeps its fields: `status: "clean"` has the same per-result meaning, and `rulesNotEvaluated` still counts the whole session.
 
 ### Rules
 
@@ -515,16 +515,15 @@ verified assertions, candidate findings with lane or session id, expected failur
 coverage limits and what it did not test.
 ```
 
-A subagent's report can follow this shape (the parent counts assertions, not tool calls, and keeps candidates apart from verified results):
+A subagent's report can follow this shape (the parent counts assertions, not tool calls, and keeps candidates apart from verified results). It is a reporting convention, not a tool or a schema: leave out a field that is not known instead of guessing, and qualify finding ids with the session, because `F-002` alone is not unique across lanes:
 
 ```text
-Mission: required fields and amount boundaries
-Lane: invoice-validation · session S-1f2e3d4c
-Verdict: 4/4 assertions passed; 1 candidate to investigate
-Verified: a missing number and a negative amount are rejected (HTTP 422, expected); the lower boundary is accepted
-Candidate: S-1f2e3d4c/F-002 — the server accepted an amount the page refused
-Evidence: A-6, R-14; next safe check: read the invoice list, do not submit again
-Not tested: upper boundary on the server, permissions
+Mission: required fields and amount boundaries | lane: invoice-validation | session: S-1f2e3d4c
+Scope: invalid inputs on create, test account B
+Verified: 4/4 assertions (a missing number and a negative amount are rejected with 422, as expected; the lower boundary is accepted)
+Leads: S-1f2e3d4c/F-002 new: the server accepted an amount the page refused (A-6, R-14)
+Unknown: whether that invoice was stored; the upper boundary on the server; permissions not tested
+Next: read the invoice list if that is authorized; do not submit again
 ```
 
 Whether subagents really run at the same time depends on the client: some send one MCP call at a time over a shared connection. Lanes then still keep the sessions apart, and separate server processes (each with its own `FASTQA_DIR` or a shared one) give real parallelism.
