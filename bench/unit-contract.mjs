@@ -165,7 +165,10 @@ test('OpenAPI 3.0 nullable is honoured', () => {
     },
   }, { components: { schemas: { Owner: { type: 'object', required: ['id'], properties: { id: { type: 'integer' } } } } } }));
   const r = rec('GET', '/thing', 200);
-  assert.deepEqual(checker.checkBody(r, { note: null, status: null, owner: null, strict: 'x', price: 0.5 }).issues, []);
+  assert.deepEqual(checker.checkBody(r, { note: null, owner: null, strict: 'x', price: 0.5 }).issues, []);
+  // 1.0.7 (FQA-41): OAS 3.0.3 — nullable adds null to the type, but an enum that does not list null still rejects it.
+  // 1.0.6 added null to the enum, which let `status: null` pass although the contract allows only "a" or "b".
+  assert.match(checker.checkBody(r, { status: null }).issues[0].message, /\/status must be equal to one of the allowed values/);
   assert.deepEqual(checker.checkBody(r, { note: 'hi', status: 'a', owner: { id: 3 } }).issues, []);
   assert.match(checker.checkBody(r, { strict: null }).issues[0].message, /\/strict must be string \(is null\)/);
   assert.match(checker.checkBody(r, { note: 5 }).issues[0].message, /\/note must be string,null \(is integer\)/);
@@ -241,8 +244,9 @@ test('no matching operation is "not evaluated", never a mismatch', () => {
 test('a remote $ref is not resolved and not fetched', () => {
   const remote = one(doc({ type: 'object', properties: { a: { $ref: 'https://schemas.example.test/a.json' } } })).checker;
   assert.deepEqual(remote.checkBody(rec('GET', '/thing', 200), { a: 1 }), { matched: true, issues: [], notEvaluated: 'remote $ref is not resolved' });
+  // 1.0.7 (FQA-44): a relative file is a local reference: resolved when it exists, otherwise not evaluated with the reason
   const file = one(doc({ $ref: 'other.json#/Thing' })).checker;
-  assert.equal(file.checkBody(rec('GET', '/thing', 200), {}).notEvaluated, 'remote $ref is not resolved');
+  assert.equal(file.checkBody(rec('GET', '/thing', 200), {}).notEvaluated, '$ref file other.json not found');
   // a remote ref hidden behind a local one, and a response object behind a remote ref
   const nested = one(doc({ $ref: '#/components/schemas/A' }, { components: { schemas: { A: { type: 'object', properties: { b: { $ref: 'http://x.test/b.json' } } } } } })).checker;
   assert.equal(nested.checkBody(rec('GET', '/thing', 200), {}).notEvaluated, 'remote $ref is not resolved');
@@ -299,8 +303,8 @@ test('unusable documents give a warning and no crash', () => {
   assert.match(loadContracts([{ spec: 'empty.yml' }], base).warnings[0], /^contract "empty\.yml": no operations found/);
   // nothing usable at all: no checker, no throw
   assert.deepEqual(loadContracts([{ spec: 'bad.yaml' }], base).checker, undefined);
-  assert.deepEqual(loadContracts([], base), { warnings: [] });
-  assert.deepEqual(loadContracts(undefined, base), { warnings: [] });
+  assert.deepEqual(loadContracts([], base), { warnings: [], unavailable: [] });
+  assert.deepEqual(loadContracts(undefined, base), { warnings: [], unavailable: [] });
 });
 
 test('a document larger than 5 MiB is skipped', () => {
@@ -423,7 +427,7 @@ test('Swagger 2.0: basePath, produces, x-nullable, shared responses and file res
       },
       '/report': { get: { produces: ['application/pdf'], responses: { 200: { description: 'a pdf', schema: { type: 'file' } }, 404: { $ref: '#/responses/NotFound' } } } },
       '/legacy': { get: { produces: [], responses: { 200: { description: 'any type', schema: { type: 'object', required: ['ok'] } } } } },
-      '/remote': { get: { responses: { 200: { $ref: 'other.yaml#/responses/Ok' } } } },
+      '/remote': { get: { responses: { 200: { $ref: 'https://specs.example.test/other.yaml#/responses/Ok' } } } },
     },
     responses: { NotFound: { description: 'missing', schema: { $ref: '#/definitions/Error' } } },
     definitions: {

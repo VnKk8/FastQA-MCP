@@ -52,7 +52,8 @@ const newDir = (p) => mkdtempSync(path.join(tmpdir(), p));
   let out = await call('act', { steps: place });
   has('strict act: steps keep their own result, the policy outcome is separate', out, /^PASSED 2\/2 steps/, 'QA policy (strict): FAILED — 1 finding(s) at or above "high"');
   out = await call('act', { steps: [{ do: 'expect_text', value: 'Thank you' }] });
-  has('strict act: a clean batch passes the policy', out, 'QA: clean', 'QA policy (strict): passed');
+  // 1.0.7 (FQA-34): quiet is not clean while the earlier lead is open; the interactive strict outcome is unchanged
+  has('strict act: a quiet batch passes the policy and keeps the earlier lead in view', out, 'QA: no new findings · 1 earlier candidate still open (F-001 HIGH)', 'QA policy (strict): passed');
   await call('open', { url: `${base}/orders?notify=500&notifyDelay=4200`, fresh: true });
   out = await call('act', { steps: place });
   has('strict act: provisional while a request is still pending (no retroactive verdict)', out, /QA policy \(strict\): provisional — 1 request\(s\) still pending/);
@@ -140,10 +141,15 @@ const newDir = (p) => mkdtempSync(path.join(tmpdir(), p));
   };
   const s = await connect({ dir, config: { quality, capture: { payloads: 'json', allowedOrigins: [base] } } });
   const { call } = s;
-  await call('open', { url: `${base}/orders?notify=off`, fresh: true });
+  const opened = await call('open', { url: `${base}/orders?notify=off`, fresh: true });
   let out = await call('act', { steps: place });
-  has('contract: a documented response that matches is clean', out, 'QA: clean');
+  lacks('contract: a documented response that matches is no finding', out, /F-\d{3} \w+ CONTRACT-/);
   check('contract: an unusable document is a warning, the session goes on', /contract "contracts\/missing\.json"/.test(s.stderr.join('')), s.stderr.join(''));
+  // a gap of the whole session: the first result gives the reason, every later one names it, none says "clean"
+  has('contract: an unusable document is said in the QA line, not only on stderr', opened, /QA: no findings in the checks that ran .*1 check not evaluated \(CONTRACT:contracts\/missing\.json: not loaded \(file not found in the fastqa or project directory\)\)/);
+  has('contract: ...and in every later result of the session, never "clean" while it is missing', out, /QA: no findings in the checks that ran .*1 check not evaluated \(CONTRACT:contracts\/missing\.json, this session\)/);
+  out = await call('evidence', { view: 'summary' });
+  has('contract: the evidence names the unusable document and why it is not checked', out, /CONTRACT:contracts\/missing\.json — not loaded \(file not found in the fastqa or project directory\)/);
   await call('open', { url: `${base}/orders?notify=off&order=contract`, fresh: true });
   out = await call('act', { steps: place });
   has('contract: schema mismatch is a candidate that names paths and types, not values', out, /MEDIUM CONTRACT-SCHEMA POST \/api\/orders: response body does not match the schema: .*\/orderId must be string/, '/total must be number');
@@ -170,7 +176,8 @@ const newDir = (p) => mkdtempSync(path.join(tmpdir(), p));
   const n = await connect({ dir });
   await n.call('open', { url: `${base}/orders?notify=off&order=contract`, fresh: true });
   out = await n.call('act', { steps: place });
-  lacks('contract without capture: no schema finding is invented', out, 'CONTRACT-SCHEMA');
+  lacks('contract without capture: no schema finding is invented', out, /F-\d{3} \w+ CONTRACT-SCHEMA/, 'QA: clean');
+  has('contract without capture: the result says the schema was not checked, and why', out, 'QA: no findings in the checks that ran', '1 check not evaluated (CONTRACT-SCHEMA: response body not available (capture-off))');
   out = await n.call('evidence', { view: 'summary' });
   has('contract without capture: recorded as not evaluated', out, /not evaluated: CONTRACT-SCHEMA — response body not available \(capture-off\)/);
   await n.close();
@@ -181,6 +188,24 @@ const newDir = (p) => mkdtempSync(path.join(tmpdir(), p));
   out = await d.call('act', { steps: [...place, { do: 'click', target: 'Load history' }, { do: 'expect_text', value: 'History loaded' }] });
   has('defaults: slow, contract and state rules are off', out, 'QA: clean');
   await d.close();
+
+  // a Swagger 2.0 file response: its declared media type is checked from the header alone, the body is never read
+  const iv = newDir('fq-pol-4i-');
+  mkdirSync(path.join(iv, 'contracts'), { recursive: true });
+  writeFileSync(path.join(iv, 'contracts', 'invoice.yaml'), [
+    'swagger: "2.0"', 'info: {title: invoices, version: "1"}', 'produces: [application/json]', 'paths:', '  /api/invoice:', '    get:',
+    '      produces: [application/pdf]', '      responses:', '        200: {description: the invoice, schema: {type: file}}', ''].join('\n'));
+  const download = [{ do: 'click', target: 'Download invoice' }, { do: 'expect_text', value: 'Invoice ready' }];
+  const v = await connect({ dir: iv, config: { quality: { contracts: [{ spec: 'contracts/invoice.yaml' }] }, capture: { payloads: 'json', allowedOrigins: [base] } } });
+  await v.call('open', { url: `${base}/invoices?as=html`, fresh: true });
+  out = await v.call('act', { steps: download });
+  has('Swagger file response: an HTML error page instead of the PDF is a media candidate', out, /LOW CONTRACT-MEDIA GET \/api\/invoice: media type text\/html is not documented for status 200/);
+  out = await v.call('evidence', { view: 'summary' });
+  has('Swagger file response: the media check read no body', out, /payloads: capture json · 0 captured/);
+  await v.call('open', { url: `${base}/invoices`, fresh: true });
+  out = await v.call('act', { steps: download });
+  lacks('Swagger file response: the declared PDF is clean', out, 'CONTRACT-MEDIA');
+  await v.close();
 }
 
 // ---------------------------------------------------------------- 5. baselines: recorded explicitly, compared only with enough samples

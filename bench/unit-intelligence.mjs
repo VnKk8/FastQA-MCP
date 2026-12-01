@@ -12,13 +12,13 @@ const { oneLine, quoted } = await import('../dist/util/text.js');
 const { bodyKeyOf, BODY_HASH_MAX } = await import('../dist/observation/observer.js');
 const fx = await import('../dist/quality/effects.js');
 const { explain, relationOf } = await import('../dist/quality/explain.js');
-const { assertionNote } = await import('../dist/quality/summary.js');
+const { assertionNote, presentationOrder } = await import('../dist/quality/summary.js');
 const { parseFields, formIdeas, renderFormIdeas, MAX_IDEAS } = await import('../dist/forms.js');
 const { judgeBackend, judgeUi, permissionText, renderMatrix } = await import('../dist/permissions.js');
 const bl = await import('../dist/quality/baseline.js');
 const { DiscoveryGraph, mergeDiscovery, renderDiscovery } = await import('../dist/discovery/graph.js');
 const { identityOf, DESTRUCTIVE } = await import('../dist/session.js');
-const { RULES } = await import('../dist/quality/engine.js');
+const { RULES, byImportance } = await import('../dist/quality/engine.js');
 const { AGENT_GUIDE } = await import('../dist/guide.js');
 
 // ---------------------------------------------------------------------------------------------------- fixtures
@@ -168,7 +168,59 @@ test('explanations: every rule has impact and a safe next check; association is 
   assert.match(relationOf({ actionId: 'A-2', confidence: 'inferred', reason: '' }, describe), /^likely from A-2 click "Save" \(by timing, not proven\)$/);
   assert.match(relationOf({ confidence: 'unattributed', reason: '' }, describe), /not tied to any action/);
   assert.match(relationOf({ candidateActionIds: ['A-1', 'A-2'], confidence: 'ambiguous', reason: '' }, () => 'A-1 x or A-2 y (ambiguous)'), /could be from .*not attributed/);
-  assert.match(explain({ ruleId: 'NET-5XX', association: { confidence: 'inferred', reason: '' }, endpoint: { method: 'GET', route: '/api/x', origin: 'o' }, requestIds: [] }, describe).next, /reading it again is safe/);
+  // 1.0.7 (FQA-37): a GET is never promised to be harmless to repeat; the next check looks at what is already there
+  const read5xx = explain({ ruleId: 'NET-5XX', association: { confidence: 'inferred', reason: '' }, endpoint: { method: 'GET', route: '/api/x', origin: 'o' }, requestIds: [] }, describe).next;
+  assert.doesNotMatch(read5xx, /is safe|harmless/);
+  assert.match(read5xx, /snapshot/);
+});
+
+test('explanations (FQA-33/37): every rule, read and write, every attribution: deterministic, scoped, never a retry', () => {
+  const describe = (a) => `A-2 click "Save" (${a.confidence})`;
+  const assoc = [{ actionId: 'A-2', confidence: 'direct', reason: '' }, { actionId: 'A-2', confidence: 'inferred', reason: '' }, { candidateActionIds: ['A-1', 'A-2'], confidence: 'ambiguous', reason: '' }, { confidence: 'unattributed', reason: '' }];
+  const contract = { 'CONTRACT-STATUS': ['one of 201, 422 (documented for POST /api/x)', 'HTTP 202'], 'CONTRACT-MEDIA': ['one of application/pdf', 'text/html'], 'CONTRACT-SCHEMA': ['a body matching the documented schema of POST /api/x 201', '2 schema violation(s): /id type'] };
+  for (const r of RULES) for (const method of ['GET', 'POST', 'DELETE']) for (const a of assoc) {
+    const [expected, actual] = contract[r.id] ?? ['', ''];
+    const f = { id: 'F-007', ruleId: r.id, association: a, endpoint: { method, route: '/api/x', origin: 'o' }, requestIds: [], expected, actual: actual || 'x' };
+    const e = explain(f, describe);
+    assert.deepEqual(explain(f, describe), e, `${r.id}: deterministic`);
+    assert.ok(e.impact.length > 10 && e.next.length > 10, r.id);
+    // never a retry, a second click or a promise that repeating is harmless: once the negated parts ("do not …",
+    // "without …", "never …") are removed, nothing is left that does something again
+    const positive = e.next.replace(/\b(do not|don't|without|never)\b[^.;:]*/gi, '');
+    assert.doesNotMatch(positive, /\bagain\b|\bretry|\btrying\b|harmless|is safe/i, `${r.id} ${method}: ${e.next}`);
+    if (method !== 'GET') assert.doesNotMatch(e.next, /--repeat|repeat the (flow|journey)/i, `${r.id} ${method}: a write is never repeated to measure it`);
+    // an evidence hint names this finding, never a placeholder
+    assert.doesNotMatch(`${e.impact} ${e.next}`, /\{finding\}|F-…/, `${r.id}: ${e.next}`);
+    // a possible effect is never stated as a fact: an impact that names one carries its uncertainty
+    if (/missing|duplicate|inconsistent|misbehave|mishandle|fail to read|not have completed|stale|incomplete|wait forever/.test(e.impact)) {
+      assert.match(e.impact, /not verified|\bmay\b|\bmight\b|\bcan\b|unknown/, `${r.id}: ${e.impact}`);
+    }
+    // a write is never followed by "send it again"; its next check never resubmits
+    if (method !== 'GET' && /^(NET-5XX|NET-FAIL|CONTRACT-STATUS|CONTRACT-SCHEMA)$/.test(r.id)) assert.doesNotMatch(e.next, /reload/, `${r.id} ${method}`);
+  }
+  // contract findings explain themselves from the contract text the finding carries, and need no body for media
+  const ex = (id) => explain({ id: 'F-003', ruleId: id, association: assoc[1], endpoint: { method: 'POST', route: '/api/x', origin: 'o' }, requestIds: [], expected: (contract[id] ?? [''])[0], actual: (contract[id] ?? ['', 'x'])[1] }, describe);
+  assert.match(ex('CONTRACT-STATUS').next, /documented statuses \(201, 422\) and/);
+  assert.match(ex('CONTRACT-STATUS').next, /without submitting it again/);
+  assert.match(ex('CONTRACT-MEDIA').next, /received text\/html with the documented application\/pdf: the header is enough, no body needs to be read/);
+  assert.match(ex('CONTRACT-SCHEMA').next, /evidence \{finding:"F-003"\} lists every violation/);
+  assert.match(ex('NET-FAIL').next, /do not send it again to find out/);
+  assert.match(ex('DEAD-CLICK').next, /do not click it again to find out/);
+});
+
+test('presentation order (FQA-35): severity first; a new lead before a known one of the same severity; stable; input untouched', () => {
+  const f = (id, severity, confidence, firstSequence) => ({ id, severity, confidence, firstSequence });
+  const old = f('F-001', 'medium', 'high', 1); const fresh = f('F-002', 'medium', 'medium', 9); const loud = f('F-003', 'high', 'low', 12); const info = f('F-004', 'low', 'high', 2);
+  const input = [old, fresh, loud, info];
+  const again = new Set(['F-001']);
+  assert.deepEqual(presentationOrder(input, again).map((x) => x.id), ['F-003', 'F-002', 'F-001', 'F-004']);
+  assert.deepEqual(input.map((x) => x.id), ['F-001', 'F-002', 'F-003', 'F-004']); // not mutated
+  // nothing recurring: exactly byImportance (severity, confidence, first seen)
+  assert.deepEqual(presentationOrder(input, new Set()).map((x) => x.id), [...input].sort(byImportance).map((x) => x.id));
+  // a recurring high still comes before a new medium: severity is never traded for novelty
+  assert.deepEqual(presentationOrder([fresh, f('F-005', 'high', 'low', 1)], new Set(['F-005'])).map((x) => x.id), ['F-005', 'F-002']);
+  // deterministic for equal inputs
+  assert.deepEqual(presentationOrder(input, again), presentationOrder([...input].reverse(), again));
 });
 
 test('assertion note: steps without assertions are said to verify nothing', () => {

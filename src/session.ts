@@ -1,4 +1,4 @@
-import { chromium, devices, type Browser, type BrowserContext, type Page, type Locator, type Frame, type FrameLocator } from 'playwright';
+import type { Browser, BrowserContext, Page, Locator, Frame, FrameLocator } from 'playwright';
 import { snapshotInPage, domSettleInPage, deepTextInPage, iframeInfoInPage, type SnapItem } from './snapshot.js';
 import { loadConfig, type Config, type Mode } from './config.js';
 import { Observer } from './observation/observer.js';
@@ -192,7 +192,7 @@ export class Session {
       const tls = { ignoreHTTPSErrors: this.cfg.browser.ignoreHTTPSErrors };
       this.context = this.browser.contexts()[0] && env.FASTQA_CDP_URL
         ? this.browser.contexts()[0]
-        : await this.browser.newContext(this.device ? { ...deviceProfile(this.device), ...tls } : { viewport: { width: w, height: h }, ...tls });
+        : await this.browser.newContext(this.device ? { ...deviceProfile((await playwright()).devices, this.device), ...tls } : { viewport: { width: w, height: h }, ...tls });
       this.context.setDefaultTimeout(DEFAULT_TIMEOUT);
       this.obs = new Observer(this.cfg, this.redactor);
       this.obs.environment.browser = `chromium ${this.browser.version()}`;
@@ -1112,7 +1112,7 @@ export function within(p: Promise<unknown>, ms: number): Promise<boolean> {
   });
 }
 
-function deviceProfile(name: string) {
+function deviceProfile(devices: typeof import('playwright').devices, name: string) {
   const key = Object.keys(devices).find((k) => k.toLowerCase() === name.toLowerCase());
   if (!key) throw new Error(`Unknown device "${name}". Examples: "iPhone 13", "Pixel 7", "iPad Mini", "Galaxy S9+".`);
   const { defaultBrowserType, ...profile } = devices[key] as any;
@@ -1132,7 +1132,16 @@ export async function closeBrowser(b: Browser | undefined, o: { maxMs?: number; 
   return exited ? 'closed' : 'pending';
 }
 
+let pw: Promise<typeof import('playwright')> | undefined;
+/**
+ * Playwright, loaded when first needed (FQA-50): it is most of the server's start time (about 0.6 s here), and the
+ * handshake does not need it. The server starts loading it once the client has listed the tools (see index.ts), while
+ * the model is still thinking, so the first open usually finds it loaded. One load per process, shared by every lane.
+ */
+export const playwright = () => (pw ??= import('playwright').catch((e) => { pw = undefined; throw e; })); // a failed load is tried again
+
 export async function launch(): Promise<Browser> {
+  const { chromium } = await playwright();
   if (env.FASTQA_CDP_URL) return chromium.connectOverCDP(env.FASTQA_CDP_URL);
   const headless = !/^(1|true|yes)$/i.test(env.FASTQA_HEADED || '');
   const args = ['--disable-dev-shm-usage', '--no-first-run', '--disable-extensions'];

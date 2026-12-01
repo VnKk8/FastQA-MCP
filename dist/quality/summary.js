@@ -1,8 +1,36 @@
 import { sevRank } from '../observation/types.js';
-import { byImportance } from './engine.js';
+import { byImportance, topTwo } from './engine.js';
 import { explain } from './explain.js';
 import { partialSuccess } from './effects.js';
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+/**
+ * FQA-45: the other shown findings tied to the same action as the top lead, directly or by timing (never an ambiguous or
+ * unattributed one): one check may explain them together. "same request" marks the ones that share a request with the
+ * top lead; "by timing" says when a link is inferred. A hint for the order of investigation, never a claim of a common
+ * cause; every finding stays.
+ */
+export function relatedNote(inline) {
+    const [top, ...rest] = inline;
+    const tied = (f) => f.association.confidence === 'direct' || f.association.confidence === 'inferred';
+    const action = top?.association.actionId;
+    if (!action || !tied(top))
+        return '';
+    const same = rest.filter((f) => f.association.actionId === action && tied(f));
+    if (!same.length)
+        return '';
+    const names = same.map((f) => `${f.id}${f.requestIds.some((r) => top.requestIds.includes(r)) ? ' (same request)' : ''}`);
+    const timing = [top, ...same].some((f) => f.association.confidence === 'inferred') ? ', by timing' : '';
+    return `. ${names.join(', ')} ${same.length === 1 ? 'is' : 'are'} tied to the same action (${action}${timing}): possibly one failure, cause not proven`;
+}
+/**
+ * The order a result shows its findings in (FQA-35): severity first, so a severe lead is never behind a lesser one; then
+ * a lead not shown before ahead of a known one of the same severity, because the first one gets the "Next:" check and
+ * the known one was explained already; then byImportance (confidence, first seen). Presentation only: storage, policy
+ * and evidence keep byImportance. A new array; the input is not changed.
+ */
+export function presentationOrder(findings, again) {
+    return [...findings].sort((a, b) => sevRank(b.severity) - sevRank(a.severity) || Number(again.has(a.id)) - Number(again.has(b.id)) || byImportance(a, b));
+}
 export function findingLine(obs, f, again = false) {
     const where = `${f.late ? 'late · ' : ''}${obs.actions.describe(f.association)}`;
     const title = f.title.length > 160 ? f.title.slice(0, 159) + '…' : f.title;
@@ -47,10 +75,10 @@ export function summarize(obs, o = {}) {
         const policy = { outcome: 'not_enforced', failing: [], reasons: [] };
         return { policy, fresh: [], text: '', block: { status: 'not_evaluated', policyOutcome: 'not_enforced', coverage: 'disabled', observedRequests: 0, pendingRequests: 0, droppedEvents: 0, newCount: 0, recurringCount: 0, moreAvailable: false, infoCount: 0, rulesNotEvaluated: 0, findings: [] } };
     }
-    const { fresh, recurring, expected } = q.takeNew();
+    const { fresh, recurring, expected, earlier: open } = q.takeNew();
     const again = new Set(recurring.map((f) => f.id));
     const visible = (f) => sevRank(f.severity) >= sevRank('low');
-    const shown = [...fresh, ...recurring].filter(visible).sort(byImportance);
+    const shown = presentationOrder([...fresh, ...recurring].filter(visible), again);
     const info = fresh.length + recurring.length - shown.length;
     const inline = shown.slice(0, obs.cfg.inlineFindings);
     const observed = obs.stats.tracked - (o.requestsBefore ?? 0);
@@ -79,10 +107,27 @@ export function summarize(obs, o = {}) {
     }
     if (info)
         tail.push(`${info} info`);
-    if (q.notEvaluated.size)
-        tail.push(`${plural(q.notEvaluated.size, 'rule')} not evaluated`);
+    // checks that could not run (a body not captured in this result, a contract not loaded for the whole session): never
+    // counted as passed. A route that no contract describes is not a gap. Earlier ones stay in evidence {view:"summary"}.
+    const { items: skipped, dropped: skipsLost } = q.takeSkipped();
+    const nSkipped = skipped.length + skipsLost;
+    if (nSkipped) {
+        const first = skipped[0];
+        const what = first ? (first.repeat ? `${first.id}, this session` : `${first.id}: ${first.reason}`) : 'over the limit of recorded checks';
+        tail.push(`${plural(nSkipped, 'check')} not evaluated (${what}${nSkipped > 1 ? `; +${nSkipped - 1} more` : ''})`);
+    }
+    const lost = q.takeDropped();
     if (q.findingsDropped)
-        tail.push(`${q.findingsDropped} findings over the limit not kept`);
+        tail.push(`${q.findingsDropped} findings over the limit not kept${lost ? ` (${lost} in this result)` : ''}`);
+    // failures no rule judges (third-party responses of 400 or more, blocked third-party requests): said when new
+    const tp = obs.stats.thirdPartyFailed - q.thirdPartyShown;
+    q.thirdPartyShown = obs.stats.thirdPartyFailed;
+    if (tp > 0)
+        tail.push(`${plural(tp, 'third-party request')} failed (not judged)`);
+    // a quiet result is clean only in its own scope: leads shown earlier that are still open are said, never dropped
+    const earlier = shown.length ? { count: 0, top: [] } : { count: open.length, top: topTwo(open) };
+    if (earlier.count)
+        tail.unshift(`${plural(earlier.count, 'earlier candidate')} still open (${earlier.top.map((f) => `${f.id} ${f.severity.toUpperCase()}`).join(', ')}${earlier.count > 2 ? `, +${earlier.count - 2}` : ''})`);
     const lines = [];
     const asserted = assertionNote(o.assertions);
     if (shown.length) {
@@ -95,11 +140,15 @@ export function summarize(obs, o = {}) {
         // one specific, safe next check for the most important lead, instead of a generic instruction
         const top = inline[0] ? why.get(inline[0].id) : undefined;
         lines.push(top
-            ? `  → leads, not confirmed defects. ${inline[0].id}: ${top.impact}. Next: ${top.next}`
+            ? `  → leads, not confirmed defects. ${inline[0].id}: ${top.impact}. Next: ${top.next}${relatedNote(inline)}`
             : '  → leads, not confirmed defects: check them with evidence {view:"findings"} before reporting success');
     }
     else {
-        lines.push(`QA: ${state === 'partial' ? 'no findings so far' : 'clean'} · ${tail.join(' · ')}${asserted}`);
+        // "clean" only when nothing qualifies it: complete coverage, no open lead, every applicable check ran, every finding
+        // kept, no failed step or assertion
+        const head = state === 'partial' ? 'no findings so far' : earlier.count ? 'no new findings' : nSkipped ? 'no findings in the checks that ran'
+            : lost ? 'no findings kept' : o.assertions?.failed || o.assertions?.notRun ? 'no findings' : 'clean';
+        lines.push(`QA: ${head} · ${tail.join(' · ')}${asserted}`);
     }
     if (policy.outcome === 'failed')
         lines.push(`QA policy (strict): FAILED — ${policy.reasons.join('; ')}`);

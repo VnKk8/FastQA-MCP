@@ -99,7 +99,8 @@ export class Observer {
   private capturedBytes = 0;
   readonly firstParty = new Set<string>();
   private siblings = true;
-  readonly stats = { requests: 0, tracked: 0, firstParty: 0, thirdParty: 0, bodiesCaptured: 0, bodiesSkipped: 0, consoleErrors: 0, pageErrors: 0 };
+  /** thirdPartyFailed: third-party responses of 400 or more and transport failures (not aborts); no rule judges them */
+  readonly stats = { requests: 0, tracked: 0, firstParty: 0, thirdParty: 0, thirdPartyFailed: 0, bodiesCaptured: 0, bodiesSkipped: 0, consoleErrors: 0, pageErrors: 0 };
   readonly sinks: ObserverSink[] = [];
   /** a fingerprint of each submission (method, URL, body hash), never the body: kept out of the record and its exports */
   private bodyKeys = new WeakMap<RequestRecord, string>();
@@ -261,6 +262,7 @@ export class Observer {
     const rec = this.byReq.get(res.request());
     if (!rec || this.disposed) return rec;
     rec.status = res.status(); rec.responseMs = this.now();
+    if (!rec.firstParty && rec.status >= 400 && !/favicon/.test(rec.url)) this.stats.thirdPartyFailed++;
     const h = res.headers();
     rec.contentType = h['content-type']?.split(';')[0].trim();
     for (const name of TRACE_HEADERS) if (h[name]) { rec.traceId = this.redactor.text(h[name]).slice(0, 80); break; }
@@ -294,6 +296,7 @@ export class Observer {
     if (!rec || this.disposed) return rec;
     rec.failure = req.failure()?.errorText ?? 'failed'; rec.endedMs = this.now();
     rec.aborted = /ERR_ABORTED/.test(rec.failure);
+    if (!rec.firstParty && !rec.aborted) this.stats.thirdPartyFailed++;
     this.settle(rec);
     // An abort is only called "navigation noise" when there is evidence: the page navigated or closed after the request started.
     const navigated = (this.lastNav.get(rec.pageId ?? '') ?? -1) >= rec.startedMs || page.isClosed();

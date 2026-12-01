@@ -15,25 +15,29 @@ export function explain(f, describe) {
     const call = ep ? `${ep.method} ${ep.route}` : 'the call';
     const write = !!ep && !READ.test(ep.method);
     const noResubmit = 'without submitting it again';
+    /** the existing query for this finding, with its id (the caller passes its lane too, as on every call) */
+    const ev = (details = false) => `evidence {finding:"${f.id ?? 'F-…'}"${details ? ', details:true' : ''}}`;
     switch (f.ruleId) {
         case 'NET-5XX':
             return write
                 ? { relation, impact: `the server failed ${call}; what it should have saved or sent may be missing (not verified)`, next: `check the resulting state (the record, message or email it should create) ${noResubmit}` }
-                : { relation, impact: `the server failed to deliver ${call}; the page may show incomplete or stale data (not verified)`, next: 'check whether the page shows complete data; reading it again is safe' };
+                : { relation, impact: `the server failed to deliver ${call}; the page may show incomplete or stale data (not verified)`, next: 'check in a snapshot whether the page shows complete data (a snapshot reads the page, not the server)' };
         case 'NET-4XX':
-            return { relation, impact: `the server refused ${call}; expected only in a negative test (not verified)`, next: `if this was a negative test, assert it with expect_request; otherwise compare the inputs with what the endpoint accepts` };
+            return { relation, impact: `the server refused ${call}; expected only in a negative test (not verified)`, next: `compare the inputs with what the endpoint accepts; if it was an intended negative test, give that test an expect_request step${write ? ', and do not send it again now to confirm' : ''}` };
         case 'NET-FAIL':
-            return { relation, impact: `${call} got no response (network, CORS or blocked request); its effect is unknown`, next: 'read the error in evidence {finding} before retrying anything' };
+            return write
+                ? { relation, impact: `${call} got no response (network, CORS or blocked request); whether the server received it is unknown`, next: `read the error in ${ev()}; do not send it again to find out, check the resulting state instead` }
+                : { relation, impact: `${call} got no response (network, CORS or blocked request); the page may lack its data`, next: `read the error in ${ev()}` };
         case 'JS-EXCEPTION':
-            return { relation, impact: 'an uncaught error can stop a handler half way; the feature may not have completed (not verified)', next: 'check that the feature still did what it should, and read the stack in evidence {finding}' };
+            return { relation, impact: 'an uncaught error can stop a handler half way; the feature may not have completed (not verified)', next: `check that the feature still did what it should, and read the stack in ${ev()}` };
         case 'CONSOLE-ERROR':
-            return { relation, impact: 'the page logged an error; often harmless, sometimes the only trace of a failure', next: 'read the message in evidence {finding} and treat it as low priority unless it matches a symptom' };
+            return { relation, impact: 'the page logged an error; often harmless, sometimes the only trace of a failure', next: `read the message in ${ev()} and treat it as low priority unless it matches a symptom` };
         case 'SILENT-FAILURE':
             return { relation, impact: 'the submission failed and the person was not told: they may believe it worked', next: `look for any message on the page; if there is none, this is missing error feedback. Check the data ${noResubmit}` };
         case 'FALSE-SUCCESS':
             return { relation, impact: 'the person was told it worked although a submission failed: data may be missing (not verified)', next: `check whether the data was really saved ${noResubmit}` };
         case 'FALSE-FAILURE':
-            return { relation, impact: 'the person was told it failed although every call succeeded at HTTP level; they may retry and create a duplicate (not verified)', next: `check whether the operation took effect (the record exists) before trying again; HTTP 2xx alone does not prove it` };
+            return { relation, impact: 'the person was told it failed although every call succeeded at HTTP level; they may retry and create a duplicate (not verified)', next: `check whether the operation took effect (the record exists) ${noResubmit}: HTTP 2xx alone does not prove it, and a second submission may create the duplicate` };
         case 'PARTIAL-SUCCESS':
             return { relation, impact: 'part of the operation was kept and part was not: data may be inconsistent (not verified)', next: `check which parts were saved ${noResubmit}` };
         case 'DUPLICATE-SUBMIT':
@@ -43,20 +47,32 @@ export function explain(f, describe) {
         case 'KEYED-RETRY':
             return { relation, impact: 'the client retried with one idempotency key; that is safe only if the backend honours the key (not verified)', next: `check that only one record or charge exists ${noResubmit}` };
         case 'DEAD-CLICK':
-            return { relation, impact: 'the control did nothing visible; it may be broken, or it may need a precondition', next: 'check whether the control should be disabled here or is missing its handler; one more click is safe only if it does not submit anything' };
+            return { relation, impact: 'the control did nothing visible; it may be broken, or it may need a precondition', next: 'check in a snapshot whether the control is disabled or waits for a precondition (a selection, a required field); do not click it again to find out' };
         case 'STUCK-LOADING':
-            return { relation, impact: 'the page still shows it is loading although its calls finished; the person may wait forever', next: 'take a snapshot once more to see whether the indicator clears' };
+            return { relation, impact: 'the page still shows it is loading although its calls finished; the person may wait forever', next: 'if it matters, take one snapshot to see whether the indicator has cleared' };
         case 'BROKEN-IMAGE':
             return { relation, impact: 'an image could not be shown although it arrived (wrong type or corrupt file)', next: 'open evidence {view:"network"} for the image URL and check its content type' };
         case 'STATE-INVARIANT':
             return { relation, impact: 'the page did not show what the configured rule expects after this response', next: 'take a snapshot and compare it with the rule in .fastqa/config.json' };
         case 'BUSINESS-ERROR':
-            return { relation, impact: 'the response broke a configured business rule although its status looked fine', next: 'read the response in evidence {finding, details:true}' };
+            return { relation, impact: 'the response broke a configured business rule although its status looked fine; the operation may not have taken effect (not verified)', next: `the field and its value are in the finding; check the resulting state ${noResubmit} (${ev(true)} shows the sanitized response)` };
         case 'PERF-SLOW':
         case 'PERF-BASELINE':
+            return write
+                ? { relation, impact: 'a response took longer than its limit; one slow sample can be noise', next: 'compare with a recorded baseline for this endpoint before reporting it; do not repeat the write to measure it' }
+                : { relation, impact: 'a response took longer than its limit; one slow sample can be noise', next: 'compare with more samples of the same read (a recorded baseline, or --repeat of a read-only flow) before reporting it' };
         case 'PERF-CALLS':
-            return { relation, impact: 'a performance limit was exceeded; one slow sample can be noise', next: 'repeat the read-only part once, or record a baseline, before reporting it' };
+            return { relation, impact: 'one action sent the same call more often than the configured limit: extra load, or a loop (not verified)', next: `see in ${ev()} which calls repeated and whether the action itself starts them` };
+        // contract findings: expected and actual come from the contract and the response headers, never from body values
+        // (the finding line already says what does not match; the explanation adds what it may mean and what to compare)
+        case 'CONTRACT-STATUS':
+            return { relation, impact: 'a client written against the contract may mishandle this status (not verified)', next: `compare it with the documented ${f.expected?.startsWith('one of ') ? `statuses (${clip(f.expected.slice(7).replace(/ \(documented for [^)]*\)$/, ''))})` : 'responses'} and with what this step should produce${write ? `, ${noResubmit}` : ''}` };
+        case 'CONTRACT-MEDIA':
+            return { relation, impact: 'often an error page instead of the resource; a client may fail to read it (not verified)', next: `compare ${f.actual ? `the received ${clip(f.actual)}` : 'the received type'} with the documented ${clip(f.expected?.replace(/^one of /, '')) ?? 'types'}: the header is enough, no body needs to be read` };
+        case 'CONTRACT-SCHEMA':
+            return { relation, impact: 'code that relies on these fields may misbehave, even if the step looked successful (not verified)', next: `compare the paths and types with the documented schema; ${ev()} lists every violation${write ? ` (${noResubmit})` : ''}` };
         default:
-            return { relation, impact: 'a documented contract or rule did not hold for this response (not verified further)', next: 'read the details in evidence {finding}' };
+            return { relation, impact: 'a configured rule did not hold for this response (not verified further)', next: `read the details in ${ev()}` };
     }
 }
+const clip = (s) => (s === undefined ? undefined : s.length > 90 ? s.slice(0, 89) + '…' : s);

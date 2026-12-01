@@ -107,7 +107,7 @@ const rule = { id: 'ORDER-SUCCESS', method: 'POST', path: '/api/orders', status:
   await call('open', { url: `${base}/orders?order=business&notify=off`, fresh: true });
   let out = await call('act', { steps: place });
   lacks('oversized body: the rule is not evaluated, so no finding is invented', out, 'BUSINESS-ERROR');
-  has('oversized body: the QA line says a rule was not evaluated', out, '1 rule not evaluated');
+  has('oversized body: the QA line says which check was not evaluated and why', out, 'QA: no findings in the checks that ran', '1 check not evaluated (ORDER-SUCCESS: response body not available (oversized))');
   out = await call('evidence', { view: 'summary' });
   has('oversized body: the reason is explicit', out, /ORDER-SUCCESS — response body not available \(oversized\)/);
   await s.close();

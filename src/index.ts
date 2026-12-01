@@ -3,7 +3,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import type { Browser } from 'playwright';
-import { Session, CLOSE_MAX_MS, launch, closeBrowser, within } from './session.js';
+import { Session, CLOSE_MAX_MS, launch, closeBrowser, within, playwright } from './session.js';
 import { inArrivalOrder, LANE_NAME, DEFAULT_LANE, type Gate } from './ordering.js';
 import { STEP_KINDS, labelOf } from './runner.js';
 import { runBatch, qualityOf, structured, type BatchResult, type QualityResult } from './exec.js';
@@ -108,6 +108,10 @@ const stripHash = (u: string) => u.split('#')[0];
 /** " · lane a (S-1f2e3d4c)" after the main line of a named lane's result: whose findings and refs these are */
 const tag = (l: Lane) => (l.key ? ` · lane ${l.key}${l.session.obs ? ` (${l.session.obs.sessionId})` : ''}` : '');
 
+/**
+ * The 0.3 summary line ("⚠ 1 JS error(s), 1 failed request(s) so far"). Kept for FASTQA_QUALITY=off. With the QA line it
+ * only repeated, on every later result, what the QA line says with ids, and it counted asserted negative tests too.
+ */
 function evidenceSummary(session: Session): string {
   const e = session.evidence;
   const errs = e.pageErrors.length + e.console.filter((c) => c.startsWith('[error]')).length;
@@ -195,7 +199,7 @@ server.registerTool('open', {
   const happened = b.events.flat().map((ev) => `\n↳ ${eventText(ev)}`).join(''); // a dialog or download while the page opened
   // a page with a form: how many test ideas its declared constraints give (CPU only: read from the snapshot lines)
   const ideas = snap.page?.forms ? formIdeas(session.lastLines) : undefined;
-  return text(session, `${Session.render(snap, session.redactor)}${pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0)}${happened}${banner}\n(${Date.now() - t0}ms)${tag(lane)}${evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
+  return text(session, `${Session.render(snap, session.redactor)}${pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0)}${happened}${banner}\n(${Date.now() - t0}ms)${tag(lane)}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
 }, { opens: true }));
 
 const StepSchema = z.object({
@@ -275,7 +279,7 @@ server.registerTool('act', {
       ? `FAILED at step ${b.failedAt ?? b.lines.length}/${steps.length} after ${Date.now() - t0}ms`
       : `PASSED ${steps.length}/${steps.length} steps in ${Date.now() - t0}ms`;
   const q = qualityOf(session.obs, b.requestsBefore, b.assertions);
-  return text(session, `${head}${tag(lane)}\n${shown.join('\n')}${tail}${evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
+  return text(session, `${head}${tag(lane)}\n${shown.join('\n')}${tail}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
 }));
 
 server.registerTool('snapshot', {
@@ -609,6 +613,14 @@ if (argv[0] === 'run') {
   const transport = new StdioServerTransport();
   await server.connect(transport);
   gate = inArrivalOrder(transport);
+  // FQA-50: the browser library loads while the model thinks: right after the client has the tool list, never before the
+  // handshake (it is most of the start time). A failure here is ignored: the first open loads it again and reports it.
+  const sendOut = transport.send.bind(transport);
+  let warmed = false;
+  transport.send = async (message) => {
+    await sendOut(message);
+    if (!warmed && Array.isArray((message as { result?: { tools?: unknown } }).result?.tools)) { warmed = true; setImmediate(() => { playwright().catch(() => undefined); }); }
+  };
   // A failure in one lane's background work (a context that closes late, a page that crashes) must not end the process,
   // and with it every other lane: it is reported on stderr, sanitized and short.
   process.on('unhandledRejection', (e) => { console.error(`fastqa: ${redactor.text(String((e as Error)?.message ?? e).split('\n')[0]).slice(0, 300)}`); });

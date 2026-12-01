@@ -20,8 +20,8 @@ has('hidden 500: finding is a lead, not a verdict', out, 'leads, not confirmed d
 out = await call('evidence', { view: 'findings', finding: 'F-001', details: true });
 has('evidence drill-down: finding, association reason and events', out, 'F-001', 'NET-5XX', 'request started', '/api/notifications', /status.{1,4}500/);
 out = await call('act', { steps: [{ do: 'expect_text', value: 'Thank you' }] });
-has('a finding is reported once: the next batch is clean', out, 'QA: clean');
-lacks('a finding is reported once: not repeated', out, 'F-001');
+has('a finding is reported once: the next batch has no new findings and keeps the open lead in view', out, 'QA: no new findings · 1 earlier candidate still open (F-001 HIGH)');
+lacks('a finding is reported once: not repeated in detail, never called clean', out, 'NET-5XX', 'returned 500', 'QA: clean');
 
 // --- 2. Healthy batch: no findings, one short line, legacy output intact.
 await call('open', { url: `${base}/login`, fresh: true });

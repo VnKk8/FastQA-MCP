@@ -158,3 +158,121 @@ test('a rule that throws while evaluating a hostile body is recorded as not eval
   let deep = {}; const root = deep; for (let i = 0; i < 20000; i++) { deep.a = {}; deep = deep.a; }
   assert.doesNotThrow(() => e.onBody(rec({ status: 200, body: { state: 'captured', json: {} } }), root));
 });
+
+test('FQA-34/39: earlier open leads and skipped checks are reported per result; one pass gives the same top leads as a full sort', async () => {
+  const { byImportance } = await import('../dist/quality/engine.js');
+  const e = engine();
+  for (let i = 0; i < 300; i++) e.onResponse(rec({ status: i % 4 === 0 ? 404 : 500, method: 'GET', path: `/api/r${i}`, route: `/api/r${i}` }));
+  e.takeNew(); // a result showed them all
+  const open = e.findings.filter((f) => f.status === 'candidate' && ['low', 'medium', 'high', 'critical'].includes(f.severity));
+  const { topTwo } = await import('../dist/quality/engine.js');
+  const earlier = e.takeNew().earlier; // the next result: nothing new, all of them earlier
+  const got = { count: earlier.length, top: topTwo(earlier) };
+  assert.equal(got.count, open.length);
+  assert.deepEqual(got.top.map((f) => f.id), [...open].sort(byImportance).slice(0, 2).map((f) => f.id));
+  // a finding never shown is not "earlier"
+  const fresh = engine();
+  fresh.onResponse(rec({ status: 500, method: 'GET', path: '/api/new', route: '/api/new' }));
+  assert.equal(fresh.takeNew().earlier.length, 0); // shown now (fresh), not earlier
+  assert.equal(fresh.takeNew().earlier.length, 1); // the next result: earlier
+  // skipped checks of a result are reported in that result; a session-wide gap (markNotEvaluated) in every result
+  const ids = (t) => t.items.map((s) => [s.id, s.count, !!s.repeat]);
+  fresh.contract = { checkResponse: (r) => (r.path === '/api/other' ? { matched: false, issues: [], notEvaluated: 'no matching operation in the contract' } : { matched: true, issues: [], notEvaluated: 'remote $ref is not resolved' }), checkBody: () => ({ matched: true, issues: [] }), wantsBody: () => false };
+  fresh.onResponse(rec({ status: 200, method: 'GET', path: '/api/doc', route: '/api/doc' }));
+  assert.deepEqual(ids(fresh.takeSkipped()), [['CONTRACT:GET /api/doc', 1, false]]);
+  assert.deepEqual(ids(fresh.takeSkipped()), []);
+  fresh.onResponse(rec({ status: 200, method: 'GET', path: '/api/doc', route: '/api/doc' }));
+  assert.deepEqual(ids(fresh.takeSkipped()), [['CONTRACT:GET /api/doc', 1, false]]);
+  fresh.markNotEvaluated('PERF-BASELINE', 'no response-time baseline recorded for this scope');
+  assert.deepEqual(ids(fresh.takeSkipped()), [['PERF-BASELINE', 1, false]]);
+  assert.deepEqual(ids(fresh.takeSkipped()), [['PERF-BASELINE', 0, true]]); // said again, without its reason
+  // a route outside the contracts, once a contract matched something: evidence only
+  fresh.onResponse(rec({ status: 200, method: 'GET', path: '/api/other', route: '/api/other' }));
+  assert.deepEqual(ids(fresh.takeSkipped()), [['PERF-BASELINE', 0, true]]);
+  assert.equal(fresh.notEvaluated.get('CONTRACT:GET /api/other')?.notApplicable, true); // still in evidence
+});
+
+test('FQA-34 review fixes: session gaps in every result, bounded gaps never silent, failed steps, drops and third-party failures', async () => {
+  const { summarize } = await import('../dist/quality/summary.js');
+  const mk = (raw = {}) => {
+    const c = cfg(raw);
+    const quality = new QualityEngine(c, { scopeOf: () => undefined, currentBatchId: () => 'B-1', describeAction: () => '', isReported: () => false });
+    const obs = { coverage: () => ({ state: 'complete', pending: 0, dropped: 0 }), quality, actions: { markReported() {}, describe: () => 'A-1 click "Save" (inferred)' }, stats: { tracked: 0, thirdPartyFailed: 0 }, cfg: c, requestsOf: () => [] };
+    return { obs, quality };
+  };
+  const line = (obs, o) => summarize(obs, o).text.split('\n')[0];
+  const contract = (match) => ({ checkResponse: (r) => (match(r) ? { matched: true, issues: [], ...(r.path.startsWith('/api/gap') ? { notEvaluated: 'remote $ref is not resolved' } : {}) } : { matched: false, issues: [], notEvaluated: 'no matching operation in the contract' }), checkBody: () => ({ matched: true, issues: [] }), wantsBody: () => false });
+  const ok = (path) => rec({ status: 200, method: 'GET', path, route: path });
+
+  // a contract that could not be loaded is a gap of the whole session: said in every result, never "clean"
+  {
+    const { obs, quality } = mk();
+    quality.markNotEvaluated('CONTRACT:contracts/payments.json', 'not loaded (file not found in the fastqa or project directory)');
+    assert.match(line(obs), /^QA: no findings in the checks that ran · .*1 check not evaluated \(CONTRACT:contracts\/payments\.json: not loaded \(file not found/);
+    assert.match(line(obs), /^QA: no findings in the checks that ran · .*1 check not evaluated \(CONTRACT:contracts\/payments\.json, this session\)/);
+  }
+  // while a contract is missing, a route the loaded ones do not describe may be one it describes: a gap, not "outside"
+  {
+    const { obs, quality } = mk();
+    quality.contractsIncomplete = true; quality.contract = contract((r) => r.path === '/api/known');
+    quality.onResponse(ok('/api/known'));
+    quality.onResponse(ok('/api/payments'));
+    assert.match(line(obs), /1 check not evaluated \(CONTRACT:GET \/api\/payments: no matching operation in the contract\)/);
+  }
+  // a contract that has matched nothing yet (a wrong basePath matches nothing): its unmatched routes are said
+  {
+    const { obs, quality } = mk();
+    quality.contract = contract((r) => r.path === '/api/known');
+    quality.onResponse(ok('/api/a'));
+    assert.match(line(obs), /^QA: no findings in the checks that ran · .*CONTRACT:GET \/api\/a: no matching operation/);
+    quality.onResponse(ok('/api/known'));
+    quality.onResponse(ok('/api/b'));
+    assert.match(line(obs), /^QA: clean · /); // once something matched, a route outside the contracts is not a gap
+  }
+  // routes outside the contracts never crowd out a real gap; real gaps over the bound are counted, never silent
+  {
+    const { obs, quality } = mk();
+    quality.contract = contract((r) => r.path === '/api/known' || r.path.startsWith('/api/gap'));
+    quality.onResponse(ok('/api/known'));
+    for (let i = 0; i < 150; i++) quality.onResponse(ok(`/api/outside${i}`));
+    line(obs);
+    quality.onResponse(ok('/api/gap0'));
+    assert.match(line(obs), /^QA: no findings in the checks that ran · .*1 check not evaluated \(CONTRACT:GET \/api\/gap0: remote \$ref is not resolved\)/);
+    for (let i = 1; i <= 120; i++) quality.onResponse(ok(`/api/gap${i}`));
+    assert.match(line(obs), /120 checks not evaluated \(CONTRACT:GET \/api\/gap1: remote \$ref is not resolved; \+119 more\)/);
+  }
+  // a failed step (assertions after it not run) is never next to "clean"
+  { const { obs } = mk(); assert.match(line(obs, { assertions: { passed: 0, failed: 0, notRun: 2 } }), /^QA: no findings · .*no assertion ran \(2 not run\)/); }
+  // findings dropped over the bound in this result: never "clean"
+  {
+    const { obs, quality } = mk();
+    quality.findingsDropped = 3;
+    assert.match(line(obs), /^QA: no findings kept · .*3 findings over the limit not kept \(3 in this result\)/);
+    assert.match(line(obs), /^QA: clean · .*3 findings over the limit not kept$/);
+  }
+  // an info-only observation is never an "earlier candidate"; a third-party failure no rule judges is said once
+  {
+    const { obs, quality } = mk();
+    quality.onResponse(rec({ status: 401, method: 'GET', path: '/api/me', route: '/api/me' }));
+    assert.match(line(obs), /^QA: clean · .*1 info/);
+    obs.stats.thirdPartyFailed = 2;
+    assert.match(line(obs), /^QA: clean · .*2 third-party requests failed \(not judged\)/);
+    assert.doesNotMatch(line(obs), /third-party|earlier candidate/);
+  }
+});
+
+test('FQA-45: related findings of the top lead are hinted only when tied to the same action; never a cause, never dropped', async () => {
+  const { relatedNote } = await import('../dist/quality/summary.js');
+  const f = (id, actionId, confidence, requestIds = []) => ({ id, association: { actionId, confidence, reason: '' }, requestIds });
+  // the same action, both inferred: hinted, the link said to be by timing
+  assert.equal(relatedNote([f('F-002', 'A-18', 'inferred', ['R-1']), f('F-003', 'A-18', 'inferred')]), '. F-003 is tied to the same action (A-18, by timing): possibly one failure, cause not proven');
+  // "same request" only for the one that shares it; all direct: no "by timing"
+  assert.equal(relatedNote([f('F-002', 'A-4', 'direct', ['R-9']), f('F-005', 'A-4', 'inferred', ['R-9']), f('F-006', 'A-4', 'direct')]), '. F-005 (same request), F-006 are tied to the same action (A-4, by timing): possibly one failure, cause not proven');
+  assert.equal(relatedNote([f('F-002', 'A-4', 'direct', ['R-9']), f('F-006', 'A-4', 'direct')]), '. F-006 is tied to the same action (A-4): possibly one failure, cause not proven');
+  // another action, an ambiguous or unattributed link, or an ambiguous top lead: nothing
+  assert.equal(relatedNote([f('F-001', 'A-1', 'inferred'), f('F-002', 'A-2', 'inferred')]), '');
+  assert.equal(relatedNote([f('F-001', 'A-1', 'inferred'), f('F-002', 'A-1', 'ambiguous'), f('F-003', undefined, 'unattributed')]), '');
+  assert.equal(relatedNote([f('F-001', 'A-1', 'ambiguous'), f('F-002', 'A-1', 'inferred')]), '');
+  assert.equal(relatedNote([f('F-001', 'A-1', 'inferred')]), '');
+  assert.equal(relatedNote([]), '');
+});

@@ -63,7 +63,7 @@ await call('act', { steps: [
   { do: 'check', target: 'css=#card-hoodie .tc' },
   { do: 'click', target: 'Add Grey hoodie to cart' },
   { do: 'expect_text', value: 'Added to cart: Grey hoodie', timeout: 2000 },
-] }, ['FAILED at step 3/3', '--- page now ---', 'failed request']);
+] }, ['FAILED at step 3/3', '--- page now ---', /F-\d{3} HIGH NET-5XX POST \/api\/cart\/hoodie returned 500/]); // 1.0.7: said as a lead (the 0.3 "failed request(s)" line is for FASTQA_QUALITY=off)
 await call('evidence', {}, ['500 POST', 'add to cart failed']);
 
 // stale ref / unknown target is a clean failure, not a crash

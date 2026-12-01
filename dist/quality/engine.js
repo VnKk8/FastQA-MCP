@@ -68,8 +68,28 @@ export class QualityEngine {
     findings = [];
     byFp = new Map();
     n = 0;
-    /** rule or check id -> why it could not be evaluated (e.g. payload not captured) */
+    /**
+     * rule or check id -> why it could not be evaluated (e.g. payload not captured). `notApplicable`: the check had nothing
+     * to apply to (a route that no configured contract describes): kept for evidence, not a gap in coverage while the
+     * contracts are whole and match something. `session`: a gap of the whole session (a contract that could not be
+     * loaded, no baseline for the scope), said in every result, not only the one it was recorded in.
+     */
     notEvaluated = new Map();
+    /** not-evaluated id -> its count when a result last reported it (what a result says is about its own scope) */
+    skipShown = new Map();
+    /** applicable and not-applicable entries are bounded apart, so routes outside the contracts never crowd out real gaps */
+    applicableSkips = 0;
+    notApplicableSkips = 0;
+    /** third-party failures (observer stats) a result already said */
+    thirdPartyShown = 0;
+    /** applicable gaps not recorded because the bound was reached: counted and said, never silent */
+    skipsDropped = 0;
+    skipsDroppedShown = 0;
+    findingsDroppedShown = 0;
+    /** a configured contract could not be loaded: a route the others do not describe may be one it describes */
+    contractsIncomplete = false;
+    /** responses a contract operation matched: while none did, routes outside the contracts are said (a wrong basePath) */
+    contractMatched = 0;
     /** finding id -> open (unexplained) occurrences that were already shown inline */
     surfaced = new Map();
     /** findings already reported as expected (a negative test that failed as asserted): said once, never as a lead */
@@ -340,8 +360,11 @@ export class QualityEngine {
         }
     }
     contractIssues(out, rec, ev) {
+        // a route no contract describes is outside the contracts, not a check that failed to run
+        if (out.matched)
+            this.contractMatched++;
         if (out.notEvaluated)
-            this.skip(`CONTRACT:${rec.method} ${rec.route}`, out.notEvaluated);
+            this.skip(`CONTRACT:${rec.method} ${rec.route}`, out.notEvaluated, !out.matched && !this.contractsIncomplete);
         for (const i of out.issues) {
             const ruleId = i.kind === 'status' ? 'CONTRACT-STATUS' : i.kind === 'media' ? 'CONTRACT-MEDIA' : 'CONTRACT-SCHEMA';
             this.report({
@@ -358,14 +381,53 @@ export class QualityEngine {
         });
     }
     /** A rule or check that could not be evaluated in this session, with the reason (counted, never a pass). */
-    markNotEvaluated(id, reason) { this.skip(id, reason); }
-    skip(id, reason) {
+    /** A gap of the whole session (said in every result until the session ends): a contract not loaded, no baseline. */
+    markNotEvaluated(id, reason) { this.skip(id, reason, false, true); }
+    skip(id, reason, notApplicable = false, session = false) {
         const e = this.notEvaluated.get(id);
-        if (e)
+        if (e) {
             e.count++;
-        else if (this.notEvaluated.size < 100)
-            this.notEvaluated.set(id, { reason, count: 1 });
+            return;
+        }
+        if (notApplicable ? this.notApplicableSkips >= 100 : this.applicableSkips >= 100) {
+            if (!notApplicable)
+                this.skipsDropped++;
+            return;
+        }
+        if (notApplicable)
+            this.notApplicableSkips++;
+        else
+            this.applicableSkips++;
+        this.notEvaluated.set(id, { reason, count: 1, ...(notApplicable ? { notApplicable: true } : {}), ...(session ? { session: true } : {}) });
     }
+    /**
+     * What a result says about checks that did not run: those skipped since the last result (most frequent first), every
+     * session-wide gap (`repeat`: said before, so the result names it without the reason), and gaps over the bound. Routes
+     * outside the contracts count only while no response matched a contract operation (a wrong basePath matches nothing).
+     */
+    takeSkipped() {
+        const dropped = this.skipsDropped - this.skipsDroppedShown;
+        this.skipsDroppedShown = this.skipsDropped;
+        if (!this.notEvaluated.size)
+            return { items: [], dropped };
+        const now = [];
+        const session = [];
+        const outside = this.contract !== undefined && this.contractMatched === 0;
+        for (const [id, e] of this.notEvaluated) {
+            const before = this.skipShown.get(id) ?? 0;
+            if (e.notApplicable && !outside)
+                continue;
+            if (e.count > before) {
+                (e.session ? session : now).push({ id, reason: e.reason, count: e.count - before });
+                this.skipShown.set(id, e.count);
+            }
+            else if (e.session)
+                session.push({ id, reason: e.reason, count: 0, repeat: true });
+        }
+        return { items: [...now.sort((a, b) => b.count - a.count), ...session], dropped };
+    }
+    /** Findings over the bound that were not kept since the last result. */
+    takeDropped() { const n = this.findingsDropped - this.findingsDroppedShown; this.findingsDroppedShown = this.findingsDropped; return n; }
     // ---------------------------------------------------------------- lifecycle
     report(d) {
         // page-supplied text (messages, console output) stays on one line: it can never forge a line of the result
@@ -496,10 +558,16 @@ export class QualityEngine {
      * What the next result must show, most important first: findings never shown before (fresh) and known findings
      * that happened again since they were last shown (recurring). A repeat of a failure is never reported as "clean".
      */
+    /**
+     * What a result shows: candidates not shown before (fresh), shown ones that happened again (recurring), expected
+     * failures first reported now; and, in the same pass, the candidates (low and above) shown earlier that are still
+     * open and did not happen again (FQA-34; collected only, see topTwo).
+     */
     takeNew() {
         const fresh = [];
         const recurring = [];
         const expected = [];
+        const earlier = [];
         for (const f of this.findings) {
             if (f.status === 'expected' && !this.expectedShown.has(f.id)) {
                 expected.push(f);
@@ -512,12 +580,15 @@ export class QualityEngine {
                     this.surfaced.set(f.id, Math.min(seen, open));
                 continue;
             }
-            if (seen !== undefined && open <= seen)
+            if (seen !== undefined && open <= seen) {
+                if (f.severity !== 'info')
+                    earlier.push(f);
                 continue;
+            }
             (seen === undefined ? fresh : recurring).push(f);
             this.surfaced.set(f.id, open);
         }
-        return { fresh: fresh.sort(byImportance), recurring: recurring.sort(byImportance), expected };
+        return { fresh: fresh.sort(byImportance), recurring: recurring.sort(byImportance), expected, earlier };
     }
     policy(o) {
         if (!this.cfg.enforce)
@@ -538,6 +609,21 @@ const confRank = { low: 0, medium: 1, high: 2 };
 const outcome = (r) => (r.status !== undefined ? `returned ${r.status}` : `failed (${(r.failure ?? 'failed').replace(/^net::/, '')})`);
 /** one finding per distinct endpoint or message: capped so a page that logs unique errors cannot grow the list forever */
 const MAX_FINDINGS = 500;
+/** The two most important findings (byImportance) in one pass, without sorting the list. */
+export function topTwo(list) {
+    const top = [];
+    for (const f of list) {
+        let i = top.length;
+        while (i > 0 && byImportance(f, top[i - 1]) < 0)
+            i--;
+        if (i < 2) {
+            top.splice(i, 0, f);
+            if (top.length > 2)
+                top.pop();
+        }
+    }
+    return top;
+}
 export const byImportance = (a, b) => sevRank(b.severity) - sevRank(a.severity) || confRank[b.confidence] - confRank[a.confidence] || a.firstSequence - b.firstSequence;
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const show = (v) => { const s = JSON.stringify(v) ?? 'undefined'; return s.length > 60 ? s.slice(0, 57) + '…' : s; };
