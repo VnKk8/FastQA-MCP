@@ -24,6 +24,15 @@ Two reviews of 1.0.6. The contract engine (FQA-25 … FQA-31): a contract is use
 - **Agent guide (FQA-32, FQA-38).** Test the intended outcome (a success message or HTTP 2xx does not prove a save), keep observations apart from hypotheses, say what is unknown and which checks did not run, and a subagent reports mission, lane, session id, assertions, findings and what it did not test. 1,236 bytes (+4.7%). The reference shows the subagent report shape with session-qualified ids.
 - **Quality summary cost (FQA-39).** Profiled per result: the open earlier leads come from the existing pass over findings, and the two named are picked without sorting the list; severity ranks are a lookup. A clean result costs 0.95 µs instead of 0.88 µs, a quiet one after 500 leads 15 µs instead of 6 µs (one tool call takes hundreds of milliseconds).
 
+### Measured
+
+1.0.6 and 1.0.7 on the same machine (Windows 11, Node 24.11.1), alternated:
+
+- **Contract engine** (`node bench/perf-contract.mjs --baseline=<1.0.6 checkout>`, 3 rounds × 30 samples, new: CPU only, no browser). All contract work for one response, 2,500 operations: 179 → 21 µs with mixed paths, 138 → 3.4 µs with literal paths, 207 → 73 µs with templates; finding one exact path among 5,000 operations: 118 → 0.9 µs. A single isolated lookup on a small template-only contract is 0.1–0.3 µs slower (the per-response match), a cached reload 0.35 → 0.38–0.42 ms, and a cold parse is unchanged within ±5%. Heap after 60 configurations of a 1 MB contract: 230 → 25 MB; after 2,000 more opens: 231 → 28 MB.
+- **Default journey, no contracts** (`npm run perf`, 2 interleaved rounds × 30 warm samples): median 1,266 → 1,264 ms, p95 1,297 → 1,302 ms; cold start 2.15–2.19 s for both; results 406 + 1,103 characters for both; 8 tools and 8,888 schema bytes for both.
+- **Lanes** (`npm run perf:lanes -- --lanes=1,2,4,8`, 8 journeys): 1.81× / 3.02× / 4.41× with 2 / 4 / 8 lanes (1.0.6: 1.80× / 3.01× / 4.40×). **Long batches** (`npm run perf:scale`): 120–122 ms per step, as 1.0.6.
+- **Quality summary** (per result, real engine): see FQA-39 above.
+
 ## 1.0.6 (2026-12-01)
 
 API contracts in YAML and Swagger 2.0, contracts parsed once per server instead of once per session, and new README diagrams.
