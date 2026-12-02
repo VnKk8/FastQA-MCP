@@ -28,7 +28,7 @@ What the logs of real exploratory QA sessions showed. Six sessions on a public p
 - **A known finding is not explained twice.** A result whose leads were all shown before lists them with `(again)` and no longer repeats the "leads, not confirmed defects … Next:" line. The structured result keeps the explanation.
 - **Third-party rows of the network view** are named by their host, and the names of their parameters are counted: `POST stats.example/g/collect?…17 params` instead of 17 parameter names without the host.
 - **Guidance.** The `act` description says that actions already wait for the page to settle, so fixed waits are not needed; the `screenshot` description and one new line of the agent guide point to the `↳` lines for reading a page.
-- **The compatibility baseline is 1.0.7.** `bench/compat.mjs` compared with output recorded from 0.3.2 and stripped every QA and fact line before comparing. It now compares with output recorded from the published 1.0.7 build, QA and fact lines included, and takes out only what this release changed on purpose. A flow file saved by 0.3.2 is still replayed, next to one saved by 1.0.7.
+- **The compatibility baseline is 1.0.7.** `bench/compat.mjs` compared with output recorded from 0.3.2 and stripped every QA and fact line before comparing. It now compares with output recorded from the published 1.0.7 build, QA and fact lines included, and takes out only what this release changed on purpose. A flow file saved by 0.3.2 is still replayed, next to one saved by 1.0.7. The work log of the 1.0 project (`docs/evolution-*.md`) and the baseline files only it referred to were removed from the repository; the recorded output the test compares with is in `bench/fixtures/legacy/`.
 
 ### Measured
 
@@ -251,7 +251,7 @@ Fixes from the November 2026 technical review (FQA-01 … FQA-09), each verified
 
 First stable release. It adds continuous QA: FastQA observes the browser while steps run and reports what it noticed, without being asked. Everything from 0.3 keeps working; read "Compatibility and migration" below before upgrading a pipeline.
 
-From this version on, the public interface is the eight tools and their parameters, the flow file format, the CLI commands and exit codes, and `.fastqa/config.json`. A breaking change to any of them needs a new major version. How this release was verified is in `docs/evolution-progress.md`.
+From this version on, the public interface is the eight tools and their parameters, the flow file format, the CLI commands and exit codes, and `.fastqa/config.json`. A breaking change to any of them needs a new major version. How this release was verified was recorded in `docs/evolution-progress.md` (removed in 1.0.8; it is in the history of the repository).
 
 ### Added
 

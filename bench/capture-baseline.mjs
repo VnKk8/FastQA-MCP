@@ -1,6 +1,6 @@
 // Runs a fixed script of tool calls and CLI runs and returns the public contracts of the build under test:
 // tool schemas, normalized responses, a saved flow, CLI exit codes.
-//   node bench/capture-baseline.mjs <label>   writes bench/fixtures/legacy/* and docs/baseline/responses-<label>.txt
+//   node bench/capture-baseline.mjs <label>   writes bench/fixtures/legacy/* (tool schemas, a saved flow, responses-<label>.txt)
 // FASTQA_TEST_DIST points it at the build to record (see lib.mjs). The baseline is the previous release: it was
 // recorded from the published 1.0.7 build. bench/compat.mjs runs the same script against the current build and
 // compares the result with those files.
@@ -81,10 +81,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const label = process.argv[2] || 'baseline';
   const { tools, responses, flow } = await runContractScript();
   mkdirSync('bench/fixtures/legacy/flows', { recursive: true });
-  mkdirSync('docs/baseline', { recursive: true });
   writeFileSync(`bench/fixtures/legacy/tools-${label}.json`, JSON.stringify(tools, null, 2) + '\n');
   // legacy-shop.json itself is the file 0.3.2 saved: it stays, as proof that old flow files still replay
   writeFileSync(`bench/fixtures/legacy/flows/legacy-shop-${label}.json`, flow);
-  writeFileSync(`docs/baseline/responses-${label}.txt`, responses);
-  console.log(`captured ${tools.length} tool schemas -> bench/fixtures/legacy, docs/baseline/responses-${label}.txt`);
+  writeFileSync(`bench/fixtures/legacy/responses-${label}.txt`, responses);
+  console.log(`captured ${tools.length} tool schemas -> bench/fixtures/legacy (tools, flow, responses-${label}.txt)`);
 }

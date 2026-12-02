@@ -1,5 +1,5 @@
 // Backward compatibility with the previous release (1.0.7): tool schemas, response formats, flow files, CLI exit codes
-// and reports. The same call script that produced docs/baseline/responses-1.0.7.txt (recorded from the published 1.0.7
+// and reports. The same call script that produced bench/fixtures/legacy/responses-1.0.7.txt (recorded from the published 1.0.7
 // build, see capture-baseline.mjs) runs against the current build. Everything must be byte for byte what 1.0.7
 // printed, except what this release changed on purpose, which is listed where the comparison is made.
 import { readFileSync, mkdirSync, copyFileSync, mkdtempSync, readdirSync } from 'node:fs';
@@ -13,7 +13,7 @@ const { check, has, done } = suite('compat');
 const legacyTools = JSON.parse(readFileSync('bench/fixtures/legacy/tools-1.0.7.json', 'utf8'));
 // the session id is random; the data directory and the screenshot name change with every run
 const stable = (s) => s.replace(/session S-\w+/g, 'session S-N').replace(/legacy-shop-[\w-]+\.jpg/g, 'legacy-shop-N.jpg');
-const baseline = stable(slashes(readFileSync('docs/baseline/responses-1.0.7.txt', 'utf8').replace(/\r\n/g, '\n')));
+const baseline = stable(slashes(readFileSync('bench/fixtures/legacy/responses-1.0.7.txt', 'utf8').replace(/\r\n/g, '\n')));
 
 // ---- 1. the 1.0.7 script, output compared section by section
 // What 1.0.8 changed on purpose is taken out of the comparison, and nothing else:
