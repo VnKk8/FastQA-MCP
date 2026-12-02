@@ -229,9 +229,9 @@ async function layoutLine(session) {
 /** FASTQA_FOLD=off: a new page is always listed in full, as 1.0.7 did. */
 const FOLD = !/^(off|0|false|no)$/i.test((process.env.FASTQA_FOLD || '').trim());
 /** The listing of a page for a result. `fold`: lines the agent was shown before in this session become one line. */
-function listing(session, snap, fold) {
+function listing(session, snap, fold, gone = []) {
     if (fold && FOLD)
-        return session.renderFolded(snap, session.redactor);
+        return session.renderFolded(snap, session.redactor, gone);
     session.noteShown(snap.items.map((i) => i.line));
     return Session.render(snap, session.redactor);
 }
@@ -260,7 +260,7 @@ function textLine(f, tail) {
     if (!parts.length)
         return '';
     const more = lines.length - parts.length;
-    return `\n↳ text ${f.same ? 'now on the page' : 'new on this page'}: ${parts.join(' · ')}${more > 0 ? ` (+${more} more: snapshot {mode:"full"} lists all)` : ''}`;
+    return `\n↳ text ${f.same ? 'now on the page' : f.first ? 'on this page' : 'new on this page'}: ${parts.join(' · ')}${more > 0 ? ` (+${more} more: snapshot {mode:"full"} lists all)` : ''}`;
 }
 const StepSchema = z.object({
     do: z.enum(STEP_KINDS),
@@ -282,7 +282,7 @@ server.registerTool('act', {
         'They are leads, not confirmed bugs: check them with evidence before reporting success; do not blindly repeat steps with side effects.',
     inputSchema: {
         steps: z.array(StepSchema).min(1).max(50),
-        snapshot: z.enum(['diff', 'full', 'none']).optional().describe('What to return after the steps. Default diff.'),
+        snapshot: z.enum(['diff', 'full', 'none']).optional().describe('What to return after the steps. Default diff. full: the page, with lines shown before folded.'),
         strict: z.boolean().optional().describe('Fail when a target matches several elements; the error lists refs.'),
         keep_going: z.boolean().optional().describe('Run every step even when an expect_* fails, and report each failed check: several questions in one call. A failed action still stops the batch.'),
         scope: z.string().optional().describe('Label for this batch; expected-error policies match on it.'),
@@ -313,6 +313,8 @@ server.registerTool('act', {
         if (near.length)
             shown.push(`${FACT}closest: ${near.join(', ')}`);
     }
+    // the lines of this page's previous listing that are gone: a folded listing says them ("- e12 button …")
+    const gone = stripHash(snap.url) === stripHash(urlBefore) ? session.diff(lines).removed : [];
     let tail = '';
     let shot = '';
     if (failed) {
@@ -330,11 +332,13 @@ server.registerTool('act', {
         }
     }
     if (stopped) {
-        // the page after a failure: complete when the caller asked for "full", otherwise without the lines shown before
-        tail = shot + '\n--- page now ---\n' + listing(session, snap, snapshot !== 'full');
+        // the page after a failure, and the page asked for with "full": what is new, what is gone, and one line for the
+        // lines shown before. Agents ask for "full" on most calls, so listing everything again was most of a session's text;
+        // the snapshot tool still lists every line
+        tail = shot + '\n--- page now ---\n' + listing(session, snap, true, gone);
     }
     else if (snapshot === 'full') {
-        tail = '\n--- page now ---\n' + listing(session, snap, false);
+        tail = '\n--- page now ---\n' + listing(session, snap, true, gone);
     }
     else if (snapshot === 'diff' && stripHash(snap.url) !== stripHash(urlBefore)) {
         tail = '\n--- navigated, new page ---\n' + listing(session, snap, true); // a diff across pages is noise
@@ -390,6 +394,56 @@ server.registerTool('snapshot', {
     }
     return text(session, listing(session, snap, false));
 }));
+/** FASTQA_SCREENSHOT_SCALE=off: page screenshots at full size, as 1.0.7 returned them. */
+const SCALE_SHOTS = !/^(off|0|false|no)$/i.test((process.env.FASTQA_SCREENSHOT_SCALE || '').trim());
+/** Pixels of a returned page screenshot: the viewport, and the whole page. An image costs about one token per 750 pixels. */
+const SHOT_PIXELS = { view: 600_000, full: 900_000 };
+/**
+ * A page screenshot scaled down to a pixel budget. Measured in real sessions: a 1280×800 viewport image is about 1,430
+ * tokens and a full page about 3,200, and every later turn reads them again; an element crop is about 240. A screenshot
+ * is for the look of a page (its text is in the ↳ text lines), so the page image is made smaller and the result says
+ * the scale; an element (`target`) stays at full size. Scaled in a blank page of a context of its own, never in the
+ * page under test; whatever goes wrong there, the image is returned as it was taken.
+ */
+async function scaleDown(session, buf, maxPixels) {
+    if (!SCALE_SHOTS || !session.browser)
+        return { buf, note: '' };
+    let ctx;
+    try {
+        ctx = await session.browser.newContext();
+        const page = await ctx.newPage();
+        const r = await page.evaluate(async ({ b64, max }) => {
+            const raw = atob(b64);
+            const bytes = new Uint8Array(raw.length);
+            for (let i = 0; i < raw.length; i++)
+                bytes[i] = raw.charCodeAt(i);
+            const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
+            const s = Math.min(1, Math.sqrt(max / (bmp.width * bmp.height)));
+            if (s > 0.9)
+                return { w: bmp.width, h: bmp.height, scale: 1, out: '' };
+            const w = Math.max(1, Math.round(bmp.width * s));
+            const h = Math.max(1, Math.round(bmp.height * s));
+            const c = new OffscreenCanvas(w, h);
+            const g = c.getContext('2d');
+            g.imageSmoothingQuality = 'high';
+            g.drawImage(bmp, 0, 0, w, h);
+            const small = new Uint8Array(await (await c.convertToBlob({ type: 'image/jpeg', quality: 0.7 })).arrayBuffer());
+            let bin = '';
+            for (let i = 0; i < small.length; i += 0x8000)
+                bin += String.fromCharCode(...small.subarray(i, i + 0x8000));
+            return { w: bmp.width, h: bmp.height, scale: s, out: btoa(bin) };
+        }, { b64: buf.toString('base64'), max: maxPixels });
+        if (!r.out)
+            return { buf, note: '' };
+        return { buf: Buffer.from(r.out, 'base64'), note: `shown at ${Math.round(r.scale * 100)}% of ${r.w}×${r.h} px: screenshot {target} gives a part at full size` };
+    }
+    catch {
+        return { buf, note: '' };
+    }
+    finally {
+        await ctx?.close().catch(() => { });
+    }
+}
 server.registerTool('screenshot', {
     description: 'JPEG screenshot. Only use when layout/visuals matter — text snapshots are much cheaper. To read what a page says, use the ↳ text lines of act or snapshot mode=full.',
     inputSchema: {
@@ -401,12 +455,15 @@ server.registerTool('screenshot', {
     const session = lane.session;
     if (!session.page)
         return text(session, 'No page open. Call open first.');
-    const { mask, maskColor, note } = await session.screenshotMask();
-    const buf = target
+    const { mask, maskColor, note: covered } = await session.screenshotMask();
+    const taken = target
         ? await (await session.resolve(target, 'any')).loc.screenshot({ type: 'jpeg', quality: 60, mask, maskColor })
         : await session.page.screenshot({ type: 'jpeg', quality: 60, fullPage: !!full_page, mask, maskColor });
+    // an element is what the caller wants to look at closely: full size. A page image is scaled to its budget
+    const { buf, note: scaled } = target ? { buf: taken, note: '' } : await scaleDown(session, taken, full_page ? SHOT_PIXELS.full : SHOT_PIXELS.view);
     const image = { type: 'image', data: buf.toString('base64'), mimeType: 'image/jpeg' };
-    // a covered element is said in words: without it, the box looks like the page's own styling
+    // what fastqa did to the image is said in words: a cover looks like the page's own styling, a smaller image like small text
+    const note = [scaled, covered].filter(Boolean).join('\n');
     return { content: note ? [image, { type: 'text', text: note }] : [image] };
 }));
 server.registerTool('audit', {

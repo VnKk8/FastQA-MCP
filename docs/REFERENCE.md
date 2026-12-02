@@ -102,7 +102,7 @@ Eight tools, the same set as in 0.3. Version 1.0 added optional parameters only:
 | `open` | Opens a URL and returns a compact snapshot. Starts a new recording. `fresh: true` gives a new isolated context. `device: "iPhone 13"` emulates a phone. `cookies: "accept"` or `"reject"` answers the cookie banner after loading, see [Cookie banners](#cookie-banners). |
 | `act` | Runs a batch of steps and returns pass/fail per step plus the page diff. `strict: true` rejects ambiguous targets; `scope` labels the batch for expected-error policies. `keep_going: true` (1.0.8) runs every step even when an `expect_*` fails and reports each failed check, see [Several checks in one call](#several-checks-in-one-call). |
 | `snapshot` | `interactive` (default) or `full` (adds visible text), optionally scoped with `root=<css>`. A `root` that matches nothing, or is not a CSS selector, is said and nothing is listed (until 1.0.7 the whole page was listed in its place). |
-| `screenshot` | JPEG of the page or an element. Password fields that hold a value and `privacy.maskSelectors` are covered by a grey box, and the result says so in words: `privacy: 1 filled password field is covered by a grey box in screenshots; the box is FastQA's, not part of the page`. An empty password field is shown as the page draws it. (Until 1.0.7 every password field was covered in Playwright's default magenta, without a word, and read as a styling defect of the page.) |
+| `screenshot` | JPEG of the page or an element. Password fields that hold a value and `privacy.maskSelectors` are covered by a grey box, and the result says so in words: `privacy: 1 filled password field is covered by a grey box in screenshots; the box is FastQA's, not part of the page`. An empty password field is shown as the page draws it. (Until 1.0.7 every password field was covered in Playwright's default magenta, without a word, and read as a styling defect of the page.) Since 1.0.8 an image of the page is scaled down to a pixel budget (600,000 pixels for the viewport, 900,000 for `full_page`; an image costs a model about one token per 750 pixels) and the result says so: `shown at 77% of 1280×800 px: screenshot {target} gives a part at full size`. An element (`target`) is never scaled. `FASTQA_SCREENSHOT_SCALE=off` returns the full size. |
 | `audit` | Accessibility check (axe-core, WCAG 2.1 A/AA) on the page and its iframes. |
 | `evidence` | No arguments: JS errors, console errors and failed requests since the last call (0.3 behaviour). With `view`: read-only drill-down, see [Evidence views](#evidence-views). |
 | `flow` | `start`, `save`, `run` (name or `*`, optional `dataset` CSV), `list`, `show`, `export`. `run` also takes `mode: "strict"`. |
@@ -254,7 +254,8 @@ QA: clean · 0 requests observed · no assertions · session time 4s
 ```
 
 - `↳ text now on the page`: the batch stayed on the page. The lines are the visible text that was not there at the end of the previous result, so a value that returns to an earlier state is still said.
-- `↳ text new on this page`: the batch arrived at another page. The lines are the text no page of this session has said before, so the text of a header, sidebar and footer is left out. The first page of a session gets no text line.
+- `↳ text new on this page`: the batch arrived at another page. The lines are the text no page of this session has said before, so the text of a header, sidebar and footer is left out.
+- `↳ text on this page`: the first page of a session, in `open`. All of its text is new to the agent, within the same bounds.
 - A short table row is one line, so a label stays with its value (`"Grand total 120.49 EUR"`). The text of a control is not repeated (its own line carries it), and a text the listing below already shows is left out.
 - Bounded: 8 lines and 600 characters for a change in place, 16 lines and 1000 characters for a new page; the rest is counted (`+9 more: snapshot {mode:"full"} lists all`). Page text is untrusted: clipped to 100 characters, on one line and quoted.
 - It is read in the snapshot fastqa takes for every result anyway: at most 400 lines from 4000 elements, text content only.
@@ -270,9 +271,11 @@ e24 button "Place order"
 … 11 lines as listed before in this session: target them by name; snapshot lists all
 ```
 
-A line is the same when its role, name, value and state are; its ref is new on a new page. A folded control is targeted by its name, and a ref from an earlier page still works when it finds the same control. Nothing is folded when fewer than 5 lines repeat, with `snapshot: "full"`, in `open` results and in the `snapshot` tool, which list everything. `FASTQA_FOLD=off` turns folding off. Every lane has its own history, and `close` clears it.
+A line is the same when its role, name, value and state are; its ref is new on a new page. A folded control is targeted by its name, and a ref from an earlier page still works when it finds the same control. With `snapshot: "full"` the page is folded the same way; when the batch stayed on the page, the lines of its previous listing that are gone are said as `- e12 link "Special offer"`, so a fold never hides that something disappeared. Nothing is folded when fewer than 5 lines repeat, in `open` results and in the `snapshot` tool, which list everything. `FASTQA_FOLD=off` turns folding off. Every lane has its own history, and `close` clears it.
 
 **Page facts after a navigation.** `act` gives the `↳ page:` line of a page it arrived at, as `open` does. Both add `↳ layout: 2 possible issues (overlap, clipped): evidence {view:"visual"}` when the layout check finds something on the new page: one evaluation of a few milliseconds, silent when it finds nothing, not run with mode `off`.
+
+**Fixed waits.** A `wait` without a target is a fixed sleep. When it passed without a request, a change of the page or a dialog, its line is followed by `↳ idle: no request and no page change in these 3000ms (steps already wait for the page to settle)`. A wait during which something happened says nothing.
 
 **Session time.** The QA line of an `act` result ends with `· session time 4m36s`, the time since the session's first `open`. An agent has no clock, and a time-boxed test cannot keep to its budget without one.
 
@@ -744,7 +747,8 @@ With `quality.mode: "discovery"` fastqa keeps a bounded graph of what it observe
 | `FASTQA_VIEWPORT` | `1280x800` | Viewport size. |
 | `FASTQA_COOKIES` | `keep` | `accept` or `reject`: every `open` answers the cookie banner. `cookies` on `open` overrides it. |
 | `FASTQA_MAX_LINES` | `250` | Snapshot line cap. |
-| `FASTQA_FOLD` | on | `off`: `act` lists a new page in full, as 1.0.7 did. By default the lines shown earlier in the session are folded into one line. |
+| `FASTQA_FOLD` | on | `off`: `act` lists a page in full, as 1.0.7 did. By default the lines shown earlier in the session are folded into one line. |
+| `FASTQA_SCREENSHOT_SCALE` | on | `off`: page screenshots at full size, as 1.0.7 returned them. By default they are scaled down to a pixel budget. |
 | `FASTQA_DIR` | `./.fastqa` | Where flows, reports, config and artifacts live. |
 | `FASTQA_VAR_<name>` | – | Value for `{{name}}` placeholders. |
 | `FASTQA_QUALITY` | – | `observe`, `strict`, `discovery`, `debug` or `off`. Overrides `quality.mode`. |

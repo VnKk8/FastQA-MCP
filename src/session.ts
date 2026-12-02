@@ -527,15 +527,16 @@ export class Session {
   /**
    * The listing of a page with the lines the agent was shown before folded into one line. A new page has new refs but
    * the same names, and a target is found by its name; `snapshot` still lists everything. Fewer than FOLD_MIN repeated
-   * lines are not worth a fold.
+   * lines are not worth a fold. `gone`: lines of the previous listing of this page that are no longer there; a folded
+   * listing would otherwise hide that something disappeared.
    */
-  renderFolded(res: { items: SnapItem[]; truncated: boolean; url: string; title: string }, r: Redactor = sharedRedactor): string {
+  renderFolded(res: { items: SnapItem[]; truncated: boolean; url: string; title: string }, r: Redactor = sharedRedactor, gone: string[] = []): string {
     const lines = res.items.map((i) => i.line);
     const known = lines.map((l) => this.shownLines.has(lineKey(l)));
     const n = known.filter(Boolean).length;
     this.noteShown(lines);
     if (n < FOLD_MIN) return Session.render(res, r);
-    const fresh = lines.filter((_, i) => !known[i]);
+    const fresh = [...lines.filter((_, i) => !known[i]), ...gone.slice(0, 20).map((l) => '- ' + l), ...(gone.length > 20 ? [`- … ${gone.length - 20} more lines are gone`] : [])];
     return `url: ${r.pageUrl(res.url)}\ntitle: ${res.title}\n${fresh.length ? fresh.join('\n') + '\n' : ''}… ${n} lines as listed before in this session: target them by name; snapshot lists all`
       + (res.truncated ? '\n… (truncated; use snapshot with root=<css> to scope)' : '');
   }
@@ -543,17 +544,18 @@ export class Session {
   /**
    * What the page says now that it did not say before: compared with the previous result while the page is the same
    * (so a value that returns to an earlier state is still news), and with every page of the session after a navigation
-   * (so the header, sidebar and footer text is not). The first page of a session has nothing to be compared with.
+   * (so the header, sidebar and footer text is not). The first page of a session has nothing to be compared with: all
+   * of its text is new to the agent (`first`), and an agent that cannot read a price there takes a screenshot for it.
    */
-  textFacts(url: string, texts: string[]): { same: boolean; lines: string[] } | undefined {
+  textFacts(url: string, texts: string[]): { same: boolean; first?: boolean; lines: string[] } | undefined {
     const page = url.split('#')[0];
     const prev = this.lastTexts;
     const same = !!prev && prev.url === page;
-    const fresh = !prev ? [] : texts.filter((t) => (same ? !prev.lines.has(t) : !this.textSeen.has(t)));
+    const fresh = !prev ? texts : texts.filter((t) => (same ? !prev.lines.has(t) : !this.textSeen.has(t)));
     this.lastTexts = { url: page, lines: new Set(texts) };
     if (this.textSeen.size > 20_000) this.textSeen.clear();
     for (const t of texts) this.textSeen.add(t);
-    return fresh.length ? { same, lines: fresh } : undefined;
+    return fresh.length ? { same, ...(prev ? {} : { first: true }), lines: fresh } : undefined;
   }
 
   /** A closed session forgets what it showed: the next open starts a new history. */

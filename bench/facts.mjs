@@ -150,6 +150,16 @@ has('expect_count: "0" for a name that is on the page fails (read as CSS it foun
 out = await act([{ do: 'expect_count', target: 'header a', value: '6' }, { do: 'expect_count', target: 'tr', value: '2' }, { do: 'expect_count', target: '.nope', value: '0' }], { snapshot: 'none' });
 has('expect_count: CSS selectors count elements as before', out, /^PASSED 3\/3/);
 lacks('…and are not said to be counted by name', out, 'counted by name');
+// a fixed wait in which nothing happened is said: the steps before it had already waited for the page to settle
+await open('/facts/storea');
+out = await act([{ do: 'click', target: 'Add to cart' }, { do: 'wait', value: '400' }], { snapshot: 'none' });
+has('a fixed wait in which nothing happened says so', out, /✓ wait "400" \(\d+ms\)\n  ↳ idle: no request and no page change in these 400ms/);
+out = await act([{ do: 'click', target: 'Slow add' }, { do: 'wait', value: '800' }], { snapshot: 'none' });
+lacks('a wait in which the page changed is not called idle', out, '↳ idle');
+has('…and what changed during it is in the result', out, /↳ text now on the page: .*"Items 5"/);
+out = await act([{ do: 'wait', target: 'Add to cart' }], { snapshot: 'none' });
+lacks('a wait for an element is not a fixed wait', out, '↳ idle');
+await open('/facts/storea');
 // keep_going: several checks in one call. A failed check is a verdict and the rest still runs; a failed action stops
 out = await act([
   { do: 'expect_text', value: 'No such text', timeout: 200 },

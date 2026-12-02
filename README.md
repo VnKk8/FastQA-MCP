@@ -337,7 +337,7 @@ The guide is advice for the model; what FastQA guarantees is the deterministic t
 | 🌐 | `open` | Opens a page, returns a compact snapshot (`e4 textbox "Email" [required] type:email`) and starts recording | `url`, `fresh` (new isolated context), `device` ("iPhone 13"), `cookies` (`accept` / `reject` / `keep`), `lane` |
 | ⚡ | `act` | Runs up to 50 steps in one call; returns pass/fail per step, what each action did and what the page says now (`↳` lines) and the page diff | `steps`, `snapshot` (`diff` / `full` / `none`), `strict` (no guessing on ambiguous targets), `keep_going` (a failed check does not stop the batch), `scope` (label for expected-error policies) |
 | 📄 | `snapshot` | The page as compact lines | `mode` (`interactive` / `full`), `root` (CSS scope) |
-| 📸 | `screenshot` | JPEG of the page or an element (filled password fields are covered, and the result says so) | `target`, `full_page` |
+| 📸 | `screenshot` | JPEG of the page (scaled down to a pixel budget) or of an element at full size; filled password fields are covered, and the result says both | `target`, `full_page` |
 | ♿ | `audit` | axe-core WCAG 2.1 A/AA check of the page and its frames | – |
 | 🔎 | `evidence` | Errors and failed requests; drill-down views | `view`: `summary`, `findings`, `network`, `timeline`, `discovery`, `config`, `forms` (boundary test ideas, nothing submitted), `visual` (overflow, clipped text, covered or overlapping controls, layout shift); `finding`, `action`, `path`, `details`, `report`, `session` |
 | 🔁 | `flow` | Record and replay without a model | `action`: `start`, `save`, `run`, `list`, `show`, `export`; `name` (`*` = all), `vars`, `dataset` (CSV), `mode` (`strict`), `workers` (1–8), `role` |
@@ -376,7 +376,8 @@ Environment variables in the client's `env` / `environment` block. All optional.
 | `FASTQA_VIEWPORT` | `1280x800` | Browser window size. |
 | `FASTQA_COOKIES` | `keep` | `accept` or `reject` answers the cookie banner on every `open`. |
 | `FASTQA_MAX_LINES` | `250` | Most snapshot lines per result. |
-| `FASTQA_FOLD` | on | `off` lists a new page in full. By default `act` folds the lines it showed earlier in the session (header, sidebar, footer) into one line. |
+| `FASTQA_FOLD` | on | `off` lists a page in full. By default `act` folds the lines it showed earlier in the session (header, sidebar, footer) into one line. |
+| `FASTQA_SCREENSHOT_SCALE` | on | `off` returns page screenshots at full size. By default they are scaled down to a pixel budget; an element screenshot is never scaled. |
 | `FASTQA_DIR` | `.fastqa` | Where flows, reports, screenshots and `config.json` live. |
 | `FASTQA_VAR_<name>` | – | Value for a `{{name}}` placeholder. The agent types `{{password}}`; the value never enters the conversation. Secret-looking names are masked in every output. |
 | `FASTQA_IGNORE_HTTPS_ERRORS` | see right | `true` accepts invalid certificates (test servers). Default: accepted without a config file, refused with one. |

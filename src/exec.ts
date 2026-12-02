@@ -104,6 +104,10 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
       if (control) action.control = control;
       let stepOk = false;
       const stepStart = Date.now();
+      // a fixed wait (no target): what the page did meanwhile is read once it is over, to say when it did nothing
+      const fixedWait = o.facts && step.do === 'wait' && !step.target && !!session.page;
+      const requestsAtStart = obs.stats.requests;
+      let waited: ProbeData | undefined;
       try {
         const r = await runStep(session, bind(step, o.vars ?? {}, session.redactor), step);
         obs.actions.executed(action); // what follows is the settle phase
@@ -138,6 +142,8 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
         // as a passed assertion.
         if (step.do.startsWith('expect_') && !cancelled) assertions[stepOk ? 'passed' : 'failed']++;
         if (stepOk && r.recorded) o.onRecorded?.(r.recorded);
+        // the window since the last drain is the wait itself (plus what the page still did after the step before it)
+        if (r.ok && fixedWait) waited = await drain(lastOwner, 'gap');
         if (r.ok && INTERACTIVE.test(step.do)) {
           watched[i] = { action, probed, executedAt, endedAt: Date.now(), ...where(session, urlBefore, pagesBefore) };
           if (probed || step.do === 'goto') { await drain(i, 'own'); lastOwner = i; }
@@ -145,6 +151,12 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
       } finally {
         obs.actions.endAction(action, stepOk);
         events[i] = session.takeEvents();
+      }
+      // Agents add fixed waits out of habit, and they were a fifth of a session's time. One that passed without a
+      // request, a change of the page or a dialog is said, so the habit can be dropped; a wait that was needed says nothing.
+      if (waited && obs.stats.requests === requestsAtStart && !events[i].length && quiet(waited)) {
+        const ms = Math.min(Number(step.value || 500), 10000);
+        (facts[i] ??= []).push(`${FACT}idle: no request and no page change in these ${ms}ms (steps already wait for the page to settle)`);
       }
       if (!stepOk) {
         ok = false;
@@ -216,6 +228,9 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
   }
   return { ok, lines, text, events: [earlier, ...events], failedAt, ms: Date.now() - t0, batchId: batch.batchId, steps: steps.length, assertions, requestsBefore, ...(cancelled ? { cancelled } : {}), ...(softFailed ? { softFailed } : {}) };
 }
+
+/** Nothing a person would notice happened in the window: no DOM change, new text, message, validation, form state or scroll. */
+const quiet = (p: ProbeData) => !p.mutations && !p.texts.length && !p.messages.length && !p.invalid.length && !p.marked && !p.changed && !p.scrolled;
 
 interface Watched { action: ActionRecord; probed: boolean; executedAt: number; endedAt: number; navigatedTo?: string; newPage: boolean }
 interface ProbeWindow { owner: number; kind: 'own' | 'gap'; data?: ProbeData; at: number }

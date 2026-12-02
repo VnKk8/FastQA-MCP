@@ -14,15 +14,20 @@ const storeFrame = (body) => `<header><a href="#home">Home</a> <a href="#product
 <footer><p>Demo shop footer text</p><a href="#terms">Terms</a> <a href="#privacy">Privacy</a></footer>`;
 
 const pages = {
+  // a page three screens tall, for full-page screenshots
+  tall: () => shell('Facts tall', `<h1>Tall page</h1><div style="height:2600px;background:linear-gradient(#eee,#999)">a long page</div><p>The end</p>`),
   // two pages of one store: what the page says after a batch, and the lines of a new page that were listed before
   storea: () => shell('Facts store', storeFrame(`<h1>Blue mug</h1>
 <p>Price: 12.50 EUR</p>
 <table><tr><td>Items</td><td id="n">0</td></tr><tr><td>Cart total</td><td id="t">0.00 EUR</td></tr></table>
 <button type="button" id="add">Add to cart</button> <button type="button" id="rm">Empty cart</button>
+<a href="#offer" id="offer">Special offer</a> <button type="button" id="hide">Hide offer</button> <button type="button" id="slow">Slow add</button>
 <a href="/facts/storeb">Checkout</a>`), `
 const set = (n) => { document.getElementById('n').textContent = String(n); document.getElementById('t').textContent = (n * 12.5).toFixed(2) + ' EUR'; };
 document.getElementById('add').onclick = () => set(Number(document.getElementById('n').textContent) + 1);
-document.getElementById('rm').onclick = () => set(0);`),
+document.getElementById('rm').onclick = () => set(0);
+document.getElementById('hide').onclick = () => document.getElementById('offer').remove();
+document.getElementById('slow').onclick = () => setTimeout(() => set(5), 350);`),
   storeb: () => shell('Facts checkout', storeFrame(`<h1>Checkout</h1>
 <table><tr><td>Subtotal</td><td>12.50 EUR</td></tr><tr><td>Shipping</td><td>7.99 EUR</td></tr><tr><td>Grand total</td><td>120.49 EUR</td></tr></table>
 <p id="note">Order note

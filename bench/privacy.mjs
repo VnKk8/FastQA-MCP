@@ -160,15 +160,40 @@ const rule = { id: 'ORDER-SUCCESS', method: 'POST', path: '/api/orders', status:
 
   await s.call('open', { url: `${base}/login`, fresh: true });
   let got = await shot();
-  check('an empty password field is shown as the page draws it: no mask, no note', got.text === '' && (await magenta(got.img)) === 0, got.text);
+  check('an empty password field is shown as the page draws it: no mask, no note about one', !/privacy/.test(got.text) && (await magenta(got.img)) === 0, got.text);
   await s.call('act', { steps: [{ do: 'fill', target: 'Password', value: '{{password}}' }] });
   got = await shot();
   has('a filled password field is covered, and the result says the box is not part of the page', got.text, /1 filled password field/, /not part of the page/);
   check('the cover is a neutral colour that cannot be read as a styling bug', (await magenta(got.img)) === 0, 'magenta pixels in the screenshot');
   got = await shot({ full_page: true });
   has('full-page screenshots say it too', got.text, /not part of the page/);
-  await browser.close();
+  // page screenshots are scaled down to a pixel budget (a viewport image was about 1,430 tokens, a full page 3,200);
+  // an element is shown at full size, and the result says the scale
+  const size = (b64) => page.evaluate(async (src) => { const img = new Image(); img.src = src; await img.decode(); return { w: img.width, h: img.height }; }, `data:image/jpeg;base64,${b64}`);
+  await s.call('open', { url: `${base}/facts/storea`, fresh: true });
+  got = await shot();
+  let d = await size(got.img);
+  check('a viewport screenshot is scaled down to its pixel budget, in proportion', d.w * d.h <= 620_000 && d.w < 1280 && Math.abs(d.w / d.h - 1280 / 800) < 0.02, JSON.stringify(d));
+  has('…and the result says the scale and how to see a part at full size', got.text, /shown at \d+% of 1280×800 px/, 'target');
+  await s.call('open', { url: `${base}/facts/tall` });
+  got = await shot({ full_page: true });
+  d = await size(got.img);
+  check('a full-page screenshot of a long page has its own budget', d.w * d.h <= 920_000 && d.h > d.w, JSON.stringify(d));
+  has('…and says the scale of the whole page', got.text, /shown at \d+% of 1280×\d{4} px/);
+  await s.call('open', { url: `${base}/facts/storea` });
+  got = await shot({ target: 'Add to cart' });
+  d = await size(got.img);
+  check('an element screenshot is not scaled', !/shown at/.test(got.text) && d.w > 20, JSON.stringify(d) + got.text);
   await s.close();
+  {
+    const full = await connect({ prefix: 'fq-priv-g-', env: { FASTQA_SCREENSHOT_SCALE: 'off' } });
+    await full.call('open', { url: `${base}/facts/storea`, fresh: true });
+    const r = await full.raw('screenshot', {});
+    const dim = await size(r.content.find((x) => x.type === 'image').data);
+    check('FASTQA_SCREENSHOT_SCALE=off: the screenshot at full size, as 1.0.7 returned it', dim.w === 1280 && dim.h === 800 && r.content.length === 1, JSON.stringify(dim));
+    await full.close();
+  }
+  await browser.close();
 }
 
 srv.close();
