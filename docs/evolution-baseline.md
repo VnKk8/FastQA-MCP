@@ -46,6 +46,8 @@ Captured by `node bench/capture-baseline.mjs 0.3.2` (kept in the repo so it can 
 
 `bench/compat.mjs` replays the legacy flow and compares the current build with these files.
 
+Since 1.0.8 the comparison baseline is the previous release: `docs/baseline/responses-1.0.7.txt` and `bench/fixtures/legacy/tools-1.0.7.json`, recorded from the published 1.0.7 build with `FASTQA_TEST_DIST=<1.0.7 build>/dist/index.js node bench/capture-baseline.mjs 1.0.7`. The two 0.3.2 files above were removed (they are in the history of the repository); the flow saved by 0.3.2 stays and is still replayed, next to one saved by 1.0.7.
+
 ## Test baseline
 
 `npm test` on `41815d3`: all pass.
