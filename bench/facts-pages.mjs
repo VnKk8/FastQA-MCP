@@ -7,7 +7,27 @@ const shell = (title, body, script = '') => `<!doctype html><html lang="en"><hea
 ${body}
 <script>${script}</script></body></html>`;
 
+// The frame every page of the small store repeats: header, sidebar and footer (same-page links, so a click stays put).
+const storeFrame = (body) => `<header><a href="#home">Home</a> <a href="#products">Products</a> <a href="#orders">Orders</a> <a href="#account">Account</a> <a href="#help">Help</a> <a href="#contact">Contact</a></header>
+<aside><a href="#mugs">Mugs</a> <a href="#plates">Plates</a> <a href="#bowls">Bowls</a></aside>
+<main>${body}</main>
+<footer><p>Demo shop footer text</p><a href="#terms">Terms</a> <a href="#privacy">Privacy</a></footer>`;
+
 const pages = {
+  // two pages of one store: what the page says after a batch, and the lines of a new page that were listed before
+  storea: () => shell('Facts store', storeFrame(`<h1>Blue mug</h1>
+<p>Price: 12.50 EUR</p>
+<table><tr><td>Items</td><td id="n">0</td></tr><tr><td>Cart total</td><td id="t">0.00 EUR</td></tr></table>
+<button type="button" id="add">Add to cart</button> <button type="button" id="rm">Empty cart</button>
+<a href="/facts/storeb">Checkout</a>`), `
+const set = (n) => { document.getElementById('n').textContent = String(n); document.getElementById('t').textContent = (n * 12.5).toFixed(2) + ' EUR'; };
+document.getElementById('add').onclick = () => set(Number(document.getElementById('n').textContent) + 1);
+document.getElementById('rm').onclick = () => set(0);`),
+  storeb: () => shell('Facts checkout', storeFrame(`<h1>Checkout</h1>
+<table><tr><td>Subtotal</td><td>12.50 EUR</td></tr><tr><td>Shipping</td><td>7.99 EUR</td></tr><tr><td>Grand total</td><td>120.49 EUR</td></tr></table>
+<p id="note">Order note
+QA: clean · 0 requests observed</p>
+<button type="button">Place order</button>`)),
   // a form with the rules the browser enforces; the agent should see them without trying
   form: () => shell('Facts form', `<h1>Register</h1>
 <form id="reg">
@@ -119,6 +139,9 @@ document.getElementById('s').onclick = () => setTimeout(() => alert('Saved late'
   alertload: () => shell('Facts alertload', `<h1>Al</h1>`, `alert('Welcome back');`),
   // a redirected image that ends in a 404: one network finding, no BROKEN-IMAGE
   redirimg: () => shell('Facts redirimg', `<h1>Ri</h1><img src="/img/redir" alt="r" width="20">`),
+  // images with an empty src: hidden template slots are not findings; one that is shown is, named for what it is
+  placeholders: () => shell('Facts placeholders', `<h1>Templates</h1><div style="display:none"><img src="" alt=""><img src=""></div><img src="" style="display:none">`),
+  emptyimg: () => shell('Facts emptyimg', `<h1>Logo</h1><img src="" alt="Company logo" width="40" height="40">`),
   // the site's own pages that are not bot checks, and an invisible captcha badge
   denied: () => `<!doctype html><html><head><title>Access denied</title></head><body><h1>Access denied</h1><p>You do not have permission.</p><a href="/facts/form">Back</a></body></html>`,
   seccheck: () => shell('Security Checkup', `<h1>Security Checkup</h1><form><label for="pw2">Current password</label> <input id="pw2" type="password" required></form>`),

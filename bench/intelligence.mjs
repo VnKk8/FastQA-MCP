@@ -119,6 +119,7 @@ const writeFlow = (dir, name, steps, extra = {}) => {
   await rule('negated', 'Save profile', 'FALSE-SUCCESS', false, 'an honest "Changes not saved" (a success word under a negation)');
   await rule('falsefailure', 'Submit order', 'FALSE-FAILURE', true, 'HTTP 201 with an error alert');
   await rule('validation', 'Create account', 'FALSE-FAILURE', false, 'the browser blocked the form (validation)');
+  await rule('rejected', 'Apply code', 'FALSE-FAILURE', false, 'the page rejected the input and said why (HTTP 200 is how many apps answer that)');
   out = await run('unrelated', [{ do: 'click', target: 'Save note' }, { do: 'click', target: 'Show tip' }]);
   matrix.push({ ruleId: 'FALSE-FAILURE', scenario: 'an error toast of a later action', expectFinding: false, got: / FALSE-FAILURE /.test(out) });
   lacks('FALSE-FAILURE not raised: the error toast belongs to a later action without a submission', out, 'FALSE-FAILURE');
@@ -128,17 +129,24 @@ const writeFlow = (dir, name, steps, extra = {}) => {
   has('KEYED-RETRY: the same key twice is an info lead, not silence (FQA-05)', out, '· 1 info');
   { const ev = await s.call('evidence', { view: 'findings' }); has('KEYED-RETRY: listed as a possible retry to verify, never proof of safety', ev, 'KEYED-RETRY', 'same idempotency key'); }
   out = await rule('dup', 'Pay invoice', 'DUPLICATE-SUBMIT', true, 'the same body twice at once');
-  has('a run of steps without assertions says that nothing was verified', out, / · no assertions\n|· no assertions$/m);
+  has('a run of steps without assertions says that nothing was verified', out, / · no assertions( · session time (\d+m)?\d+s)?(\n|$)/);
   await rule('bigdiff', 'Send data', 'DUPLICATE-SUBMIT', false, 'two different 2 MB bodies of the same length');
   await rule('bigsame', 'Send data', 'DUPLICATE-SUBMIT', true, 'two equal 2 MB bodies');
   await rule('otherbody', 'Sync now', 'SILENT-FAILURE', true, 'sent again with another body: not a retry of the same submission');
 
-  // structured content carries the same explanation as the text
+  // structured content carries the same explanation as the text: checked where the finding is new (a lane of its own)
+  await s.call('open', { url: `${base}/intel/falsesuccess`, lane: 'agree' });
+  const first = await s.raw('act', { steps: [{ do: 'click', target: 'Save profile' }], lane: 'agree' });
+  const firstText = first.content.map((c) => c.text ?? '').join('\n');
+  const firstTop = first.structuredContent?.quality?.findings?.[0];
+  check('structured and text results agree on the explanation of the top finding', !!firstTop?.explanation?.next && firstText.includes(`Next: ${firstTop.explanation.next}`), JSON.stringify(firstTop));
+  await s.call('close', { lane: 'agree' });
+  // in the default session the same finding was explained before: the text says "(again)" and does not explain it twice
   await s.call('open', { url: `${base}/intel/falsesuccess` });
   const raw = await s.raw('act', { steps: [{ do: 'click', target: 'Save profile' }] });
   const textOut = raw.content.map((c) => c.text ?? '').join('\n');
   const top = raw.structuredContent?.quality?.findings?.[0];
-  check('structured and text results agree on the explanation of the top finding', !!top?.explanation?.next && textOut.includes(`Next: ${top.explanation.next}`), JSON.stringify(top));
+  check('a repeat keeps its explanation in the structured result and is not explained again in the text', !!top?.explanation?.next && top?.again === true && /\(again\)/.test(textOut) && !textOut.includes('Next:'), `${JSON.stringify(top)}\n${textOut}`);
   // the same findings were reported earlier in this session: now they are "seen again", never called clean
   const q = raw.structuredContent?.quality;
   check('structured result: assertions are separate from findings; a repeat is "seen again"', raw.structuredContent?.assertions?.passed === 0 && q?.newCount === 0 && q?.recurringCount >= 1 && q?.status === 'findings', JSON.stringify({ a: raw.structuredContent?.assertions, q: { status: q?.status, newCount: q?.newCount, recurringCount: q?.recurringCount } }));
@@ -169,6 +177,18 @@ const writeFlow = (dir, name, steps, extra = {}) => {
   lacks('visual: an intentional ellipsis and a scroll container are not issues', out, 'Intentional ellipsis', 'a wide table');
   check('visual: page attributes cannot forge a result line', /forged role/i.test(out) && !/\nQA: clean · 0 requests observed/.test(out), out);
   has('visual: says what it did not inspect', out, 'Not inspected: iframes');
+  lacks('visual: text hidden on purpose for screen readers (a 1 px box) is not clipped text', out, 'Skip to content');
+  // 1.0.8: a result points to these checks when they have something to show, so they get used
+  out = await s.call('open', { url: `${base}/intel/visual` });
+  has('open: a page with possible layout issues says so, and where to look', out, /\n↳ layout: \d+ possible issues \(overflow, clipped, overlap, obstructed[^)]*\): evidence \{view:"visual"\}/);
+  out = await s.call('open', { url: `${base}/facts/storea` });
+  lacks('open: a page without layout issues gets no layout line', out, '↳ layout');
+  out = await s.call('act', { steps: [{ do: 'goto', value: `${base}/intel/visual` }], snapshot: 'none' });
+  has('act: a new page with possible layout issues says so, whatever snapshot was asked for', out, /\n↳ layout: \d+ possible issues/);
+  out = await s.call('act', { steps: [{ do: 'goto', value: `${base}/facts/form` }] });
+  has('act: a new page with a form says how many test ideas it has', out, /\n↳ page: 1 form, 5 fields \(2 required\), \d+ test ideas in evidence view "forms"/);
+  out = await s.call('act', { steps: [{ do: 'fill', target: 'Nickname', value: 'ab' }] });
+  lacks('act: staying on a page does not repeat its page facts', out, '↳ page:', '↳ layout');
   await s.close();
 
   const o = await connect({ prefix: 'fq-intel-3o-', config: { browser: { allowedOrigins: [base] } } });

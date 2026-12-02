@@ -5,11 +5,11 @@ import { runStep, bind, labelOf } from './runner.js';
 import type { Observer } from './observation/observer.js';
 import { summarize, type QualityBlock } from './quality/summary.js';
 import type { PolicyOutcome } from './quality/engine.js';
-import type { ActionRecord, Finding } from './observation/types.js';
+import type { ActionRecord, Association, Finding } from './observation/types.js';
 import type { SessionEvent } from './session.js';
 import { INTERACTIVE } from './correlation/actions.js';
 import { PROBED, failed, deadClick, silentFailures, stuckLoading, toldOf, type ActionEffects, type Judging } from './quality/effects.js';
-import { mergeProbes, type ProbeData } from './probe.js';
+import { mergeProbes, EMPTY_SRC, type ProbeData } from './probe.js';
 import { effectLine, eventText, FACT } from './facts.js';
 
 /** How long after its action a suspected silent failure or dead click is watched before it is judged (only then). */
@@ -30,6 +30,8 @@ export interface BatchOptions {
   onRecorded?: (r: RecordedStep) => void;
   /** add the fact lines ("  ↳ …") after the steps they belong to (act results; not replays and reports) */
   facts?: boolean;
+  /** act keep_going: a failed expect_* step is a verdict and the next steps still run; a failed action still stops the batch */
+  keepGoing?: boolean;
 }
 export interface BatchResult {
   ok: boolean;
@@ -47,6 +49,8 @@ export interface BatchResult {
   requestsBefore: number;
   /** the tool call was cancelled: the batch stopped before a step (see FQA-18) */
   cancelled?: boolean;
+  /** keep_going: checks that failed without stopping the batch. With failedAt unset, every step ran. */
+  softFailed?: number;
 }
 /** Explicit assertions of a batch. notRun: assertions after a failed step, which never ran (absent when none). */
 export interface Assertions { passed: number; failed: number; notRun?: number }
@@ -73,7 +77,7 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
   };
   const earlier = session.takeEvents(); // between the previous batch and this one
   const assertions: Assertions = { passed: 0, failed: 0 };
-  let ok = true; let failedAt: number | undefined; let cancelled = false;
+  let ok = true; let failedAt: number | undefined; let cancelled = false; let softFailed = 0;
   /** an action ran since the last settle (or none settled yet): the batch's final settle is needed */
   let unsettled = false;
   /** what was observed, as a key: when it is unchanged, judging the effects again would give the same result */
@@ -143,7 +147,10 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
         events[i] = session.takeEvents();
       }
       if (!stepOk) {
-        ok = false; failedAt = i + 1;
+        ok = false;
+        // keep_going: a failed check is counted and the batch goes on; only an action that failed, or a cancel, ends it
+        if (o.keepGoing && step.do.startsWith('expect_') && !cancelled) { softFailed++; continue; }
+        failedAt = i + 1;
         // the assertions after the failed step never ran: they are neither passed nor failed
         assertions.notRun = steps.slice(cancelled ? i : i + 1).filter((x) => x.do.startsWith('expect_')).length;
         break;
@@ -207,7 +214,7 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
       }),
     ];
   }
-  return { ok, lines, text, events: [earlier, ...events], failedAt, ms: Date.now() - t0, batchId: batch.batchId, steps: steps.length, assertions, requestsBefore, ...(cancelled ? { cancelled } : {}) };
+  return { ok, lines, text, events: [earlier, ...events], failedAt, ms: Date.now() - t0, batchId: batch.batchId, steps: steps.length, assertions, requestsBefore, ...(cancelled ? { cancelled } : {}), ...(softFailed ? { softFailed } : {}) };
 }
 
 interface Watched { action: ActionRecord; probed: boolean; executedAt: number; endedAt: number; navigatedTo?: string; newPage: boolean }
@@ -273,14 +280,16 @@ function goneAfter(windows: ProbeWindow[], i: number): Set<string> {
 /** First-party images the page could not show, whose request (after redirects) did not fail: a failed one is a NET finding. */
 function brokenImages(session: Session, action: ActionRecord | undefined, data?: ProbeData) {
   const obs = session.obs;
+  const assoc = (): Association => (action ? { actionId: action.actionId, confidence: 'inferred', reason: 'the image failed while the action ran and settled' } : { confidence: 'unattributed', reason: 'no action in progress' });
   for (const src of data?.images ?? []) {
+    if (src.startsWith(EMPTY_SRC)) { obs.quality.brokenImage('', assoc(), obs.redactor.text(src.slice(EMPTY_SRC.length))); continue; }
     let origin = ''; try { origin = new URL(src).origin; } catch { continue; }
     if (!obs.firstParty.has(origin)) continue;
     const url = obs.redactor.networkUrl(src);
     // the latest request for this URL, from the observer's index, and the redirects it led to
     let failedLoad = false;
     for (let x = obs.latestFor(url), n = 0; x && n < 10 && !failedLoad; x = x.redirectedTo ? obs.requests.get(x.redirectedTo) : undefined, n++) if (failed(x)) failedLoad = true;
-    if (!failedLoad) obs.quality.brokenImage(url, action ? { actionId: action.actionId, confidence: 'inferred', reason: 'the image failed while the action ran and settled' } : { confidence: 'unattributed', reason: 'no action in progress' });
+    if (!failedLoad) obs.quality.brokenImage(url, assoc());
   }
 }
 
@@ -308,9 +317,9 @@ export interface QualityResult { block: QualityBlock; text: string; policy: Poli
  * The quality section for a tool result: findings not shown yet (including late ones from earlier batches).
  * `assertions` (act results): the QA line also says whether anything was verified, so a run of steps is never read as a test.
  */
-export function qualityOf(obs: Observer | undefined, requestsBefore = 0, assertions?: Assertions): QualityResult | undefined {
+export function qualityOf(obs: Observer | undefined, requestsBefore = 0, assertions?: Assertions, clock?: string): QualityResult | undefined {
   if (!obs || !obs.quality.enabled) return undefined;
-  return summarize(obs, { requestsBefore, assertions });
+  return summarize(obs, { requestsBefore, assertions, clock });
 }
 
 /**
@@ -332,7 +341,7 @@ export async function finalize(session: Session): Promise<QualityResult | undefi
 /** Structured mirror of a tool result (opt-in: mcp.structuredContent). Execution, assertions and policy stay separate. */
 export function structured(b: BatchResult | undefined, q: QualityResult | undefined) {
   return {
-    execution: b ? { status: b.cancelled ? 'cancelled' : b.ok ? 'passed' : 'failed', actionCount: b.failedAt ?? b.steps, durationMs: b.ms, batchId: b.batchId } : undefined,
+    execution: b ? { status: b.cancelled ? 'cancelled' : b.ok ? 'passed' : 'failed', actionCount: b.failedAt ?? b.steps, ...(b.softFailed ? { failedChecks: b.softFailed } : {}), durationMs: b.ms, batchId: b.batchId } : undefined,
     assertions: b?.assertions,
     quality: q?.block,
   };

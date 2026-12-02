@@ -51,6 +51,7 @@ const place = [{ do: 'click', target: 'Place order' }, { do: 'expect_text', valu
   has('first occurrence: new finding, strict fails', out, 'QA: 1 new candidate finding (highest HIGH)', 'QA policy (strict): FAILED');
   out = await s.call('act', { steps: place });
   has('second occurrence: reported as seen again, with its count', out, 'QA: 1 known finding seen again (highest HIGH)', /F-001 HIGH NET-5XX .* ×2 \(again\)/);
+  lacks('second occurrence: the lead was explained the first time and is not explained again', out, 'Next:', 'leads, not confirmed defects');
   has('second occurrence: strict fails again', out, 'QA policy (strict): FAILED');
   lacks('second occurrence: never "clean"', out, 'QA: clean', 'QA policy (strict): passed');
   out = await s.call('act', { steps: [{ do: 'expect_text', value: 'Thank you' }] });

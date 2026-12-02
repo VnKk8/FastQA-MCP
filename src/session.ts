@@ -107,6 +107,12 @@ export function warnLegacyTls() {
   console.error('fastqa: invalid HTTPS certificates are accepted (0.3 default). Add .fastqa/config.json to be secure by default, or set FASTQA_IGNORE_HTTPS_ERRORS.');
 }
 export const DEFAULT_TIMEOUT = Number(env.FASTQA_TIMEOUT_MS || 5000);
+/** A page listing folds the lines shown before only when there are at least this many: a smaller saving is not worth a fold line. */
+const FOLD_MIN = 5;
+/** A snapshot line without its ref and indentation: what stays the same when a page repeats an element. */
+const lineKey = (l: string) => l.replace(/^\s*(e\d+ )?/, '');
+/** The colour of the boxes that cover masked elements in screenshots. Neutral on purpose: Playwright's default (#FF00FF) reads as a styling bug of the page. */
+export const MASK_COLOR = '#6b7280';
 
 /** Services that attach to every new session (artifacts, discovery, contracts) register here; keeps this module free of them. */
 export const sessionHooks = { created: [] as Array<(s: Session) => void> };
@@ -124,6 +130,8 @@ export class Session {
   page?: Page;
   /** last snapshot lines (for diffs) and ref -> selector hints (for stale refs + recording) */
   lastLines: string[] = [];
+  /** When this session opened its first page. Act results say the time since, so a time-boxed test can keep to its budget: the agent has no clock of its own. */
+  firstOpenAt?: number;
   hints = new Map<string, { hint: string; code?: string; frame?: string[]; gen?: number; id?: Identity; dup?: number }>();
   /** strict locators for the running batch (act strict:true); falls back to locator.strict from the config */
   strictNow?: boolean;
@@ -425,6 +433,8 @@ export class Session {
   async close(o: { maxMs?: number; graceMs?: number } = {}): Promise<'closed' | 'pending'> {
     const maxMs = o.maxMs ?? CLOSE_MAX_MS;
     const end = Date.now() + maxMs;
+    this.firstOpenAt = undefined;
+    this.forgetShown();
     await this.closeContext(Math.min(maxMs, CLOSE_MAX_MS) / 2);
     const b = this.browser;
     this.browser = undefined;
@@ -476,8 +486,10 @@ export class Session {
       catch (e) { if (!/context was destroyed|navigat/i.test(String(e))) throw e; await page.waitForLoadState('domcontentloaded').catch(() => {}); }
     }
     if (!res) throw new Error('Page kept navigating; could not take a snapshot');
+    if (res.rootProblem) return { items: [] as SnapItem[], truncated: false, url: res.url, title: res.title, page: res.page, texts: [] as string[], rootProblem: res.rootProblem };
     this.refBase = Math.max(this.refBase, res.maxRef);
     const items: SnapItem[] = [...res.items];
+    const texts: string[] = [...res.texts];
     let truncated = res.truncated;
     // iframes (same- and cross-origin): each visible frame gets its own indented block
     if (!root) {
@@ -489,13 +501,63 @@ export class Session {
           const indent = '  '.repeat(fr.chain.length);
           items.push({ line: `${'  '.repeat(fr.chain.length - 1)}frame ${JSON.stringify(fr.label)} [${fr.chain[fr.chain.length - 1]}]` });
           for (const it of r.items) items.push({ ...it, line: indent + it.line, frame: fr.chain });
+          for (const t of r.texts) if (texts.length < 400 && !texts.includes(t)) texts.push(t);
           truncated ||= r.truncated;
         } catch { /* frame navigated or detached mid-snapshot */ }
       }
     }
     for (const it of items) if (it.ref && it.hint) this.hints.set(it.ref, { hint: it.hint, code: it.code, frame: it.frame, gen: this.docGen, id: identityOf(it.line), ...(it.dup ? { dup: it.dup } : {}) });
-    return { items, truncated, url: res.url, title: res.title, page: res.page };
+    return { items, truncated, url: res.url, title: res.title, page: res.page, texts, rootProblem: undefined as 'missing' | 'invalid' | undefined };
   }
+
+  // ---- what the agent was shown and what the page said: per session, so every lane has its own history ----
+  /** Lines given to the agent in this session, without their refs. A new page folds them (renderFolded). */
+  private shownLines = new Set<string>();
+  /** What the page said at the end of the previous result. */
+  private lastTexts?: { url: string; lines: Set<string> };
+  /** Every text line a page of this session has said: what a new page repeats (header, sidebar, footer) is not news. */
+  private textSeen = new Set<string>();
+
+  /** Remembers lines the agent was given. Bounded: a very long session starts over instead of growing without end. */
+  noteShown(lines: string[]) {
+    if (this.shownLines.size > 20_000) this.shownLines.clear();
+    for (const l of lines) this.shownLines.add(lineKey(l));
+  }
+
+  /**
+   * The listing of a page with the lines the agent was shown before folded into one line. A new page has new refs but
+   * the same names, and a target is found by its name; `snapshot` still lists everything. Fewer than FOLD_MIN repeated
+   * lines are not worth a fold.
+   */
+  renderFolded(res: { items: SnapItem[]; truncated: boolean; url: string; title: string }, r: Redactor = sharedRedactor): string {
+    const lines = res.items.map((i) => i.line);
+    const known = lines.map((l) => this.shownLines.has(lineKey(l)));
+    const n = known.filter(Boolean).length;
+    this.noteShown(lines);
+    if (n < FOLD_MIN) return Session.render(res, r);
+    const fresh = lines.filter((_, i) => !known[i]);
+    return `url: ${r.pageUrl(res.url)}\ntitle: ${res.title}\n${fresh.length ? fresh.join('\n') + '\n' : ''}… ${n} lines as listed before in this session: target them by name; snapshot lists all`
+      + (res.truncated ? '\n… (truncated; use snapshot with root=<css> to scope)' : '');
+  }
+
+  /**
+   * What the page says now that it did not say before: compared with the previous result while the page is the same
+   * (so a value that returns to an earlier state is still news), and with every page of the session after a navigation
+   * (so the header, sidebar and footer text is not). The first page of a session has nothing to be compared with.
+   */
+  textFacts(url: string, texts: string[]): { same: boolean; lines: string[] } | undefined {
+    const page = url.split('#')[0];
+    const prev = this.lastTexts;
+    const same = !!prev && prev.url === page;
+    const fresh = !prev ? [] : texts.filter((t) => (same ? !prev.lines.has(t) : !this.textSeen.has(t)));
+    this.lastTexts = { url: page, lines: new Set(texts) };
+    if (this.textSeen.size > 20_000) this.textSeen.clear();
+    for (const t of texts) this.textSeen.add(t);
+    return fresh.length ? { same, lines: fresh } : undefined;
+  }
+
+  /** A closed session forgets what it showed: the next open starts a new history. */
+  private forgetShown() { this.shownLines.clear(); this.textSeen.clear(); this.lastTexts = undefined; }
 
   /** Visible child frames with their selector chain from the top page (nested frames supported). */
   async listFrames(): Promise<Array<{ frame: Frame; chain: string[]; label: string }>> {
@@ -1029,10 +1091,30 @@ export class Session {
     return c;
   }
 
-  /** Elements hidden in every screenshot: password fields plus privacy.maskSelectors. A screenshot can still show other secrets. */
-  maskLocators(): Locator[] {
-    if (!this.page) return [];
-    return ['input[type=password]', ...(this.cfg?.privacy.maskSelectors ?? [])].map((s) => this.page!.locator(s));
+  /**
+   * What every screenshot hides: password fields that hold a value, plus privacy.maskSelectors. An empty password field
+   * has nothing to hide and stays as the page draws it. `note` says whose the boxes are, so a reader never takes one for
+   * the page's own rendering (empty when nothing is covered). A screenshot can still show other secrets.
+   */
+  async screenshotMask(): Promise<{ mask: Locator[]; maskColor: string; note: string }> {
+    const page = this.page;
+    if (!page) return { mask: [], maskColor: MASK_COLOR, note: '' };
+    const shown = (l: Locator) => l.evaluateAll((els) => els.filter((e) => e.getClientRects().length).length).catch(() => 0);
+    const pw = page.locator('input[type=password]');
+    // only the positions leave the page, never a value; when the page cannot be asked, every password field is covered
+    const filled = await pw.evaluateAll((els) => els.flatMap((e, i) => ((e as HTMLInputElement).value && e.getClientRects().length ? [i] : []))).catch(() => undefined);
+    const custom = (this.cfg?.privacy.maskSelectors ?? []).map((s) => page.locator(s));
+    const customShown = (await Promise.all(custom.map(shown))).reduce((a, b) => a + b, 0);
+    const pwCount = filled ? filled.length : await shown(pw);
+    const parts = [
+      pwCount ? `${pwCount} ${filled ? 'filled ' : ''}password field${pwCount === 1 ? '' : 's'}` : '',
+      customShown ? `${customShown} element${customShown === 1 ? '' : 's'} from privacy.maskSelectors` : '',
+    ].filter(Boolean);
+    const n = pwCount + customShown;
+    return {
+      mask: [...(filled ? filled.map((i) => pw.nth(i)) : [pw]), ...custom], maskColor: MASK_COLOR,
+      note: n ? `privacy: ${parts.join(' and ')} ${n === 1 ? 'is covered by a grey box' : 'are covered by grey boxes'} in screenshots; ${n === 1 ? 'the box is' : 'the boxes are'} FastQA's, not part of the page` : '',
+    };
   }
 
   takeEvidence(): Evidence {

@@ -30,7 +30,18 @@ function page<T>(view: string, items: T[], q: EvidenceQuery): { items: T[]; foot
 }
 
 const ms = (n?: number) => (n === undefined ? '…' : `${Math.round(n)}ms`);
-const short = (rec: RequestRecord) => `${rec.method} ${rec.url.replace(rec.origin, '')}`;
+/**
+ * A third-party request in a list is named by its host, which says whose it is. The names of its parameters say nothing
+ * a tester needs, and analytics calls carry dozens: they are counted instead.
+ */
+function thirdParty(rec: RequestRecord): string {
+  try {
+    const u = new URL(rec.url);
+    const n = u.search.length > 1 ? u.search.slice(1).split('&').length : 0;
+    return `${u.host}${u.pathname}${n ? `?…${n} param${n === 1 ? '' : 's'}` : ''}`;
+  } catch { return rec.url; }
+}
+const short = (rec: RequestRecord) => `${rec.method} ${rec.firstParty ? rec.url.replace(rec.origin, '') : thirdParty(rec)}`;
 
 export function requestRow(obs: Observer, r: RequestRecord): string {
   const status = r.failure ? (r.aborted ? 'aborted' : `FAILED ${r.failure.replace(/^net::/, '')}`) : r.status ?? 'pending';

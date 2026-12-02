@@ -129,7 +129,8 @@ export function summarize(obs, o = {}) {
     if (earlier.count)
         tail.unshift(`${plural(earlier.count, 'earlier candidate')} still open (${earlier.top.map((f) => `${f.id} ${f.severity.toUpperCase()}`).join(', ')}${earlier.count > 2 ? `, +${earlier.count - 2}` : ''})`);
     const lines = [];
-    const asserted = assertionNote(o.assertions);
+    // the session clock ends the QA line of an act result (" · session time 4m36s"): the agent cannot read a clock of its own
+    const asserted = assertionNote(o.assertions) + (o.clock ?? '');
     if (shown.length) {
         const what = [nNew ? plural(nNew, 'new candidate finding') : '', nAgain ? `${plural(nAgain, 'known finding')} seen again` : ''].filter(Boolean).join(', ');
         lines.push(`QA: ${what} (highest ${shown[0].severity.toUpperCase()}) · ${tail.join(' · ')}${asserted}`);
@@ -139,9 +140,11 @@ export function summarize(obs, o = {}) {
             lines.push(`  +${shown.length - inline.length} more`);
         // one specific, safe next check for the most important lead, instead of a generic instruction
         const top = inline[0] ? why.get(inline[0].id) : undefined;
-        lines.push(top
-            ? `  → leads, not confirmed defects. ${inline[0].id}: ${top.impact}. Next: ${top.next}${relatedNote(inline)}`
-            : '  → leads, not confirmed defects: check them with evidence {view:"findings"} before reporting success');
+        // every lead shown here was explained when it was new: "(again)" says so, and the explanation is not repeated
+        if (nNew)
+            lines.push(top
+                ? `  → leads, not confirmed defects. ${inline[0].id}: ${top.impact}. Next: ${top.next}${relatedNote(inline)}`
+                : '  → leads, not confirmed defects: check them with evidence {view:"findings"} before reporting success');
     }
     else {
         // "clean" only when nothing qualifies it: complete coverage, no open lead, every applicable check ran, every finding

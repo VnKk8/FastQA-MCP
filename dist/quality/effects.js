@@ -161,6 +161,14 @@ export function falseSuccess(e, j) {
     return { rec: bad[0], said: t.success[0], strong: t.strong };
 }
 /**
+ * An error message that says the input was not accepted (invalid, required, already taken, expired, does not match…).
+ * That is the page answering the person, and HTTP 200 is how many applications deliver such an answer: no contradiction
+ * between what was sent and what was shown. English wording only; other languages keep the plain rule.
+ */
+const REJECTED = /\b(not (a )?valid|invalid|incorrect|(is|are) required|required field|must (be|contain|have|match|include)|do(es)? not match|doesn'?t match|don'?t match|already (exists?|taken|in use|registered|been used|used)|too (short|long|many|few|large|small|weak)|(has|is|have) expired|expired (code|coupon|card|link|token|voucher)|please (enter|select|choose|provide|fill|check|correct)|at (least|most) \d|minimum|maximum)\b/i;
+/** True when every error message of the action reads as a rejected input. */
+export const rejectedInput = (messages) => messages.length > 0 && messages.every((m) => REJECTED.test(m));
+/**
  * FALSE-FAILURE: every call of the action has an outcome, none failed, at least one was a submission, and right after the
  * action the page showed an error message (not form validation) and no success message. HTTP 2xx is not proof that the
  * business operation succeeded, so this stays a low-confidence lead.
@@ -173,6 +181,9 @@ export function falseFailure(e, j) {
         return undefined;
     const t = outcomeTold(e);
     if (!t.error.length || t.success.length || t.mixed || t.validation)
+        return undefined;
+    // the page said the input was not accepted: an answer to the person, not an operation that failed behind a 2xx
+    if (rejectedInput(t.error))
         return undefined;
     // another call that failed meanwhile (background or ambiguous, so not in this action's list) may be what the message
     // is about: then it is no lead. Asked only now, when everything else points to a false failure.

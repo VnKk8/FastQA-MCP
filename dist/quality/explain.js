@@ -1,4 +1,6 @@
 const READ = /^(GET|HEAD|OPTIONS)$/;
+/** The `actual` of a BROKEN-IMAGE finding for a shown image without a source: nothing was requested, so there is no response to look at. */
+export const NO_SOURCE = 'the image is shown but its src is empty';
 /** How sure the link between an observation and an action is, in plain words. */
 export function relationOf(a, describe) {
     switch (a.confidence) {
@@ -51,6 +53,8 @@ export function explain(f, describe) {
         case 'STUCK-LOADING':
             return { relation, impact: 'the page still shows it is loading although its calls finished; the person may wait forever', next: 'if it matters, take one snapshot to see whether the indicator has cleared' };
         case 'BROKEN-IMAGE':
+            if (f.actual === NO_SOURCE)
+                return { relation, impact: 'the page shows an image slot with no source; the person sees a gap or a broken-image icon', next: 'take a screenshot to see where the empty image is' };
             return { relation, impact: 'an image could not be shown although it arrived (wrong type or corrupt file)', next: 'open evidence {view:"network"} for the image URL and check its content type' };
         case 'STATE-INVARIANT':
             return { relation, impact: 'the page did not show what the configured rule expects after this response', next: 'take a snapshot and compare it with the rule in .fastqa/config.json' };

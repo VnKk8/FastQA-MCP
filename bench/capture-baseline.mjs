@@ -1,8 +1,9 @@
 // Runs a fixed script of tool calls and CLI runs and returns the public contracts of the build under test:
 // tool schemas, normalized responses, a saved flow, CLI exit codes.
 //   node bench/capture-baseline.mjs <label>   writes bench/fixtures/legacy/* and docs/baseline/responses-<label>.txt
-// It was run once against 0.3.2 before the evolution work. bench/compat.mjs runs the same script against the current
-// build and compares the result with those files.
+// FASTQA_TEST_DIST points it at the build to record (see lib.mjs). The baseline is the previous release: it was
+// recorded from the published 1.0.7 build. bench/compat.mjs runs the same script against the current build and
+// compares the result with those files.
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
@@ -12,18 +13,20 @@ import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { start } from './demo-server.mjs';
+import { DIST } from './lib.mjs';
 
-// Paths below the data directory print with the platform's separator. The 0.3.2 baseline was recorded on Windows,
+// Paths below the data directory print with the platform's separator. The baseline was recorded on Windows,
 // so both sides of a comparison are brought to forward slashes.
 export const slashes = (s) => s.replace(/<FASTQA_DIR>[^\s'"]*/g, (m) => m.replace(/\\/g, '/'));
 
-export async function runContractScript() {
+/** `extraEnv`: settings for the server and CLI under test (compat.mjs turns off what a release changed on purpose). */
+export async function runContractScript(extraEnv = {}) {
   const srv = await start();
   const base = `http://127.0.0.1:${srv.address().port}`;
   const dir = mkdtempSync(path.join(tmpdir(), 'fq-cap-'));
-  const env = { ...process.env, FASTQA_DIR: dir, FASTQA_VAR_password: 'secret123' };
+  const env = { ...process.env, FASTQA_DIR: dir, FASTQA_VAR_password: 'secret123', ...extraEnv };
   const c = new Client({ name: 'capture', version: '0' });
-  await c.connect(new StdioClientTransport({ command: 'node', args: [path.resolve('dist/index.js')], env }));
+  await c.connect(new StdioClientTransport({ command: 'node', args: [DIST], env }));
   const norm = (s) => slashes(s.split(base).join('{{base}}').split(dir).join('<FASTQA_DIR>')).replace(/\d+ms/g, 'Nms').replace(/fail-\d+/g, 'fail-N')
     .replace(/\d{4}-\d\d-\d\dT[\d-]+Z/g, '<stamp>').replace(/legacy-shop-[\w-]+\.jpg/g, 'legacy-shop-N.jpg');
   const log = [];
@@ -64,7 +67,7 @@ export async function runContractScript() {
   const flow = readFileSync(path.join(dir, 'flows', 'legacy-shop.json'), 'utf8').split(base).join('{{base}}');
   writeFileSync(path.join(dir, 'flows', 'legacy-shop.json'), flow);
 
-  const run = (a) => promisify(exec)(`node "${path.resolve('dist/index.js')}" ${a}`, { env }).then((r) => ({ code: 0, ...r }), (e) => e);
+  const run = (a) => promisify(exec)(`node "${DIST}" ${a}`, { env }).then((r) => ({ code: 0, ...r }), (e) => e);
   for (const a of [`run legacy-shop --var=base=${base}`, `run legacy-shop --var=base=${base} --var=password=wrong`, 'run no-such-flow', '--version']) {
     const r = await run(a);
     const err = norm(String(r.stderr || '')).split('\n').filter((l) => l.trim() && !/^fastqa: /.test(l))[0];
@@ -80,7 +83,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   mkdirSync('bench/fixtures/legacy/flows', { recursive: true });
   mkdirSync('docs/baseline', { recursive: true });
   writeFileSync(`bench/fixtures/legacy/tools-${label}.json`, JSON.stringify(tools, null, 2) + '\n');
-  writeFileSync('bench/fixtures/legacy/flows/legacy-shop.json', flow);
+  // legacy-shop.json itself is the file 0.3.2 saved: it stays, as proof that old flow files still replay
+  writeFileSync(`bench/fixtures/legacy/flows/legacy-shop-${label}.json`, flow);
   writeFileSync(`docs/baseline/responses-${label}.txt`, responses);
   console.log(`captured ${tools.length} tool schemas -> bench/fixtures/legacy, docs/baseline/responses-${label}.txt`);
 }

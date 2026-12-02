@@ -141,5 +141,35 @@ const rule = { id: 'ORDER-SUCCESS', method: 'POST', path: '/api/orders', status:
   await s.close();
 }
 
+// ---------------------------------------------------------------- F. screenshot masks: only what holds a secret, in a neutral colour, and said
+{
+  const s = await connect({ prefix: 'fq-priv-f-' });
+  // share of strongly magenta pixels in a JPEG (Playwright's default mask colour is #FF00FF), decoded in a browser
+  const { chromium } = await import('playwright');
+  const browser = await chromium.launch();
+  const page = await browser.newPage();
+  const magenta = (b64) => page.evaluate(async (src) => {
+    const img = new Image(); img.src = src; await img.decode();
+    const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+    const g = c.getContext('2d'); g.drawImage(img, 0, 0);
+    const d = g.getImageData(0, 0, c.width, c.height).data; let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i] > 200 && d[i + 1] < 90 && d[i + 2] > 200) n++;
+    return n;
+  }, `data:image/jpeg;base64,${b64}`);
+  const shot = async (args = {}) => { const r = await s.raw('screenshot', args); return { img: r.content.find((x) => x.type === 'image')?.data, text: r.content.map((x) => x.text ?? '').join('') }; };
+
+  await s.call('open', { url: `${base}/login`, fresh: true });
+  let got = await shot();
+  check('an empty password field is shown as the page draws it: no mask, no note', got.text === '' && (await magenta(got.img)) === 0, got.text);
+  await s.call('act', { steps: [{ do: 'fill', target: 'Password', value: '{{password}}' }] });
+  got = await shot();
+  has('a filled password field is covered, and the result says the box is not part of the page', got.text, /1 filled password field/, /not part of the page/);
+  check('the cover is a neutral colour that cannot be read as a styling bug', (await magenta(got.img)) === 0, 'magenta pixels in the screenshot');
+  got = await shot({ full_page: true });
+  has('full-page screenshots say it too', got.text, /not part of the page/);
+  await browser.close();
+  await s.close();
+}
+
 srv.close();
 process.exit(done() ? 1 : 0);

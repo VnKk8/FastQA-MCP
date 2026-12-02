@@ -3,6 +3,8 @@
 // dialogs, toasts) that appeared or went, forms the browser refused to submit, form state and open popovers, the
 // element a click landed on, images that could not be shown. fastqa drains it when an action starts and when it has
 // settled: one evaluate each, about 1 ms. Must be fully self-contained: it is serialized into the page.
+/** Marks an entry of ProbeData.images as a shown image with an empty src; the rest of the entry is its alt text. */
+export const EMPTY_SRC = 'empty-src:';
 export function probeInit() {
     const w = window;
     if (w.__fqProbe)
@@ -163,7 +165,14 @@ export function probeInit() {
         const el = e.target;
         if (el?.tagName !== 'IMG' || win.images.length >= 20)
             return;
-        const src = el.currentSrc || el.src;
+        let src = el.currentSrc || el.src;
+        if (!el.currentSrc && !el.getAttribute('src')) {
+            // an empty src: el.src is then the page's own URL, and nothing was requested. A slot that is not rendered
+            // (a template, a lazy placeholder) is not a defect; one that is shown is reported as what it is
+            if (!el.getClientRects().length)
+                return;
+            src = 'empty-src:' + String(el.alt || '').slice(0, 60); // EMPTY_SRC: this function runs in the page and cannot see the module
+        }
         if (src && !win.images.includes(src))
             win.images.push(src);
     }, true);

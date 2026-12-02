@@ -215,7 +215,24 @@ export function snapshotInPage(opts) {
     // (it retries errors that mention navigating), instead of failing on a page that is merely still arriving.
     if (!document.body)
         throw new Error('the document has no body yet: the page is still navigating');
-    const root = (opts.root && document.querySelector(opts.root)) || document.body;
+    // A root that matches nothing (or is not a selector) is said to the caller: listing the whole page in its place
+    // would pass for the part that was asked for.
+    let found = document.body;
+    let rootProblem;
+    if (opts.root) {
+        try {
+            found = document.querySelector(opts.root);
+            if (!found)
+                rootProblem = 'missing';
+        }
+        catch {
+            found = null;
+            rootProblem = 'invalid';
+        }
+    }
+    if (!found)
+        return { items: [], truncated: false, url: location.href, title: document.title, maxRef: w.__fq.n, page: { forms: 0, fields: 0, required: 0, captcha: false }, texts: [], rootProblem };
+    const root = found;
     const items = [];
     const seenText = new Set();
     let truncated = false;
@@ -301,6 +318,64 @@ export function snapshotInPage(opts) {
     }
     if (hiddenFiles > MAX_HIDDEN_FILES)
         items.push({ line: `… ${hiddenFiles - MAX_HIDDEN_FILES} more hidden file inputs` });
+    // What the page says apart from its controls: one line per visible block of text, a short table row as one line so a
+    // label stays with its value ("Grand total 120.49 EUR"). Collected in every mode and never part of `items`: the
+    // caller compares it with what the page said before (Session.textFacts). Text content only, no layout work per
+    // element beyond the visibility check. Bounded: 400 lines from at most 4000 elements that hold text of their own.
+    const texts = [];
+    if (!opts.root) {
+        const said = new Set();
+        const covered = new Set(); // elements whose whole text is in a line already: their descendants add nothing
+        const say = (s) => { if (s.length >= 2 && !said.has(s) && texts.length < 400) {
+            said.add(s);
+            texts.push(s);
+        } };
+        const BLOCKS = TEXT + ',h1,h2,h3,h4,h5,h6,[role=alert],[role=status]';
+        let scanned = 0;
+        for (const el of all) {
+            if (texts.length >= 400 || scanned >= 4000)
+                break;
+            if (!el.matches(BLOCKS))
+                continue;
+            let own = '';
+            for (const n of Array.from(el.childNodes))
+                if (n.nodeType === 3)
+                    own += ' ' + (n.textContent || '');
+            own = own.replace(/\s+/g, ' ').trim();
+            if (own.length < 2)
+                continue;
+            scanned++;
+            let up = el.parentElement;
+            let inside = false;
+            for (; up && !inside; up = up.parentElement)
+                inside = covered.has(up);
+            // a control's own text is its name, which its line already carries
+            if (inside || el.closest(INTERACTIVE) || !visible(el))
+                continue;
+            const row = el.closest('tr');
+            if (row) {
+                if (covered.has(row))
+                    continue;
+                covered.add(row);
+                const cells = Array.from(row.children).filter((c) => visible(c)).map((c) => clip(c.textContent || '', 60)).filter(Boolean);
+                const line = cells.join(' ');
+                if (line.length <= 120)
+                    say(line);
+                else
+                    for (const c of cells)
+                        say(c);
+                continue;
+            }
+            const whole = (el.textContent || '').replace(/\s+/g, ' ').trim();
+            // a container with a stray word of its own does not speak for everything below it
+            if (whole.length <= 200) {
+                covered.add(el);
+                say(clip(whole, 100));
+            }
+            else
+                say(clip(own, 100));
+        }
+    }
     // FQA-14: a hint several listed elements share (the same "Delete" button or test id in every row) does not say which
     // one a ref was; a recording of such a ref needs its row as well (see Session.resolveRef). Counted here, no extra call.
     const byHint = new Map();
@@ -332,7 +407,7 @@ export function snapshotInPage(opts) {
     const botCheck = forms === 0 ? (BOT.test(document.title.trim()) ? clip(document.title, 60) : BOT.test(heading) ? heading : undefined) : undefined;
     const captcha = Array.from(document.querySelectorAll('iframe')).some((f) => /recaptcha\/api2\/(anchor|bframe)|hcaptcha\.com|challenges\.cloudflare\.com|turnstile/i.test(f.src) && !/size=invisible/i.test(f.src) && visible(f));
     const page = { forms, fields, required, botCheck, captcha };
-    return { items, truncated, url: location.href, title: document.title, maxRef: w.__fq.n, page };
+    return { items, truncated, url: location.href, title: document.title, maxRef: w.__fq.n, page, texts };
 }
 // Resolves when the DOM has been quiet for `quietMs`, or after `maxMs`.
 export function domSettleInPage(args) {

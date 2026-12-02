@@ -89,17 +89,18 @@ FastQA is a browser execution and QA layer for AI agents, built on Playwright. W
 </tr>
 </table>
 
-Two tool calls on the bundled demo shop: `open`, then one `act` with a click and an assertion. This is the real `act` result of 1.0.7 (`node bench/readme-demo.mjs --print`):
+Two tool calls on the bundled demo shop: `open`, then one `act` with a click and an assertion. This is the real `act` result of 1.0.8 (`node bench/readme-demo.mjs --print`):
 
 ```text
-PASSED 2/2 steps in 209ms
-✓ click "Place order" (36ms)
-  ↳ POST /api/notifications 500 14ms · POST /api/orders 201 74ms
+PASSED 2/2 steps in 208ms
+✓ click "Place order" (41ms)
+  ↳ POST /api/notifications 500 14ms · POST /api/orders 201 68ms
 ✓ expect_text "Thank you for your order" (1ms)
+↳ text now on the page: "Order ORD-1001"
 --- changes ---
 url: http://127.0.0.1:4321/orders?notify=500
 + status "Thank you for your order"
-QA: 1 new candidate finding (highest HIGH) · 2 requests observed · 1/1 assertion passed
+QA: 1 new candidate finding (highest HIGH) · 2 requests observed · 1/1 assertion passed · session time 0s
   F-001 HIGH NET-5XX POST /api/notifications returned 500 — A-2 click "Place order" (inferred) — E-10
   → leads, not confirmed defects. F-001: the server failed POST /api/notifications; what it should have saved or sent may be missing (not verified); other calls of the same action succeeded (POST /api/orders 201): a partial success. Next: check the resulting state (the record, message or email it should create) without submitting it again
 ```
@@ -160,7 +161,7 @@ Compared by default workflow, checked against `@playwright/mcp` 0.0.86 (its 25 t
    npx -y fastqa-mcp@latest
    ```
 
-   `@latest` picks up new releases; pin a version (`fastqa-mcp@1.0.7`) for teams and CI. Check it with `npx -y fastqa-mcp@latest --version`.
+   `@latest` picks up new releases; pin a version (`fastqa-mcp@1.0.8`) for teams and CI. Check it with `npx -y fastqa-mcp@latest --version`.
 3. **Ask your agent to test** an application you are allowed to test (see [your first test](#your-first-test)).
 
 | Client | Where the setup goes | Good for |
@@ -319,6 +320,7 @@ FastQA sends this guide to every client as MCP server instructions. Clients may 
 Work like an evidence-driven QA engineer with fastqa.
 - Say in one line what you test and why. Batch related steps into one act with expect_* steps that prove the intended outcome: steps without assertions verify nothing; a success message or HTTP 2xx does not prove a save.
 - After each meaningful batch, say what was verified, the main new lead and what is unknown; never narrate clicks or paste telemetry.
+- Read the ↳ lines before asking for more: what each step did, what the page says now, layout leads and form test ideas. Take a screenshot only when the look matters; ask several checks in one act with keep_going.
 - QA findings are leads, not confirmed defects: observations are facts, cause and impact are hypotheses. Use the "Next:" check; open evidence only for leads that matter. Never repeat a submission just to confirm a finding.
 - Keep apart: verified assertions, candidate findings, expected failures (negative tests), checks not evaluated and what was not tested.
 - Stop when the scope is verified or blocked; finish with the tested scope, verdict, findings with ids and what was not tested.
@@ -333,9 +335,9 @@ The guide is advice for the model; what FastQA guarantees is the deterministic t
 | | Tool | What it does | Main inputs |
 | :---: | :--- | :--- | :--- |
 | 🌐 | `open` | Opens a page, returns a compact snapshot (`e4 textbox "Email" [required] type:email`) and starts recording | `url`, `fresh` (new isolated context), `device` ("iPhone 13"), `cookies` (`accept` / `reject` / `keep`), `lane` |
-| ⚡ | `act` | Runs up to 50 steps in one call; returns pass/fail per step, what each action did (`↳` lines) and the page diff | `steps`, `snapshot` (`diff` / `full` / `none`), `strict` (no guessing on ambiguous targets), `scope` (label for expected-error policies) |
+| ⚡ | `act` | Runs up to 50 steps in one call; returns pass/fail per step, what each action did and what the page says now (`↳` lines) and the page diff | `steps`, `snapshot` (`diff` / `full` / `none`), `strict` (no guessing on ambiguous targets), `keep_going` (a failed check does not stop the batch), `scope` (label for expected-error policies) |
 | 📄 | `snapshot` | The page as compact lines | `mode` (`interactive` / `full`), `root` (CSS scope) |
-| 📸 | `screenshot` | JPEG of the page or an element (passwords masked) | `target`, `full_page` |
+| 📸 | `screenshot` | JPEG of the page or an element (filled password fields are covered, and the result says so) | `target`, `full_page` |
 | ♿ | `audit` | axe-core WCAG 2.1 A/AA check of the page and its frames | – |
 | 🔎 | `evidence` | Errors and failed requests; drill-down views | `view`: `summary`, `findings`, `network`, `timeline`, `discovery`, `config`, `forms` (boundary test ideas, nothing submitted), `visual` (overflow, clipped text, covered or overlapping controls, layout shift); `finding`, `action`, `path`, `details`, `report`, `session` |
 | 🔁 | `flow` | Record and replay without a model | `action`: `start`, `save`, `run`, `list`, `show`, `export`; `name` (`*` = all), `vars`, `dataset` (CSV), `mode` (`strict`), `workers` (1–8), `role` |
@@ -374,6 +376,7 @@ Environment variables in the client's `env` / `environment` block. All optional.
 | `FASTQA_VIEWPORT` | `1280x800` | Browser window size. |
 | `FASTQA_COOKIES` | `keep` | `accept` or `reject` answers the cookie banner on every `open`. |
 | `FASTQA_MAX_LINES` | `250` | Most snapshot lines per result. |
+| `FASTQA_FOLD` | on | `off` lists a new page in full. By default `act` folds the lines it showed earlier in the session (header, sidebar, footer) into one line. |
 | `FASTQA_DIR` | `.fastqa` | Where flows, reports, screenshots and `config.json` live. |
 | `FASTQA_VAR_<name>` | – | Value for a `{{name}}` placeholder. The agent types `{{password}}`; the value never enters the conversation. Secret-looking names are masked in every output. |
 | `FASTQA_IGNORE_HTTPS_ERRORS` | see right | `true` accepts invalid certificates (test servers). Default: accepted without a config file, refused with one. |

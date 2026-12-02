@@ -24,7 +24,21 @@ function page(view, items, q) {
     return { items: slice, next, footer: `${slice.length ? `${start + 1}–${start + slice.length}` : '0'} of ${items.length}${next ? ` · next: cursor=${next}` : ''}` };
 }
 const ms = (n) => (n === undefined ? '…' : `${Math.round(n)}ms`);
-const short = (rec) => `${rec.method} ${rec.url.replace(rec.origin, '')}`;
+/**
+ * A third-party request in a list is named by its host, which says whose it is. The names of its parameters say nothing
+ * a tester needs, and analytics calls carry dozens: they are counted instead.
+ */
+function thirdParty(rec) {
+    try {
+        const u = new URL(rec.url);
+        const n = u.search.length > 1 ? u.search.slice(1).split('&').length : 0;
+        return `${u.host}${u.pathname}${n ? `?…${n} param${n === 1 ? '' : 's'}` : ''}`;
+    }
+    catch {
+        return rec.url;
+    }
+}
+const short = (rec) => `${rec.method} ${rec.firstParty ? rec.url.replace(rec.origin, '') : thirdParty(rec)}`;
 export function requestRow(obs, r) {
     const status = r.failure ? (r.aborted ? 'aborted' : `FAILED ${r.failure.replace(/^net::/, '')}`) : r.status ?? 'pending';
     const dur = r.endedMs !== undefined ? ms(r.endedMs - r.startedMs) : r.responseMs !== undefined ? `ttfb ${ms(r.responseMs - r.startedMs)}` : 'in flight';
