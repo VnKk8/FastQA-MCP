@@ -334,7 +334,7 @@ The guide is advice for the model; what FastQA guarantees is the deterministic t
 
 | | Tool | What it does | Main inputs |
 | :---: | :--- | :--- | :--- |
-| 🌐 | `open` | Opens a page, returns a compact snapshot (`e4 textbox "Email" [required] type:email`) and starts recording | `url`, `fresh` (new isolated context), `device` ("iPhone 13"), `cookies` (`accept` / `reject` / `keep`), `lane` |
+| 🌐 | `open` | Opens a page, returns a compact snapshot (`e4 textbox "Email" [required] type:email`) and starts recording | `url`, `fresh` (new isolated context), `device` ("iPhone 13"), `cookies` (`accept` / `reject` / `keep`), `motion` (`reduce`), `cpu` (4 = a slower phone CPU, with frames per action), `lane` |
 | ⚡ | `act` | Runs up to 50 steps in one call; returns pass/fail per step, what each action did and what the page says now (`↳` lines) and the page diff | `steps`, `snapshot` (`diff` / `full` / `none`), `strict` (no guessing on ambiguous targets), `keep_going` (a failed check does not stop the batch), `scope` (label for expected-error policies) |
 | 📄 | `snapshot` | The page as compact lines | `mode` (`interactive` / `full`), `root` (CSS scope) |
 | 📸 | `screenshot` | JPEG of the page (scaled down to a pixel budget) or of an element at full size; filled password fields are covered, and the result says both | `target`, `full_page` |
@@ -347,7 +347,7 @@ Every tool takes an optional `lane` ([parallel agents](#parallel-qa-agents)). **
 
 | Step kinds | |
 |---|---|
-| Actions | `goto` `click` `dblclick` `hover` `fill` `type` `press` `select` `check` `uncheck` `wait` `cookies` `upload` `dialog` |
+| Actions | `goto` `back` `click` `dblclick` `hover` `swipe` `fill` `type` `press` `select` `check` `uncheck` `wait` `cookies` `upload` `dialog` |
 | Assertions | `expect_text` `expect_no_text` `expect_url` `expect_title` `expect_value` `expect_visible` `expect_hidden` `expect_enabled` `expect_disabled` `expect_count` `expect_request` (`"POST /api/orders"`, status `"2xx"`) `expect_no_errors` `expect_accessible` `expect_permission` (`"allowed"` / `"denied"`) |
 
 ```json
@@ -476,17 +476,17 @@ FastQA saves model turns by running a whole test per call, finding targets witho
 </table>
 
 <p align="center">
-  <a href="https://htmlpreview.github.io/?https://github.com/VnKk8/FastQA-MCP/blob/main/docs/benchmarks/qa-benchmark-1.0.8.html">
+  <a href="https://htmlpreview.github.io/?https://github.com/VnKk8/FastQA-MCP/blob/main/docs/benchmarks/qa-benchmark.html">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/benchmarks/qa-benchmark-1.0.8-dark.png">
-      <img src="docs/benchmarks/qa-benchmark-1.0.8-light.png" width="960" alt="Two dot charts, one per model, of cost per run against minutes per run for the same 17 test cases. Opus 5.5 (Medium): Playwright MCP $0.76 and 4.4 minutes, Playwright CLI $0.89 and 6.1 minutes, FastQA $0.55 and 2.3 minutes. Sonnet 5.5 (Medium): Playwright MCP $0.50 and 3.0 minutes, Playwright CLI $0.32 and 5.0 minutes, FastQA $0.29 and 2.7 minutes. Every setup found all 11 bugs.">
+      <source media="(prefers-color-scheme: dark)" srcset="docs/benchmarks/qa-benchmark-dark.png">
+      <img src="docs/benchmarks/qa-benchmark-light.png" width="960" alt="Two dot charts, one per model, of cost per run against minutes per run for the same 17 test cases. Opus 5.5 (Medium): Playwright MCP $0.76 and 4.4 minutes, Playwright CLI $0.89 and 6.1 minutes, FastQA $0.55 and 2.3 minutes. Sonnet 5.5 (Medium): Playwright MCP $0.50 and 3.0 minutes, Playwright CLI $0.32 and 5.0 minutes, FastQA $0.29 and 2.7 minutes. Every setup found all 11 bugs.">
     </picture>
   </a>
 </p>
 
 A test case here is a small test of its own, not a single assertion: it says where to go, what to do and what should happen, and the agent has to find its way through the shop, do the steps and judge what the shop answers (Playwright MCP needed 60 to 72 tool calls for the 17, FastQA 35 to 39). Against Playwright CLI: 9–43% lower cost, 46–67% less time, 15–48% fewer tokens, 22–39% fewer tool calls. One shop and three runs per setup: a measurement of the same fixed work, not a promise for every site, and not of open-ended exploration.
 
-**[Open the full report](https://htmlpreview.github.io/?https://github.com/VnKk8/FastQA-MCP/blob/main/docs/benchmarks/qa-benchmark-1.0.8.html)**: every number, the method, the prompt word for word and all 17 test cases with what the shop really does.
+**[Open the full report](https://htmlpreview.github.io/?https://github.com/VnKk8/FastQA-MCP/blob/main/docs/benchmarks/qa-benchmark.html)**: every number, the method, the prompt word for word and all 17 test cases with what the shop really does.
 
 ### Parallel lanes
 

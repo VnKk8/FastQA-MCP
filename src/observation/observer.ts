@@ -3,7 +3,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { ConsoleMessage, Frame, Page, Request, Response } from 'playwright';
 import type { Config } from '../config.js';
-import { ActionTracker } from '../correlation/actions.js';
+import { ActionTracker, NAVIGATES } from '../correlation/actions.js';
 import { Redactor } from '../privacy/redact.js';
 import { QualityEngine } from '../quality/engine.js';
 import { endpointMatches, normalizePath, shapeOf } from '../util/paths.js';
@@ -398,8 +398,8 @@ export class Observer {
     const pageId = this.pageId(page);
     this.lastNav.set(pageId, this.now());
     const cur = this.actions.current;
-    // the navigation a goto asked for is a known link, everything else is temporal
-    const assoc: Association = cur?.do === 'goto' ? { actionId: cur.actionId, confidence: 'direct', reason: 'navigation requested by the action' } : this.actions.associateMoment();
+    // the navigation a goto or back asked for is a known link, everything else is temporal
+    const assoc: Association = cur && NAVIGATES.test(cur.do) ? { actionId: cur.actionId, confidence: 'direct', reason: 'navigation requested by the action' } : this.actions.associateMoment();
     this.emit('state_change', { type: 'navigation', url: this.redactor.pageUrl(frame.url()) }, assoc, { pageId });
   }
 

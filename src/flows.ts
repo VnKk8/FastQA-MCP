@@ -7,6 +7,7 @@ import { redactor, Redactor } from './privacy/redact.js';
 import { exportBundle } from './services.js';
 import { findConsentButton, COOKIE_WAIT_MS } from './cookies.js';
 import { uploadFiles, UPLOAD_MAX_BYTES } from './upload.js';
+import { swipeGesture } from './gesture.js';
 import type { Mode } from './config.js';
 import type { Observer } from './observation/observer.js';
 import type { Finding } from './observation/types.js';
@@ -182,7 +183,7 @@ export interface ExportParity {
   notExported: string[];
 }
 
-const HELPER_STEPS = new Set(['expect_request', 'expect_no_errors', 'expect_accessible', 'cookies', 'upload']);
+const HELPER_STEPS = new Set(['expect_request', 'expect_no_errors', 'expect_accessible', 'cookies', 'upload', 'swipe']);
 const q = JSON.stringify;
 
 /** Code for one step. QA assertions are regenerated from the step itself, so flows saved by 0.3 (comment-only code) export correctly too. */
@@ -249,6 +250,18 @@ const uploadHelper = () => `    /** file upload: a file input gets the files; an
       }
       const [chooser] = await Promise.all([page.waitForEvent('filechooser'), target.click()]);
       await chooser.setFiles(files);
+    },
+`;
+
+/**
+ * The swipe step for exported specs: the gesture is the source of swipeGesture, verbatim, so a spec swipes exactly as
+ * fastqa replay does (touch input on a touch screen in Chromium, the mouse otherwise). Only added to specs of flows that
+ * use the step.
+ */
+const swipeHelper = () => `    /** swipe from the middle of an element: "up", "down 300", "left 40%" */
+    async swipe(target: import('@playwright/test').Locator, value: string) {
+      const gesture: any = ${swipeGesture.toString()};
+      await gesture(page, target, value);
     },
 `;
 
@@ -346,8 +359,9 @@ export async function exportFlow(name: string, strict = false, r: Redactor = red
     throw new Error(`Export refused (strict): ${parity.unsupported.length} step(s) cannot be exported faithfully — ` + parity.unsupported.map((u) => `step ${u.step} ${u.do} (${u.reason})`).join('; '));
   }
   const needsHelper = flow.steps.some((s) => HELPER_STEPS.has(s.do));
-  // the cookies and upload methods go in as the last members of the helper object, only when the flow uses them
-  const extra = (flow.steps.some((s) => s.do === 'cookies') ? cookiesHelper() : '') + (flow.steps.some((s) => s.do === 'upload') ? uploadHelper() : '');
+  // the cookies, upload and swipe methods go in as the last members of the helper object, only when the flow uses them
+  const extra = (flow.steps.some((s) => s.do === 'cookies') ? cookiesHelper() : '') + (flow.steps.some((s) => s.do === 'upload') ? uploadHelper() : '')
+    + (flow.steps.some((s) => s.do === 'swipe') ? swipeHelper() : '');
   const helper = extra ? HELPER.replace(/\n  \};\n\}\n$/, () => `\n${extra}  };\n}\n`) : HELPER;
   const code = r.knownOnly(`import { test, expect } from '@playwright/test';
 

@@ -1,23 +1,36 @@
 name: CI
 
+# Pull requests only: a merge to main runs the release workflow, whose release job tests what it publishes.
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# A new push to the same pull request stops the run it replaces.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
-    name: Test (Node ${{ matrix.node }})
+    # One job per part of the test suite and Node.js version, side by side. The parts are the npm scripts
+    # test:core, test:reports and test:safety, which npm test runs one after another.
+    name: ${{ matrix.part.name }} · Node.js ${{ matrix.node }}
     # Pinned: Playwright's --with-deps only knows the system packages of Ubuntu releases it supports.
     runs-on: ubuntu-24.04
+    # A part takes about 3 minutes, 11 on a slow package mirror; a hang stops here instead of after 6 hours.
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
+        # every Node.js version FastQA supports (package.json engines: >=20): the oldest, the LTS, the newest
         node: [20, 22, 24]
+        part:
+          - { id: core, name: Core tools }
+          - { id: reports, name: Findings and reports }
+          - { id: safety, name: Safety and regressions }
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -29,7 +42,7 @@ jobs:
       - name: Run the tests
         run: |
           set -o pipefail
-          npm test 2>&1 | tee test.log
+          { npm run build && npm run test:${{ matrix.part.id }}; } 2>&1 | tee test.log
       - name: Show failed checks as annotations
         if: failure()
         run: node bench/ci-annotate.mjs test.log

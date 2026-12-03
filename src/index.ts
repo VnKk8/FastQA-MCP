@@ -174,14 +174,16 @@ server.registerTool('open', {
     fresh: z.boolean().optional().describe('New isolated context (clears cookies/storage). Default false.'),
     device: z.string().optional().describe('Emulate a device, e.g. "iPhone 13", "Pixel 7", "iPad Mini". "" = back to desktop.'),
     cookies: z.enum(['accept', 'reject', 'keep']).optional().describe('Cookie banner: accept or reject it. keep (default) leaves it.'),
+    motion: z.enum(['reduce', 'no-preference']).optional().describe('prefers-reduced-motion: "reduce" asks the site for less animation. Kept like device.'),
+    cpu: z.number().min(0).max(20).optional().describe('Slow the CPU down this many times (4 ≈ a mid-range phone); actions then report their frames. Kept like device; 0 = full speed.'),
     lane: LANE_OPEN,
   },
-}, tool(async ({ url, fresh, device, cookies }: { url: string; fresh?: boolean; device?: string; cookies?: 'accept' | 'reject' | 'keep'; lane?: string }, lane) => {
+}, tool(async ({ url, fresh, device, cookies, motion, cpu }: { url: string; fresh?: boolean; device?: string; cookies?: 'accept' | 'reject' | 'keep'; motion?: 'reduce' | 'no-preference'; cpu?: number; lane?: string }, lane) => {
   const session = lane.session;
   try {
     await useBrowser(session);
     session.firstOpenAt ??= Date.now();
-    await session.ensure(!!fresh, device);
+    await session.ensure(!!fresh, device, motion, cpu);
   } catch (e) {
     if (lane.key && !session.context) lanes.delete(lane.key); // a lane that never got a browser session is not kept
     throw e;
@@ -203,7 +205,7 @@ server.registerTool('open', {
   // a page with a form: how many test ideas its declared constraints give (CPU only: read from the snapshot lines)
   const ideas = snap.page?.forms ? formIdeas(session.lastLines) : undefined;
   const layout = await layoutLine(session);
-  return text(session, `${page}${pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0)}${layout}${said}${happened}${banner}\n(${Date.now() - t0}ms)${tag(lane)}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
+  return text(session, `${page}${pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0)}${layout}${busyLine(session)}${said}${happened}${banner}\n(${Date.now() - t0}ms)${tag(lane)}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
 }, { opens: true }));
 
 /** " · session time 4m36s" at the end of an act result's QA line: the time since the session's first open. The agent cannot read a clock, and guesses badly without one. */
@@ -226,6 +228,12 @@ async function layoutLine(session: Session): Promise<string> {
   const kinds = [...new Set((r?.issues ?? []).map((i) => String(i.kind)))].filter((k) => VISUAL_KINDS.includes(k));
   const n = (r?.issues ?? []).filter((i) => VISUAL_KINDS.includes(String(i.kind))).length;
   return n ? `\n↳ layout: ${n} possible issue${n === 1 ? '' : 's'} (${kinds.join(', ')}): evidence {view:"visual"}` : '';
+}
+
+/** "↳ busy page: …" when a settle of this result never paused, once per page (see Session.takeBusy); not with quality off. */
+function busyLine(session: Session): string {
+  const line = session.takeBusy();
+  return session.obs?.quality.enabled ? line : '';
 }
 
 /** FASTQA_FOLD=off: a new page is always listed in full, as 1.0.7 did. */
@@ -263,7 +271,7 @@ function textLine(f: { same: boolean; first?: boolean; lines: string[] } | undef
 const StepSchema = z.object({
   do: z.enum(STEP_KINDS),
   target: z.string().optional().describe('ref "e5", visible text/label like "Log in" or "Email", or a selector: "#id", "css=..", "testid=..". expect_request: "POST /api/orders" or "/regex/". expect_no_errors: optional text to ignore.'),
-  value: z.string().optional().describe('text to fill, key to press, option to select, url, expected text/url (use /regex/ for regex). {{name}} reads env FASTQA_VAR_name so secrets never pass through the model. expect_request: status "200"/"2xx"/"<400". expect_no_errors: "strict" also fails on 4xx. expect_accessible: lowest failing impact, default "serious". cookies: "accept" or "reject". upload: files made from a name "photo.png", "big.jpg:6MB", "a.png|b.pdf", or "files/x.pdf" from .fastqa/files; "" clears. expect_permission: "allowed"/"denied" for target "POST /api/x" or a control.'),
+  value: z.string().optional().describe('text to fill, key to press, option to select, url, expected text/url (use /regex/ for regex). {{name}} reads env FASTQA_VAR_name so secrets never pass through the model. expect_request: status "200"/"2xx"/"<400". expect_no_errors: "strict" also fails on 4xx. expect_accessible: lowest failing impact, default "serious". cookies: "accept" or "reject". swipe: "up", "down 300", "left 40%". upload: files made from a name "photo.png", "big.jpg:6MB", "a.png|b.pdf", or "files/x.pdf" from .fastqa/files; "" clears. expect_permission: "allowed"/"denied" for target "POST /api/x" or a control.'),
   timeout: z.number().optional().describe('ms, default 5000'),
   frame: z.string().optional().describe('only search inside this iframe (title, name, id or src fragment). Usually not needed: targets are searched in the page, shadow DOM and all iframes.'),
   within: z.string().optional().describe('only inside this container: ref, selector or text of its row/card ("Invoice 1001"). Never widened.'),
@@ -361,14 +369,15 @@ server.registerTool('act', {
     const ideas = snap.page?.forms ? formIdeas(lines) : undefined;
     arrived = pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0) + await layoutLine(session);
   }
-  return text(session, `${head}${tag(lane)}\n${shown.join('\n')}${arrived}${said}${tail}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
+  return text(session, `${head}${tag(lane)}\n${shown.join('\n')}${arrived}${busyLine(session)}${said}${tail}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
 }));
 
 server.registerTool('snapshot', {
-  description: 'Compact page snapshot. mode=interactive (default): controls, headings, alerts. mode=full: also visible text. root=css to scope to part of the page.',
+  description: 'Compact page snapshot. mode=interactive (default): controls, headings, alerts. mode=full: also visible text. root=css to scope to part of the page. ' +
+    'Needs open first; its refs (eN) are act targets. act already returns what changed; screenshot shows the look. Clicks and sends nothing, only tags elements with their refs. Stops at 250 lines (truncated): then scope with root.',
   inputSchema: {
-    mode: z.enum(['interactive', 'full']).optional(),
-    root: z.string().optional(),
+    mode: z.enum(['interactive', 'full']).optional().describe('interactive (default) or full (adds visible text)'),
+    root: z.string().optional().describe('CSS selector, e.g. "main" or "#cart". Default: the whole page'),
     lane: LANE,
   },
 }, tool(async ({ mode = 'interactive', root }: { mode?: 'interactive' | 'full'; root?: string; lane?: string }, lane) => {
@@ -643,7 +652,8 @@ async function closeHostIfIdle(maxMs: number): Promise<'closed' | 'pending' | 'k
 }
 
 server.registerTool('close', {
-  description: 'Close the browser. Session evidence stays readable until the next open. lane: only that lane.',
+  description: 'Close the browser. Session evidence stays readable until the next open. lane: only that lane. ' +
+    'Use it when testing is done: cookies, logins and refs are gone; the recording (flow save) also stays until the next open. Without lane: the default session (the browser stays open while other lanes run). Safe to repeat. For a clean start, open with fresh: true instead.',
   inputSchema: { lane: LANE },
 }, tool(async (_a: { lane?: string }, lane) => {
   const session = lane.session;

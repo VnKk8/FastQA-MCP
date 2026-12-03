@@ -332,17 +332,48 @@ export function snapshotInPage(opts: SnapOptions): { items: SnapItem[]; truncate
 }
 
 // Resolves when the DOM has been quiet for `quietMs`, or after `maxMs`.
-export function domSettleInPage(args: { quietMs: number; maxMs: number }): Promise<boolean> {
+/**
+ * Resolves when the DOM has not changed for quietMs, or at maxMs. When it never paused, says what kept changing: the
+ * elements that changed most often (a script animation changes the same element on every frame), counted while waiting
+ * (one map entry per changed node) and described only then. Descriptions come from the page: tag, id and class only.
+ */
+export function domSettleInPage(args: { quietMs: number; maxMs: number }): Promise<DomSettle> {
   return new Promise((resolve) => {
     let timer: any;
     let finished = false;
-    const done = () => { if (finished) return; finished = true; obs.disconnect(); resolve(true); };
-    const obs = new MutationObserver(() => { clearTimeout(timer); timer = setTimeout(done, args.quietMs); });
+    const t0 = performance.now();
+    const seen = new Map<Node, { n: number; what: Set<string> }>();
+    const word = (s: string | null) => (s || '').replace(/[^\w-]/g, '').slice(0, 24);
+    const describe = (node: Node) => {
+      const el = (node.nodeType === 1 ? node : node.parentElement) as Element | null;
+      if (!el) return '';
+      const cls = word((el.getAttribute('class') || '').trim().split(/\s+/)[0]);
+      return el.tagName.toLowerCase() + (el.id ? '#' + word(el.id) : cls ? '.' + cls : '');
+    };
+    const done = (quiet: boolean) => {
+      if (finished) return;
+      finished = true; obs.disconnect(); clearTimeout(timer);
+      const ms = Math.round(performance.now() - t0);
+      if (quiet) { resolve({ quiet, ms }); return; }
+      const movers = [...seen.entries()].filter(([, v]) => v.n >= 20).sort((a, b) => b[1].n - a[1].n);
+      resolve({ quiet, ms, movers: movers.length, top: movers.slice(0, 3).map(([node, v]) => ({ el: describe(node), what: [...v.what].slice(0, 3), n: v.n })) });
+    };
+    const obs = new MutationObserver((list) => {
+      for (const r of list) {
+        const e = seen.get(r.target) ?? { n: 0, what: new Set<string>() };
+        e.n++;
+        e.what.add(r.type === 'attributes' ? word(r.attributeName) : r.type === 'characterData' ? 'text' : 'content');
+        seen.set(r.target, e);
+      }
+      clearTimeout(timer); timer = setTimeout(() => done(true), args.quietMs);
+    });
     obs.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
-    timer = setTimeout(done, args.quietMs);
-    setTimeout(done, args.maxMs);
+    timer = setTimeout(() => done(true), args.quietMs);
+    setTimeout(() => done(false), args.maxMs);
   });
 }
+/** quiet: the DOM paused for quietMs. Otherwise movers: elements that changed 20 times or more; top: the first three. */
+export interface DomSettle { quiet: boolean; ms: number; movers?: number; top?: Array<{ el: string; what: string[]; n: number }> }
 
 // Visible text of the page including open shadow roots (innerText does not cross shadow boundaries).
 export function deepTextInPage(): string {

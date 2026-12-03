@@ -1,7 +1,7 @@
 // One Observer per browser context (= one session). It turns Playwright events into sanitized, bounded observations,
 // keeps each request's lifecycle, and feeds the quality engine. It never blocks an action: capture failures are recorded, not thrown.
 import { createHash, randomBytes } from 'node:crypto';
-import { ActionTracker } from '../correlation/actions.js';
+import { ActionTracker, NAVIGATES } from '../correlation/actions.js';
 import { QualityEngine } from '../quality/engine.js';
 import { endpointMatches, normalizePath, shapeOf } from '../util/paths.js';
 import { EventStore } from './store.js';
@@ -515,8 +515,8 @@ export class Observer {
         const pageId = this.pageId(page);
         this.lastNav.set(pageId, this.now());
         const cur = this.actions.current;
-        // the navigation a goto asked for is a known link, everything else is temporal
-        const assoc = cur?.do === 'goto' ? { actionId: cur.actionId, confidence: 'direct', reason: 'navigation requested by the action' } : this.actions.associateMoment();
+        // the navigation a goto or back asked for is a known link, everything else is temporal
+        const assoc = cur && NAVIGATES.test(cur.do) ? { actionId: cur.actionId, confidence: 'direct', reason: 'navigation requested by the action' } : this.actions.associateMoment();
         this.emit('state_change', { type: 'navigation', url: this.redactor.pageUrl(frame.url()) }, assoc, { pageId });
     }
     onPage(page, type) {

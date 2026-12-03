@@ -95,11 +95,11 @@ claude mcp add fastqa -- node /abs/path/FastQA-MCP/dist/index.js
 
 ## Tools
 
-Eight tools, the same set as in 0.3. Version 1.0 added optional parameters only: `strict` and `scope` on `act`, `mode` on `flow`, and the views of `evidence`. Version 1.0.1 added the optional `cookies` parameter of `open` and the `cookies` step of `act`. Version 1.0.2 added the `upload` step of `act`. Version 1.0.3 added, all optional: `within` on a step ([Safe targeting](#safe-targeting)), the `expect_permission` step ([Role permissions](#role-permissions)), the `forms` and `visual` views of `evidence`, and `workers` and `role` on `flow run`. Version 1.0.4 added the `dialog` step and `scope` on `expect_request`. Version 1.0.5 added the optional `lane` parameter on every tool ([Lanes](#lanes-parallel-qa-sessions)). Version 1.0.8 added the optional `keep_going` parameter of `act` ([Several checks in one call](#several-checks-in-one-call)).
+Eight tools, the same set as in 0.3. Version 1.0 added optional parameters only: `strict` and `scope` on `act`, `mode` on `flow`, and the views of `evidence`. Version 1.0.1 added the optional `cookies` parameter of `open` and the `cookies` step of `act`. Version 1.0.2 added the `upload` step of `act`. Version 1.0.3 added, all optional: `within` on a step ([Safe targeting](#safe-targeting)), the `expect_permission` step ([Role permissions](#role-permissions)), the `forms` and `visual` views of `evidence`, and `workers` and `role` on `flow run`. Version 1.0.4 added the `dialog` step and `scope` on `expect_request`. Version 1.0.5 added the optional `lane` parameter on every tool ([Lanes](#lanes-parallel-qa-sessions)). Version 1.0.8 added the optional `keep_going` parameter of `act` ([Several checks in one call](#several-checks-in-one-call)). Version 1.0.9 added the optional `motion` and `cpu` parameters of `open` and the `swipe` and `back` steps of `act` ([Pages that move](#pages-that-move)).
 
 | Tool | What it does |
 |---|---|
-| `open` | Opens a URL and returns a compact snapshot. Starts a new recording. `fresh: true` gives a new isolated context. `device: "iPhone 13"` emulates a phone. `cookies: "accept"` or `"reject"` answers the cookie banner after loading, see [Cookie banners](#cookie-banners). |
+| `open` | Opens a URL and returns a compact snapshot. Starts a new recording. `fresh: true` gives a new isolated context. `device: "iPhone 13"` emulates a phone. `motion: "reduce"` (1.0.9) emulates prefers-reduced-motion, kept for the session like `device`. `cpu: 4` (1.0.9) runs the page on a CPU four times slower and makes each action report its frames, kept likewise until `cpu: 0`. `cookies: "accept"` or `"reject"` answers the cookie banner after loading, see [Cookie banners](#cookie-banners). |
 | `act` | Runs a batch of steps and returns pass/fail per step plus the page diff. `strict: true` rejects ambiguous targets; `scope` labels the batch for expected-error policies. `keep_going: true` (1.0.8) runs every step even when an `expect_*` fails and reports each failed check, see [Several checks in one call](#several-checks-in-one-call). |
 | `snapshot` | `interactive` (default) or `full` (adds visible text), optionally scoped with `root=<css>`. A `root` that matches nothing, or is not a CSS selector, is said and nothing is listed (until 1.0.7 the whole page was listed in its place). |
 | `screenshot` | JPEG of the page or an element. Password fields that hold a value and `privacy.maskSelectors` are covered by a grey box, and the result says so in words: `privacy: 1 filled password field is covered by a grey box in screenshots; the box is FastQA's, not part of the page`. An empty password field is shown as the page draws it. (Until 1.0.7 every password field was covered in Playwright's default magenta, without a word, and read as a styling defect of the page.) Since 1.0.8 an image of the page is scaled down to a pixel budget (600,000 pixels for the viewport, 900,000 for `full_page`; an image costs a model about one token per 750 pixels) and the result says so: `shown at 77% of 1280×800 px: screenshot {target} gives a part at full size`. An element (`target`) is never scaled. `FASTQA_SCREENSHOT_SCALE=off` returns the full size. |
@@ -108,7 +108,7 @@ Eight tools, the same set as in 0.3. Version 1.0 added optional parameters only:
 | `flow` | `start`, `save`, `run` (name or `*`, optional `dataset` CSV), `list`, `show`, `export`. `run` also takes `mode: "strict"`. |
 | `close` | Closes the browser and answers once it has exited. The session's evidence stays readable until the next `open`. With `lane`: closes only that lane's context (the browser stays open while other lanes run). |
 
-Step kinds: `goto click dblclick hover fill type press select check uncheck wait cookies upload dialog expect_text expect_no_text expect_url expect_title expect_value expect_visible expect_hidden expect_enabled expect_disabled expect_count expect_request expect_no_errors expect_accessible expect_permission`.
+Step kinds: `goto back click dblclick hover swipe fill type press select check uncheck wait cookies upload dialog expect_text expect_no_text expect_url expect_title expect_value expect_visible expect_hidden expect_enabled expect_disabled expect_count expect_request expect_no_errors expect_accessible expect_permission`.
 
 QA checks:
 - `expect_request`: `target` is `"POST /api/orders"`, a URL fragment or a `/regex/`. `value` is `"200"`, `"2xx"` or `"<400"` (the default). By default (`scope: "action"`, 1.0.4) only the requests of the latest action (the last click, fill, goto, …) count and the latest of them decides, so a successful save of an earlier action can never pass an assertion about a later one that failed. Requests the correlation attributed to that action come first; one it could not attribute counts only when it started after that action. `scope: "batch"` keeps the 1.0.3 meaning: it passes if any matching API call happened since the batch or flow started. Since 1.0.5 "latest" is the matching request that **started** last (not the one answered last), and while it has no response the verdict waits for it, bounded by the step's `timeout`: a fast earlier answer never decides while a later call of the same action is still running. A call still running at the timeout fails the step with that reason; a request that starts after the verdict is late evidence and never changes it. When older requests of the batch were not retained, a failure says so ("inconclusive").
@@ -236,6 +236,8 @@ Once the browser's validation applies to a field (the person typed in it, or a s
   ↳ "Pay now" is covered by <div id="overlay" class="cookie-banner">
 ✗ click "Submit payment" — Timeout 5000ms exceeded.
   ↳ "Submit payment" stayed disabled. Empty required fields: "Card holder", "Card number"
+✗ click "Pick your zone" — Timeout 5000ms exceeded.
+  ↳ "Pick your zone" kept moving (an animation): a click waits until it holds still, which it never did. press "Enter" on e7 clicks it by keyboard
 ```
 
 **Page facts on `open`**: `↳ page: 1 form, 5 fields (2 required), 9 test ideas in evidence view "forms"` (the ideas are counted from the snapshot lines fastqa already has, see [Evidence views](#evidence-views)), `a captcha is shown (fastqa does not solve it)` for a visible reCAPTCHA, hCaptcha or Turnstile challenge (not an invisible badge), or `↳ bot check: this is not the site's own page ("Just a moment...")` for the interstitial page of a protection service, recognised by its fixed wording on a page without forms. The site's own "Access denied" page is not a bot check.
@@ -278,6 +280,35 @@ A line is the same when its role, name, value and state are; its ref is new on a
 **Fixed waits.** A `wait` without a target is a fixed sleep. When it passed without a request, a change of the page or a dialog, its line is followed by `↳ idle: no request and no page change in these 3000ms (steps already wait for the page to settle)`. A wait during which something happened says nothing.
 
 **Session time.** The QA line of an `act` result ends with `· session time 4m36s`, the time since the session's first `open`. An agent has no clock, and a time-boxed test cannot keep to its budget without one.
+
+### Pages that move
+
+Mobile sites slide, swipe and animate. What 1.0.9 adds here comes from testing one on a phone.
+
+**`swipe`** puts a finger down in the middle of an element and moves it in one direction, as a person pulls up a bottom sheet or flicks a carousel. `value` is `up`, `down`, `left` or `right`, optionally with a distance in pixels (`"down 300"`) or as a share of the screen (`"left 40%"`); the default is half the screen, and the end point stays on the screen. On a page with a touch screen (`open` with a `device` such as `"iPhone 13"`) it is real touch input through Chromium, so a carousel that only listens to touch events moves; otherwise it is a mouse drag. The step says which: `↳ swiped 332px up by touch`. The page settles after it like after a click. It is recorded, replayed, and exported as `await fq.swipe(locator, "up")`, a helper that carries the same gesture code (touch input in Chromium, the mouse in other browsers).
+
+```json
+[{ "do": "swipe", "target": "Pull up for details", "value": "up" }, { "do": "expect_text", "value": "Ride overview" }]
+```
+
+**A control that never holds still.** A click waits until its target is still for two frames, so a call-to-action that bobs for ever times out. The failure says so: `↳ "Pick your zone" kept moving (an animation): a click waits until it holds still, which it never did. press "Enter" on e7 clicks it by keyboard`. Until 1.0.8 it said only `Timeout 5000ms exceeded`. The keyboard way names the control's ref, because a `press` with a name looks for a field.
+
+**A page a script keeps changing.** After each action fastqa waits until the page has not changed for 80 ms, at most 1.5 s. A page where a script changes an element on every frame (a dot moving along a route, a ticking counter) never pauses, so every action on it costs the full 1.5 s, and on a slow phone that work runs during every scroll and transition. The first result on such a page says it once: `↳ busy page: the page changed for 1503ms without an 80 ms pause: a script keeps changing style of div.zone-dot (88×) and 4 more elements. Every action here waits the full settle, and on a slow device this work competes with scrolling and transitions`. Only a wait of a second or more that never paused, with an element that changed at least 20 times, is reported: a page that is still rendering pauses. CSS animations change no element, so they are not reported. Not with `FASTQA_QUALITY=off`.
+
+**`motion: "reduce"`** on `open` emulates `prefers-reduced-motion: reduce`, to see whether the site honours it, and whether the lag goes away without the animations. It is kept for the session, like `device`, until `motion: "no-preference"`.
+
+**`back`** is the browser's Back button, a step of its own: `{ "do": "back" }`. On a page that keeps its own history (a sheet or a filter opened as `#sheet`) it runs the page's own Back, which is how a phone user closes the sheet. With no earlier page in the tab it does nothing and says so: `↳ no earlier page in this tab: a person pressing Back here leaves the site`. The page settles after it like after a `goto`. It is recorded, replayed, and exported as `await page.goBack();`.
+
+**`cpu`** on `open` slows the page's CPU down that many times (Chromium's CPU throttling, the same as the DevTools setting): `cpu: 4` is about a mid-range phone. An emulated phone otherwise runs on the desktop's processor, so lag a person feels on a real phone does not show. It is kept for the session, like `device`, until `cpu: 0`. While it is set, each click, double-click, hover, swipe, press, select, check and uncheck reports the frames the page drew, from just before the step until a second after it, longer while a CSS transition or another animation that ends still runs (at most 3 s):
+
+```text
+✓ click "Open menu" (49ms)
+  ↳ frames: 15 fps over 1300ms at CPU ×4, 10 frames over 50 ms (longest 117 ms; script https://shop.example/app.js 1134 ms)
+```
+
+A frame over 50 ms is one a person sees as a stutter. The script is the one that ran longest in the slow frames, from the browser's Long Animation Frames timing (left out when the browser does not say). A smooth action says `no frame over 50 ms`. The fps counts the whole window, so a short animation followed by a still page reads high: the slow frames and the longest are what to read. Measuring makes each of these steps last at least a second, which is why it is opt-in. Without `cpu` nothing is measured and no step waits longer.
+
+**A control listed by its title** (`<button title="Lift hours">Lift closed</button>` is listed as `button "Lift hours"`) is found by that name too. Until 1.0.8 only its text found it, and the step failed with `No visible element matches "Lift hours"` while suggesting `button "Lift hours"` as the closest match.
 
 ### Several checks in one call
 
@@ -524,7 +555,7 @@ In strict mode a ref that was issued before the page navigated is rejected as st
 
 A semantic target (`"Delete"`, `"Email"`) is found by role and name, label, placeholder or text, in the page, open shadow DOM and iframes. Three things keep it from landing on the wrong element:
 
-- **`within`** limits a step to a container: a ref, a selector, or the text of its row, card or section. For text, the container is the innermost table row, list item, card, section, form, fieldset or dialog that shows the text and holds a match, so `"Delete" within "Invoice 1001"` is the Delete of that row. A container whose match sits in another item (a row, list item, card or article that does not show the text) is refused: when the Winter row has no Delete, the step fails; it never takes the Summer row's. It is a hard limit: a container that is not there is an error, never a wider search. It works in iframes, is recorded in flows, replayed the same way, and exported as the same Playwright composition (`.filter({ hasText: … }).filter({ has: … })`). Steps that use it: click, dblclick, hover, check, uncheck, fill, type, select, press and wait with a target, and the `expect_*` checks of an element; `expect_text` / `expect_no_text` without a target check the container's own text. Any other step refuses `within` (`"within" is not supported by "expect_count"`) instead of ignoring it.
+- **`within`** limits a step to a container: a ref, a selector, or the text of its row, card or section. For text, the container is the innermost table row, list item, card, section, form, fieldset or dialog that shows the text and holds a match, so `"Delete" within "Invoice 1001"` is the Delete of that row. A container whose match sits in another item (a row, list item, card or article that does not show the text) is refused: when the Winter row has no Delete, the step fails; it never takes the Summer row's. It is a hard limit: a container that is not there is an error, never a wider search. It works in iframes, is recorded in flows, replayed the same way, and exported as the same Playwright composition (`.filter({ hasText: … }).filter({ has: … })`). Steps that use it: click, dblclick, hover, swipe, check, uncheck, fill, type, select, press and wait with a target, and the `expect_*` checks of an element; `expect_text` / `expect_no_text` without a target check the container's own text. Any other step refuses `within` (`"within" is not supported by "expect_count"`) instead of ignoring it.
   ```json
   { "do": "click", "target": "Delete", "within": "Invoice 1001" }
   ```
@@ -859,6 +890,9 @@ For exploratory testing, give the agent scope and limits yourself, for example: 
 ```bash
 npm test          # build, unit tests, then every end-to-end suite over real MCP stdio
 npm run test:unit # unit tests only (after npm run build)
+npm run test:core     # one part of npm test (after npm run build): unit tests, core tools, flows, compatibility
+npm run test:reports  # the second part: what a result reports (observation, evidence, facts, verdicts, pages that move)
+npm run test:safety   # the third part: privacy, policy, safety and the regressions of the technical reviews
 npm run bench     # one comparison run against @playwright/mcp
 npm run perf      # 30 warm samples: median, p95, response sizes, schema size, replay, memory
 npm run test:package  # pack the tarball, install it into an empty project, run the installed server and CLI
@@ -868,7 +902,7 @@ npm run demo      # demo shop on http://127.0.0.1:4321 (fault scenarios: /orders
 
 Test suites in `bench/`: `unit*.mjs` (pure modules), `e2e`, `export-check`, `qa-features` (0.3 suites, unchanged), `compat` (comparison with the recorded output of the previous release, 1.0.7), `page-text` (what the page says, folded listings), `observe`, `privacy`, `policy`, `safety`, `artifacts`, `review` and `unit-review` (regressions for the findings of two independent reviews).
 
-CI (`.github/workflows/ci.yml`) runs `npm test` on Node 20, 22 and 24 for every push and pull request. It also fails if the committed `dist/` doesn't match the source, so run `npm run build` and commit `dist/` with source changes.
+CI (`.github/workflows/ci.yml`) runs on every pull request: the three parts of `npm test` side by side, each on Node.js 20, 22 and 24 (nine jobs, such as "Core tools · Node.js 20"). It also fails if the committed `dist/` doesn't match the source, so run `npm run build` and commit `dist/` with source changes. A merge to `main` runs the release workflow, whose release job runs the whole `npm test` before it publishes.
 
 ## Releasing
 Releases are automated by `.github/workflows/publish.yml`. Don't run `npm publish` by hand.
