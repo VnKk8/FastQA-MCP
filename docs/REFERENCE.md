@@ -36,7 +36,7 @@ How to read this:
 
 1. **Batched `act`.** Fill a whole form, submit it and assert the result in one call, with up to 50 steps.
 2. **Targets resolve without a snapshot.** A target like `"Email"`, `"Log in"` or `"Add to cart"` resolves through label, placeholder, role+name or text. You can still use refs (`e12`), `#id`, `css=…` or `testid=…`.
-3. **Diffs instead of full snapshots.** After a batch you only see `+ added` / `- removed` lines. You get a full snapshot when the page navigates or a step fails.
+3. **Diffs instead of full snapshots.** After a batch you only see `+ added` / `- removed` lines. You get the page when it navigates or a step fails; since 1.0.8 the lines shown earlier in the session (a header, sidebar and footer that every page repeats) are folded into one line there, see [What the page says, and folded listings](#what-the-page-says-and-folded-listings).
 4. **Compact snapshots.** One line per element, e.g. `e5 textbox "Email" ="john@example.com" [required]`.
 5. **QA assertions built in.** The `expect_*` steps poll until they pass or time out.
 6. **Record and replay.** `flow save` stores the journey, `flow run` replays it with no LLM, `flow export` writes a Playwright Test spec.
@@ -95,14 +95,14 @@ claude mcp add fastqa -- node /abs/path/FastQA-MCP/dist/index.js
 
 ## Tools
 
-Eight tools, the same set as in 0.3. Version 1.0 added optional parameters only: `strict` and `scope` on `act`, `mode` on `flow`, and the views of `evidence`. Version 1.0.1 added the optional `cookies` parameter of `open` and the `cookies` step of `act`. Version 1.0.2 added the `upload` step of `act`. Version 1.0.3 added, all optional: `within` on a step ([Safe targeting](#safe-targeting)), the `expect_permission` step ([Role permissions](#role-permissions)), the `forms` and `visual` views of `evidence`, and `workers` and `role` on `flow run`. Version 1.0.4 added the `dialog` step and `scope` on `expect_request`. Version 1.0.5 added the optional `lane` parameter on every tool ([Lanes](#lanes-parallel-qa-sessions)).
+Eight tools, the same set as in 0.3. Version 1.0 added optional parameters only: `strict` and `scope` on `act`, `mode` on `flow`, and the views of `evidence`. Version 1.0.1 added the optional `cookies` parameter of `open` and the `cookies` step of `act`. Version 1.0.2 added the `upload` step of `act`. Version 1.0.3 added, all optional: `within` on a step ([Safe targeting](#safe-targeting)), the `expect_permission` step ([Role permissions](#role-permissions)), the `forms` and `visual` views of `evidence`, and `workers` and `role` on `flow run`. Version 1.0.4 added the `dialog` step and `scope` on `expect_request`. Version 1.0.5 added the optional `lane` parameter on every tool ([Lanes](#lanes-parallel-qa-sessions)). Version 1.0.8 added the optional `keep_going` parameter of `act` ([Several checks in one call](#several-checks-in-one-call)).
 
 | Tool | What it does |
 |---|---|
 | `open` | Opens a URL and returns a compact snapshot. Starts a new recording. `fresh: true` gives a new isolated context. `device: "iPhone 13"` emulates a phone. `cookies: "accept"` or `"reject"` answers the cookie banner after loading, see [Cookie banners](#cookie-banners). |
-| `act` | Runs a batch of steps and returns pass/fail per step plus the page diff. `strict: true` rejects ambiguous targets; `scope` labels the batch for expected-error policies. |
-| `snapshot` | `interactive` (default) or `full` (adds visible text), optionally scoped with `root=<css>`. |
-| `screenshot` | JPEG of the page or an element. Password fields and `privacy.maskSelectors` are masked. |
+| `act` | Runs a batch of steps and returns pass/fail per step plus the page diff. `strict: true` rejects ambiguous targets; `scope` labels the batch for expected-error policies. `keep_going: true` (1.0.8) runs every step even when an `expect_*` fails and reports each failed check, see [Several checks in one call](#several-checks-in-one-call). |
+| `snapshot` | `interactive` (default) or `full` (adds visible text), optionally scoped with `root=<css>`. A `root` that matches nothing, or is not a CSS selector, is said and nothing is listed (until 1.0.7 the whole page was listed in its place). |
+| `screenshot` | JPEG of the page or an element. Password fields that hold a value and `privacy.maskSelectors` are covered by a grey box, and the result says so in words: `privacy: 1 filled password field is covered by a grey box in screenshots; the box is FastQA's, not part of the page`. An empty password field is shown as the page draws it. (Until 1.0.7 every password field was covered in Playwright's default magenta, without a word, and read as a styling defect of the page.) Since 1.0.8 an image of the page is scaled down to a pixel budget (600,000 pixels for the viewport, 900,000 for `full_page`; an image costs a model about one token per 750 pixels) and the result says so: `shown at 77% of 1280×800 px: screenshot {target} gives a part at full size`. An element (`target`) is never scaled. `FASTQA_SCREENSHOT_SCALE=off` returns the full size. |
 | `audit` | Accessibility check (axe-core, WCAG 2.1 A/AA) on the page and its iframes. |
 | `evidence` | No arguments: JS errors, console errors and failed requests since the last call (0.3 behaviour). With `view`: read-only drill-down, see [Evidence views](#evidence-views). |
 | `flow` | `start`, `save`, `run` (name or `*`, optional `dataset` CSV), `list`, `show`, `export`. `run` also takes `mode: "strict"`. |
@@ -240,7 +240,58 @@ Once the browser's validation applies to a field (the person typed in it, or a s
 
 **Page facts on `open`**: `↳ page: 1 form, 5 fields (2 required), 9 test ideas in evidence view "forms"` (the ideas are counted from the snapshot lines fastqa already has, see [Evidence views](#evidence-views)), `a captcha is shown (fastqa does not solve it)` for a visible reCAPTCHA, hCaptcha or Turnstile challenge (not an invisible badge), or `↳ bot check: this is not the site's own page ("Just a moment...")` for the interstitial page of a protection service, recognised by its fixed wording on a page without forms. The site's own "Access denied" page is not a bot check.
 
-Fact lines are for the agent: they appear in `act` and `open` results only, not in `flow run` output, reports or JUnit files. The QA rules behind them also run in replays. Lines starting with `↳` and the tokens at the end of a snapshot line (`type:`, `maxlength:`, `minlength:`, `min:`, `max:`, `step:`, `pattern:`, `invalid:"…"`) are the only additions to the 0.3.2 output format; `bench/compat.mjs` checks the rest byte for byte.
+Fact lines are for the agent: they appear in `act` and `open` results only, not in `flow run` output, reports or JUnit files. The QA rules behind them also run in replays. `bench/compat.mjs` compares the output of a fixed script byte for byte with what the previous release (1.0.7) printed; what a release changes on purpose is listed in that test (for 1.0.8: the text and layout lines below, the page line after a navigation, the session time, and folded listings, which the test turns off).
+
+### What the page says, and folded listings
+
+A snapshot lists controls, headings and alerts. Totals, counters and inline messages are plain text, so an agent had to take a screenshot or another snapshot to see the outcome of an action. Since 1.0.8 the result says it:
+
+```text
+PASSED 1/1 steps in 132ms
+✓ click "Add to cart" (35ms)
+↳ text now on the page: "Items 1" · "Cart total 12.50 EUR"
+QA: clean · 0 requests observed · no assertions · session time 4s
+```
+
+- `↳ text now on the page`: the batch stayed on the page. The lines are the visible text that was not there at the end of the previous result, so a value that returns to an earlier state is still said.
+- `↳ text new on this page`: the batch arrived at another page. The lines are the text no page of this session has said before, so the text of a header, sidebar and footer is left out.
+- `↳ text on this page`: the first page of a session, in `open`. All of its text is new to the agent, within the same bounds.
+- A short table row is one line, so a label stays with its value (`"Grand total 120.49 EUR"`). The text of a control is not repeated (its own line carries it), and a text the listing below already shows is left out.
+- Bounded: 8 lines and 600 characters for a change in place, 16 lines and 1000 characters for a new page; the rest is counted (`+9 more: snapshot {mode:"full"} lists all`). Page text is untrusted: clipped to 100 characters, on one line and quoted.
+- It is read in the snapshot fastqa takes for every result anyway: at most 400 lines from 4000 elements, text content only.
+
+**Folded listings.** When `act` lists a page (after a navigation, or after a failed step), the lines it showed earlier in the session are folded into one:
+
+```text
+--- navigated, new page ---
+url: http://localhost:3000/checkout
+title: Checkout
+h1 "Checkout"
+e24 button "Place order"
+… 11 lines as listed before in this session: target them by name; snapshot lists all
+```
+
+A line is the same when its role, name, value and state are; its ref is new on a new page. A folded control is targeted by its name, and a ref from an earlier page still works when it finds the same control. With `snapshot: "full"` the page is folded the same way; when the batch stayed on the page, the lines of its previous listing that are gone are said as `- e12 link "Special offer"`, so a fold never hides that something disappeared. Nothing is folded when fewer than 5 lines repeat, in `open` results and in the `snapshot` tool, which list everything. `FASTQA_FOLD=off` turns folding off. Every lane has its own history, and `close` clears it.
+
+**Page facts after a navigation.** `act` gives the `↳ page:` line of a page it arrived at, as `open` does. Both add `↳ layout: 2 possible issues (overlap, clipped): evidence {view:"visual"}` when the layout check finds something on the new page: one evaluation of a few milliseconds, silent when it finds nothing, not run with mode `off`.
+
+**Fixed waits.** A `wait` without a target is a fixed sleep. When it passed without a request, a change of the page or a dialog, its line is followed by `↳ idle: no request and no page change in these 3000ms (steps already wait for the page to settle)`. A wait during which something happened says nothing.
+
+**Session time.** The QA line of an `act` result ends with `· session time 4m36s`, the time since the session's first `open`. An agent has no clock, and a time-boxed test cannot keep to its budget without one.
+
+### Several checks in one call
+
+`act` stops at the first failing step. With `keep_going: true` (1.0.8) a failed `expect_*` step is a verdict and the next steps still run:
+
+```text
+FAILED 2 of 3 checks (4/4 steps ran) after 812ms
+✗ expect_text "No such text" — text "No such text" not found. Visible text starts: "…"
+✓ click "Add to cart" (31ms)
+✓ expect_text "#n" "1" (2ms)
+✗ expect_text "#t" "99.00" — text "99.00" not found. Visible text starts: "12.50 EUR"
+```
+
+An action step that fails still stops the batch (`FAILED at step 2/3 after 310ms · 1 check failed before it`): later steps would act on a page in an unknown state. When every step ran, the page is returned as `snapshot` asked for (a diff, the whole page or nothing), and one failure screenshot is saved. Only passed steps are recorded for `flow save`, as before.
 
 ## Continuous QA
 
@@ -253,19 +304,20 @@ QA: clean · 4 requests observed
 When something was noticed, even though no step asserted it:
 
 ```
-PASSED 2/2 steps in 209ms
-✓ click "Place order" (36ms)
-  ↳ POST /api/notifications 500 14ms · POST /api/orders 201 74ms
+PASSED 2/2 steps in 208ms
+✓ click "Place order" (41ms)
+  ↳ POST /api/notifications 500 14ms · POST /api/orders 201 68ms
 ✓ expect_text "Thank you for your order" (1ms)
+↳ text now on the page: "Order ORD-1001"
 --- changes ---
 url: http://127.0.0.1:4321/orders?notify=500
 + status "Thank you for your order"
-QA: 1 new candidate finding (highest HIGH) · 2 requests observed · 1/1 assertion passed
+QA: 1 new candidate finding (highest HIGH) · 2 requests observed · 1/1 assertion passed · session time 0s
   F-001 HIGH NET-5XX POST /api/notifications returned 500 — A-2 click "Place order" (inferred) — E-10
   → leads, not confirmed defects. F-001: the server failed POST /api/notifications; what it should have saved or sent may be missing (not verified); other calls of the same action succeeded (POST /api/orders 201): a partial success. Next: check the resulting state (the record, message or email it should create) without submitting it again
 ```
 
-(Real output of 1.0.7 from `node bench/readme-demo.mjs --print`, page `/orders?notify=500`. Until 1.0.6 a 0.3 line `⚠ 1 JS error(s), 1 failed request(s) so far — call evidence for details` came before the QA line and on every later result; since 1.0.7 it appears only with `FASTQA_QUALITY=off`: the QA line says the same with ids, does not count asserted negative tests, and says new third-party failures, which no rule judges, as `N third-party requests failed (not judged)`.)
+(Real output of 1.0.8 from `node bench/readme-demo.mjs --print`, page `/orders?notify=500`. The `↳ text` line and the session time at the end of the QA line are new in 1.0.8, see [What the page says, and folded listings](#what-the-page-says-and-folded-listings). Until 1.0.6 a 0.3 line `⚠ 1 JS error(s), 1 failed request(s) so far — call evidence for details` came before the QA line and on every later result; since 1.0.7 it appears only with `FASTQA_QUALITY=off`: the QA line says the same with ids, does not count asserted negative tests, and says new third-party failures, which no rule judges, as `N third-party requests failed (not judged)`.)
 
 What the pieces mean:
 
@@ -320,9 +372,9 @@ A result has separate dimensions. None of them alone is a verified business outc
 | `SILENT-FAILURE` (v2) | A submission (POST, PUT, PATCH, DELETE) of a click, press, select, check or upload failed (4xx, 5xx or no response), and until the batch ended the page showed nothing: no message, dialog, new or revealed text, validation bubble, field change, download or new page. Reads (GET) are left out because pages retry them, and so is a submission the page sent again with the same identity (method, URL and body; v1 only compared the route) | medium. Also in a negative test: an expected error the person never sees is still a bug. |
 | `DUPLICATE-SUBMIT` (v2) | One action sent the same submission twice or more: same method, URL and body, none of them failed (a retry after a failure is not counted). Bodies are compared by a hash of all their bytes up to 8 MB (v1 compared bodies over 1 MB by length); a larger body, or one fastqa cannot see such as a file in a form, is never taken as equal. Requests with the same `Idempotency-Key` header are not a duplicate; since 1.0.4 they are reported as `KEYED-RETRY` (info) instead of being taken as safe | medium |
 | `DEAD-CLICK` | A click on a button or link changed nothing while it was watched: no request, navigation, DOM change, change of a field value, checkbox or popover, dialog, download, file picker or scroll. Same-page links (`#…`), `download` links, `mailto:`, `tel:` and `blob:` links, checkboxes and fields are never judged | low |
-| `BROKEN-IMAGE` | A first-party image arrived but the browser could not show it. A 404 image is already `NET-4XX` and is not reported twice | low |
+| `BROKEN-IMAGE` | A first-party image arrived but the browser could not show it. A 404 image is already `NET-4XX` and is not reported twice. An `<img>` with an empty `src` is reported only when it is shown (`image "Company logo" has an empty src`); a hidden slot of a template or a lazy loader is not a defect (1.0.8) | low |
 | `FALSE-SUCCESS` | Every submission of the action failed (none declared expected, none sent again by the page), and right after it (its own window and the time until the next action) the page showed a success message and no error. A success message after a mixed outcome is not this: it may be about the part that worked | high with confidence medium when the message's classes say success (`alert-success`, `data-variant="success"`); medium with confidence low when only its words do. |
-| `FALSE-FAILURE` | Every call of the action has an outcome and none failed, at least one was a submission, and right after it the page showed an error message: not form validation, not alongside a success message. HTTP 2xx is not proof of business success, so this stays a lead | medium, confidence low or medium |
+| `FALSE-FAILURE` | Every call of the action has an outcome and none failed, at least one was a submission, and right after it the page showed an error message: not form validation, not alongside a success message, and (1.0.8) not a message that says the input was rejected (`invalid`, `not valid`, `required`, `already taken`, `expired`, `does not match`, `must be…`, `please enter…`: an answer to the person, which many applications send with HTTP 200; English wording only). HTTP 2xx is not proof of business success, so this stays a lead | medium, confidence low or medium |
 | `STUCK-LOADING` | A progress indicator (`aria-busy`, an indeterminate `role=progressbar` or `<progress>`, a class token such as `spinner`, `loader`, `loading-…`) that appeared with the action was still shown in the action's own windows after every call of the action had an outcome, and still after one more bounded wait. An indicator that was there before the action (or when that is unknown), one shown during a later action, a progress bar with a value, an action without calls, and a call still pending are never judged | low |
 
 **How a message's meaning is read.** For `FALSE-SUCCESS` and `FALSE-FAILURE` a message has a tone: success, error, warning, or mixed. It comes from the message's classes and data attributes first (`alert-success`, `toast--error`, `MuiAlert-standardError`, `data-variant`), then from its words: English always, plus German, French, Spanish, Portuguese, Italian or Bulgarian when the page declares that language. A negation turns a success word into an error ("Changes not saved", "nicht gespeichert"). Words are only read inside message and notice elements (alerts, status lines, toasts, dialogs, error or flash areas), never in arbitrary page text. A message that points both ways, or success and error together, never supports a finding.
@@ -695,6 +747,8 @@ With `quality.mode: "discovery"` fastqa keeps a bounded graph of what it observe
 | `FASTQA_VIEWPORT` | `1280x800` | Viewport size. |
 | `FASTQA_COOKIES` | `keep` | `accept` or `reject`: every `open` answers the cookie banner. `cookies` on `open` overrides it. |
 | `FASTQA_MAX_LINES` | `250` | Snapshot line cap. |
+| `FASTQA_FOLD` | on | `off`: `act` lists a page in full, as 1.0.7 did. By default the lines shown earlier in the session are folded into one line. |
+| `FASTQA_SCREENSHOT_SCALE` | on | `off`: page screenshots at full size, as 1.0.7 returned them. By default they are scaled down to a pixel budget. |
 | `FASTQA_DIR` | `./.fastqa` | Where flows, reports, config and artifacts live. |
 | `FASTQA_VAR_<name>` | – | Value for `{{name}}` placeholders. |
 | `FASTQA_QUALITY` | – | `observe`, `strict`, `discovery`, `debug` or `off`. Overrides `quality.mode`. |
@@ -743,6 +797,7 @@ fastqa sends this guide to every client as MCP server instructions; clients may 
 Work like an evidence-driven QA engineer with fastqa.
 - Say in one line what you test and why. Batch related steps into one act with expect_* steps that prove the intended outcome: steps without assertions verify nothing; a success message or HTTP 2xx does not prove a save.
 - After each meaningful batch, say what was verified, the main new lead and what is unknown; never narrate clicks or paste telemetry.
+- Read the ↳ lines before asking for more: what each step did, what the page says now, layout leads and form test ideas. Take a screenshot only when the look matters; ask several checks in one act with keep_going.
 - QA findings are leads, not confirmed defects: observations are facts, cause and impact are hypotheses. Use the "Next:" check; open evidence only for leads that matter. Never repeat a submission just to confirm a finding.
 - Keep apart: verified assertions, candidate findings, expected failures (negative tests), checks not evaluated and what was not tested.
 - Stop when the scope is verified or blocked; finish with the tested scope, verdict, findings with ids and what was not tested.
@@ -775,7 +830,7 @@ For exploratory testing, give the agent scope and limits yourself, for example: 
 ## Limitations
 - Chromium only.
 - **Closed** shadow roots (`mode: 'closed'`) can't be reached by any page script or Playwright. Ask devs for `open` mode or a `data-testid` on the host.
-- `expect_count` with a CSS selector only checks the main frame.
+- `expect_count` with a CSS selector only checks the main frame. Since 1.0.8 a target that cannot be a selector (plain words such as `Add to cart`, which CSS reads as the tags `<add> <to> <cart>`) is counted by its visible name, in the page and its frames, and the step line says `counted by name`; such a step is not exported to a Playwright spec.
 - Without strict mode, semantic targets pick the first visible match, except destructive labels and (1.0.4) a click or fill whose matches sit in different rows, list items, articles or cards ([Safe targeting](#safe-targeting)). A list of records built from plain `div`s without such markers is not recognised as records.
 - `flow export` runs `expect_request` on the latest matching response of the whole test (fastqa replay narrows it to the latest action and waits for a call of it that is still running), and the `dialog` step is exported as `page.once('dialog', …)`. Like every exported spec, it does not carry fastqa's automatic rules or permission checks.
 - Only one tab is active at a time; popups become the active page, and when a popup closes the page that is still open becomes active again. Their requests are observed.
@@ -811,7 +866,7 @@ npm run test:env      # attach over CDP to a running Chromium; TLS defaults with
 npm run demo      # demo shop on http://127.0.0.1:4321 (fault scenarios: /orders?notify=500 and others, see bench/demo-server.mjs)
 ```
 
-Test suites in `bench/`: `unit*.mjs` (pure modules), `e2e`, `export-check`, `qa-features` (0.3 suites, unchanged), `compat` (comparison with the recorded 0.3.2 output), `observe`, `privacy`, `policy`, `safety`, `artifacts`, `review` and `unit-review` (regressions for the findings of two independent reviews).
+Test suites in `bench/`: `unit*.mjs` (pure modules), `e2e`, `export-check`, `qa-features` (0.3 suites, unchanged), `compat` (comparison with the recorded output of the previous release, 1.0.7), `page-text` (what the page says, folded listings), `observe`, `privacy`, `policy`, `safety`, `artifacts`, `review` and `unit-review` (regressions for the findings of two independent reviews).
 
 CI (`.github/workflows/ci.yml`) runs `npm test` on Node 20, 22 and 24 for every push and pull request. It also fails if the committed `dist/` doesn't match the source, so run `npm run build` and commit `dist/` with source changes.
 

@@ -23,7 +23,7 @@ const LEGACY = '⚠';
   has('clean happy path: one short line, the assertion counted', out, 'QA: clean · 1 request observed · 1/1 assertion passed');
   lacks('clean happy path: no lead, no next check, no instruction to read evidence', out, 'Next:', 'evidence {', LEGACY);
   out = await s.call('act', { steps: [{ do: 'click', target: 'Check stock' }] });
-  has('actions only: nothing is claimed as verified', out, /QA: clean · .* · no assertions$/m);
+  has('actions only: nothing is claimed as verified', out, /QA: clean · .* · no assertions · session time (\d+m)?\d+s$/m);
   lacks('actions only: no "passed" assertion count', out, 'assertion passed');
   out = await s.call('act', { steps: [{ do: 'expect_text', value: 'Order cancelled' }, { do: 'click', target: 'Check stock' }, { do: 'expect_text', value: 'In stock' }] });
   has('failed batch: failed and not-run assertions are told apart', out, /^FAILED at step 1\/3/, '1 of 1 assertion failed, 1 not run');
@@ -109,7 +109,9 @@ const LEGACY = '⚠';
   out = await c.call('act', { steps: place });
   has('schema mismatch: a lead with paths and types', out, /F-001 MEDIUM CONTRACT-SCHEMA POST \/api\/orders: response body does not match the schema: .*\/orderId must be string/);
   has('schema mismatch: a contract-specific explanation, with this finding\'s own evidence query', out, 'code that relies on these fields may misbehave', 'evidence {finding:"F-001"} lists every violation', 'without submitting it again');
-  lacks('schema mismatch: no response value in the result', out, '1001', '19.99');
+  // a finding never carries a value of the response body. What the page itself shows the person ("Order 1001") is page
+  // text: since 1.0.8 the "↳ text" line says it, as a snapshot of the page always could
+  lacks('schema mismatch: no response value in the finding', out.slice(out.indexOf('\nQA:')), '1001', '19.99');
   lacks('schema mismatch: no generic "read the details" step', out, 'read the details in evidence');
   await c.call('open', { url: `${base}/orders?notify=off&order=undoc`, fresh: true });
   out = await c.call('act', { steps: place });

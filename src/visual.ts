@@ -96,7 +96,8 @@ export async function visualAuditInPage(opts: { max: number; scan: number }): Pr
     if (!own) continue;
     const wide = el.scrollWidth > el.clientWidth + 1;
     const tall = el.scrollHeight > el.clientHeight + 4; // a few pixels of descenders are not clipped text
-    if ((!wide && !tall) || el.clientWidth === 0) continue;
+    // a box of a pixel or two is text hidden on purpose (the screen-reader-only pattern of skip links): nobody sees it cut off
+    if ((!wide && !tall) || el.clientWidth <= 2 || el.clientHeight <= 2) continue;
     n++;
     const s = style(el);
     const hidden = (wide && /(hidden|clip)/.test(s.overflowX)) || (tall && /(hidden|clip)/.test(s.overflowY));
@@ -107,9 +108,10 @@ export async function visualAuditInPage(opts: { max: number; scan: number }): Pr
   }
   inspected += n;
 
-  // 3 and 4. controls: overlapping each other, or covered at their center (hit test); viewport only
+  // 3 and 4. controls: overlapping each other, or covered at their center (hit test); viewport only. A control in a
+  // box of a pixel or two is hidden on purpose (a skip link for screen readers): nobody clicks it where it is
   const controls = pool.filter((el) => el.matches('a[href],button,input:not([type=hidden]),select,textarea,[role=button],[role=link],[role=checkbox],[role=tab],[role=menuitem]'))
-    .filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < H && r.left < W && visible(el); });
+    .filter((el) => { const r = el.getBoundingClientRect(); return r.width > 2 && r.height > 2 && r.bottom > 0 && r.right > 0 && r.top < H && r.left < W && visible(el); });
   if (controls.length > opts.max) truncated = true;
   const ctl = controls.slice(0, opts.max);
   inspected += ctl.length;

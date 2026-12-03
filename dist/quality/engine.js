@@ -2,6 +2,7 @@ import { sevRank } from '../observation/types.js';
 import { endpointMatches, jsonPointer } from '../util/paths.js';
 import { deadClick, duplicates, keyedRetries, silentFailures, falseSuccess, falseFailure, stuckLoading } from './effects.js';
 import { oneLine } from '../util/text.js';
+import { NO_SOURCE } from './explain.js';
 export const RULES = [
     { id: 'NET-5XX', version: 1, description: 'First-party HTTP 5xx response' },
     { id: 'NET-FAIL', version: 1, description: 'First-party request failed at transport level (not an abort)' },
@@ -280,9 +281,17 @@ export class QualityEngine {
         }
     }
     /** A first-party image the page could not show. Only when its request did not fail: a failed one is already NET-*. */
-    brokenImage(url, association) {
+    brokenImage(url, association, emptySrcAlt) {
         if (!this.enabled)
             return;
+        // a shown <img> without a source: nothing was requested, so it is named by its alt text and never by a URL
+        if (emptySrcAlt !== undefined) {
+            this.report({
+                ruleId: 'BROKEN-IMAGE', severity: 'low', association, signature: `empty-src|${emptySrcAlt}`, confidence: 'medium',
+                title: emptySrcAlt ? `image "${emptySrcAlt}" has an empty src` : 'an image has an empty src', actual: NO_SOURCE, expected: 'an image URL in src',
+            });
+            return;
+        }
         this.report({
             ruleId: 'BROKEN-IMAGE', severity: 'low', association, signature: url, confidence: 'medium',
             title: `image ${url} could not be shown`, actual: 'the browser could not decode it', expected: 'a valid image',

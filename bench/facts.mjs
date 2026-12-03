@@ -138,6 +138,62 @@ has('a dialog while a page opens is in the open result', out, '↳ alert "Welcom
 
 out = await open('/facts/redirimg');
 lacks('a redirected image that ends in a 404 is not also a broken image', out, 'BROKEN-IMAGE');
+await open('/facts/form');
+out = await act([{ do: 'expect_visible', target: 'Register' }]);
+has('the QA line says how long the session has run: the agent has no clock of its own', out, /\nQA: [^\n]* · session time (\d+m)?\d+s(\n|$)/);
+// expect_count: a CSS selector as before; plain words are counted by visible name (CSS read them as tags and found 0)
+await open('/facts/storea');
+out = await act([{ do: 'expect_count', target: 'Add to cart', value: '1' }], { snapshot: 'none' });
+has('expect_count: plain words count the visible elements with that name', out, /^PASSED 1\/1/, 'counted by name');
+out = await act([{ do: 'expect_count', target: 'Add to cart', value: '0', timeout: 300 }], { snapshot: 'none' });
+has('expect_count: "0" for a name that is on the page fails (read as CSS it found nothing, and passed)', out, /^FAILED at step 1\/1/, 'count is 1, expected 0');
+out = await act([{ do: 'expect_count', target: 'header a', value: '6' }, { do: 'expect_count', target: 'tr', value: '2' }, { do: 'expect_count', target: '.nope', value: '0' }], { snapshot: 'none' });
+has('expect_count: CSS selectors count elements as before', out, /^PASSED 3\/3/);
+lacks('…and are not said to be counted by name', out, 'counted by name');
+// a fixed wait in which nothing happened is said: the steps before it had already waited for the page to settle
+await open('/facts/storea');
+out = await act([{ do: 'click', target: 'Add to cart' }, { do: 'wait', value: '400' }], { snapshot: 'none' });
+has('a fixed wait in which nothing happened says so', out, /✓ wait "400" \(\d+ms\)\n  ↳ idle: no request and no page change in these 400ms/);
+out = await act([{ do: 'click', target: 'Slow add' }, { do: 'wait', value: '800' }], { snapshot: 'none' });
+lacks('a wait in which the page changed is not called idle', out, '↳ idle');
+has('…and what changed during it is in the result', out, /↳ text now on the page: .*"Items 5"/);
+out = await act([{ do: 'wait', target: 'Add to cart' }], { snapshot: 'none' });
+lacks('a wait for an element is not a fixed wait', out, '↳ idle');
+await open('/facts/storea');
+// keep_going: several checks in one call. A failed check is a verdict and the rest still runs; a failed action stops
+out = await act([
+  { do: 'expect_text', value: 'No such text', timeout: 200 },
+  { do: 'click', target: 'Add to cart' },
+  { do: 'expect_text', target: '#n', value: '1' },
+  { do: 'expect_text', target: '#t', value: '99.00', timeout: 200 },
+], { keep_going: true, snapshot: 'none' });
+has('keep_going: every check runs, and the action between them too', out, /^FAILED 2 of 3 checks \(4\/4 steps ran\) after \d+ms/, '✗ expect_text "No such text"', '✓ click "Add to cart"', '✓ expect_text "#n" "1"', '✗ expect_text "#t" "99.00"');
+has('keep_going: the QA line counts the checks', out, '2 of 3 assertions failed');
+lacks('keep_going: the batch ran to its end, so the page is not listed when no snapshot was asked for', out, '--- page now ---');
+out = await act([{ do: 'expect_text', value: 'No such text', timeout: 200 }, { do: 'click', target: 'No such button', timeout: 200 }, { do: 'click', target: 'Add to cart' }], { keep_going: true });
+has('keep_going: an action that fails still stops the batch', out, /^FAILED at step 2\/3 after \d+ms · 1 check failed before it/, '--- page now ---');
+lacks('…and nothing after it runs', out, '✓ click "Add to cart"');
+out = await act([{ do: 'expect_text', value: 'No such text', timeout: 200 }, { do: 'click', target: 'Add to cart' }], { snapshot: 'none' });
+has('without keep_going the first failed check stops the batch, as before', out, /^FAILED at step 1\/2 after \d+ms\n/);
+lacks('…so the click after it did not run', out, '✓ click "Add to cart"');
+{
+  const r = await s.raw('act', { steps: [{ do: 'expect_text', value: 'No such text', timeout: 200 }, { do: 'expect_text', value: 'Blue mug' }], keep_going: true, snapshot: 'none' });
+  check('keep_going: a failed check is a failed result, not a tool error', r.isError !== true && /^FAILED 1 of 2 checks/.test(r.content[0].text), JSON.stringify(r).slice(0, 300));
+}
+// snapshot root: a root that matches nothing is said, never widened to the whole page
+out = await s.call('snapshot', { mode: 'full', root: 'main' });
+has('snapshot root: only that part of the page', out, '"Price: 12.50 EUR"', 'button "Add to cart"');
+lacks('…and nothing outside it', out, 'link "Home"', 'Demo shop footer');
+out = await s.call('snapshot', { root: 'main.nope' });
+has('snapshot root: a root that matches nothing says so', out, 'No element matches root "main.nope"');
+lacks('…and does not list the whole page in its place', out, 'link "Home"', 'button "Add to cart"');
+out = await s.call('snapshot', { root: 'main[' });
+has('snapshot root: an invalid selector is said as such', out, 'root "main[" is not a valid CSS selector');
+out = await open('/facts/placeholders');
+lacks('hidden image slots with an empty src are not broken images', out, 'BROKEN-IMAGE');
+out = await open('/facts/emptyimg');
+has('a shown image with an empty src is named for what it is', out, /BROKEN-IMAGE image "Company logo" has an empty src/);
+lacks('…and never as the page URL failing to decode', out, /BROKEN-IMAGE image http/, 'check its content type');
 for (const page of ['denied', 'seccheck']) {
   out = await open(`/facts/${page}`);
   lacks(`the site's own page is not a bot check: ${page}`, out, 'bot check');

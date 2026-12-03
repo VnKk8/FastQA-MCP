@@ -29,13 +29,16 @@ export interface ProbeData {
   /** the element the last trusted click of the window landed on */
   click?: { tag: string; role: string; type: string; href: string; download: boolean };
   scrolled: boolean;
-  /** images that failed to load or decode in the window (absolute URLs) */
+  /** images that failed to load or decode in the window (absolute URLs); a shown image without a source is EMPTY_SRC + its alt text */
   images: string[];
   /** notices that became visible in the window (error / alert / flash areas) with a tone, from class or text; at most 6 */
   toned?: Array<{ tone: Tone; text: string; by?: 'class' | 'words' }>;
   /** ids of the progress indicators (spinner, progressbar, aria-busy) visible at the drain; at most 10 */
   busy?: string[];
 }
+
+/** Marks an entry of ProbeData.images as a shown image with an empty src; the rest of the entry is its alt text. */
+export const EMPTY_SRC = 'empty-src:';
 
 export function probeInit() {
   const w = window as any;
@@ -170,7 +173,13 @@ export function probeInit() {
   addEventListener('error', (e) => {
     const el = e.target as any;
     if (el?.tagName !== 'IMG' || win.images.length >= 20) return;
-    const src = el.currentSrc || el.src;
+    let src = el.currentSrc || el.src;
+    if (!el.currentSrc && !el.getAttribute('src')) {
+      // an empty src: el.src is then the page's own URL, and nothing was requested. A slot that is not rendered
+      // (a template, a lazy placeholder) is not a defect; one that is shown is reported as what it is
+      if (!el.getClientRects().length) return;
+      src = 'empty-src:' + String(el.alt || '').slice(0, 60); // EMPTY_SRC: this function runs in the page and cannot see the module
+    }
     if (src && !win.images.includes(src)) win.images.push(src);
   }, true);
 

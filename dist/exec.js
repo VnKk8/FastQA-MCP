@@ -5,7 +5,7 @@ import { runStep, bind, labelOf } from './runner.js';
 import { summarize } from './quality/summary.js';
 import { INTERACTIVE } from './correlation/actions.js';
 import { PROBED, failed, deadClick, silentFailures, stuckLoading, toldOf } from './quality/effects.js';
-import { mergeProbes } from './probe.js';
+import { mergeProbes, EMPTY_SRC } from './probe.js';
 import { effectLine, eventText, FACT } from './facts.js';
 /** How long after its action a suspected silent failure or dead click is watched before it is judged (only then). */
 const SUSPECT_WAIT_MS = 1000;
@@ -36,6 +36,7 @@ export async function runBatch(session, steps, o) {
     let ok = true;
     let failedAt;
     let cancelled = false;
+    let softFailed = 0;
     /** an action ran since the last settle (or none settled yet): the batch's final settle is needed */
     let unsettled = false;
     /** what was observed, as a key: when it is unchanged, judging the effects again would give the same result */
@@ -67,6 +68,10 @@ export async function runBatch(session, steps, o) {
                 action.control = control;
             let stepOk = false;
             const stepStart = Date.now();
+            // a fixed wait (no target): what the page did meanwhile is read once it is over, to say when it did nothing
+            const fixedWait = o.facts && step.do === 'wait' && !step.target && !!session.page;
+            const requestsAtStart = obs.stats.requests;
+            let waited;
             try {
                 const r = await runStep(session, bind(step, o.vars ?? {}, session.redactor), step);
                 obs.actions.executed(action); // what follows is the settle phase
@@ -108,6 +113,9 @@ export async function runBatch(session, steps, o) {
                     assertions[stepOk ? 'passed' : 'failed']++;
                 if (stepOk && r.recorded)
                     o.onRecorded?.(r.recorded);
+                // the window since the last drain is the wait itself (plus what the page still did after the step before it)
+                if (r.ok && fixedWait)
+                    waited = await drain(lastOwner, 'gap');
                 if (r.ok && INTERACTIVE.test(step.do)) {
                     watched[i] = { action, probed, executedAt, endedAt: Date.now(), ...where(session, urlBefore, pagesBefore) };
                     if (probed || step.do === 'goto') {
@@ -120,8 +128,19 @@ export async function runBatch(session, steps, o) {
                 obs.actions.endAction(action, stepOk);
                 events[i] = session.takeEvents();
             }
+            // Agents add fixed waits out of habit, and they were a fifth of a session's time. One that passed without a
+            // request, a change of the page or a dialog is said, so the habit can be dropped; a wait that was needed says nothing.
+            if (waited && obs.stats.requests === requestsAtStart && !events[i].length && quiet(waited)) {
+                const ms = Math.min(Number(step.value || 500), 10000);
+                (facts[i] ??= []).push(`${FACT}idle: no request and no page change in these ${ms}ms (steps already wait for the page to settle)`);
+            }
             if (!stepOk) {
                 ok = false;
+                // keep_going: a failed check is counted and the batch goes on; only an action that failed, or a cancel, ends it
+                if (o.keepGoing && step.do.startsWith('expect_') && !cancelled) {
+                    softFailed++;
+                    continue;
+                }
                 failedAt = i + 1;
                 // the assertions after the failed step never ran: they are neither passed nor failed
                 assertions.notRun = steps.slice(cancelled ? i : i + 1).filter((x) => x.do.startsWith('expect_')).length;
@@ -201,8 +220,10 @@ export async function runBatch(session, steps, o) {
             }),
         ];
     }
-    return { ok, lines, text, events: [earlier, ...events], failedAt, ms: Date.now() - t0, batchId: batch.batchId, steps: steps.length, assertions, requestsBefore, ...(cancelled ? { cancelled } : {}) };
+    return { ok, lines, text, events: [earlier, ...events], failedAt, ms: Date.now() - t0, batchId: batch.batchId, steps: steps.length, assertions, requestsBefore, ...(cancelled ? { cancelled } : {}), ...(softFailed ? { softFailed } : {}) };
 }
+/** Nothing a person would notice happened in the window: no DOM change, new text, message, validation, form state or scroll. */
+const quiet = (p) => !p.mutations && !p.texts.length && !p.messages.length && !p.invalid.length && !p.marked && !p.changed && !p.scrolled;
 /** Where the page went during the action: a new URL (redacted, path only on the same origin), a new tab. */
 function where(session, urlBefore, pagesBefore) {
     const page = session.page;
@@ -283,7 +304,12 @@ function goneAfter(windows, i) {
 /** First-party images the page could not show, whose request (after redirects) did not fail: a failed one is a NET finding. */
 function brokenImages(session, action, data) {
     const obs = session.obs;
+    const assoc = () => (action ? { actionId: action.actionId, confidence: 'inferred', reason: 'the image failed while the action ran and settled' } : { confidence: 'unattributed', reason: 'no action in progress' });
     for (const src of data?.images ?? []) {
+        if (src.startsWith(EMPTY_SRC)) {
+            obs.quality.brokenImage('', assoc(), obs.redactor.text(src.slice(EMPTY_SRC.length)));
+            continue;
+        }
         let origin = '';
         try {
             origin = new URL(src).origin;
@@ -300,7 +326,7 @@ function brokenImages(session, action, data) {
             if (failed(x))
                 failedLoad = true;
         if (!failedLoad)
-            obs.quality.brokenImage(url, action ? { actionId: action.actionId, confidence: 'inferred', reason: 'the image failed while the action ran and settled' } : { confidence: 'unattributed', reason: 'no action in progress' });
+            obs.quality.brokenImage(url, assoc());
     }
 }
 /** Configured UI expectations that follow a matching response (opt-in). Bounded: each check polls for at most its withinMs. */
@@ -332,10 +358,10 @@ async function runStateChecks(session) {
  * The quality section for a tool result: findings not shown yet (including late ones from earlier batches).
  * `assertions` (act results): the QA line also says whether anything was verified, so a run of steps is never read as a test.
  */
-export function qualityOf(obs, requestsBefore = 0, assertions) {
+export function qualityOf(obs, requestsBefore = 0, assertions, clock) {
     if (!obs || !obs.quality.enabled)
         return undefined;
-    return summarize(obs, { requestsBefore, assertions });
+    return summarize(obs, { requestsBefore, assertions, clock });
 }
 /**
  * Run finalization for replay (MCP flow run and CLI): in strict mode a bounded drain of the requests still pending,
@@ -356,7 +382,7 @@ export async function finalize(session) {
 /** Structured mirror of a tool result (opt-in: mcp.structuredContent). Execution, assertions and policy stay separate. */
 export function structured(b, q) {
     return {
-        execution: b ? { status: b.cancelled ? 'cancelled' : b.ok ? 'passed' : 'failed', actionCount: b.failedAt ?? b.steps, durationMs: b.ms, batchId: b.batchId } : undefined,
+        execution: b ? { status: b.cancelled ? 'cancelled' : b.ok ? 'passed' : 'failed', actionCount: b.failedAt ?? b.steps, ...(b.softFailed ? { failedChecks: b.softFailed } : {}), durationMs: b.ms, batchId: b.batchId } : undefined,
         assertions: b?.assertions,
         quality: q?.block,
     };

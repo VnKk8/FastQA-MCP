@@ -60,6 +60,9 @@ document.getElementById('b').onclick = async () => { await ${post('/api/intel/fa
 document.getElementById('b').onclick = async () => { await ${post('/api/intel/fail', "'{\"p\":2}'")}; const t = document.createElement('div'); t.className = 'toast toast-error'; t.setAttribute('role', 'alert'); t.textContent = 'Could not save your profile'; document.body.appendChild(t); };`),
   falsefailure: () => shell('Intel false failure', `<h1>Order</h1><button type="button" id="b">Submit order</button>`, `
 document.getElementById('b').onclick = async () => { await ${post('/api/intel/ok', "'{\"o\":1}'")}; const t = document.createElement('div'); t.className = 'alert alert-danger'; t.setAttribute('role', 'alert'); t.textContent = 'Something went wrong, please try again'; document.body.appendChild(t); };`),
+  // an input the page rejects: HTTP 200 and an error message that says why. An answer to the person, not a failed operation
+  rejected: () => shell('Intel rejected', `<h1>Cart</h1><button type="button" id="b">Apply code</button>`, `
+document.getElementById('b').onclick = async () => { await ${post('/api/intel/ok', "'{\"code\":\"X1\"}'")}; const t = document.createElement('div'); t.className = 'alert alert-danger'; t.setAttribute('role', 'alert'); t.textContent = 'Not a valid coupon code'; document.body.appendChild(t); };`),
   validation: () => shell('Intel validation', `<h1>Sign up</h1><form id="f"><label for="n">Name</label> <input id="n" required><button type="submit">Create account</button></form>`, `
 document.getElementById('f').onsubmit = (e) => { e.preventDefault(); ${post('/api/intel/ok')}; };`),
   unrelated: () => shell('Intel unrelated', `<h1>Two buttons</h1><button type="button" id="s">Save note</button> <button type="button" id="o">Show tip</button>`, `
@@ -93,11 +96,13 @@ document.getElementById('away').href = location.protocol + '//localhost:' + loca
   visual: () => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Intel visual</title><style>
 body{margin:0;font-family:sans-serif}.wide{width:2000px;height:20px;background:#eee}
 .clip{width:80px;overflow:hidden;white-space:nowrap;display:inline-block}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}
 .dots{width:80px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:inline-block}
 .scroller{width:300px;overflow-x:auto}.scroller table{width:900px}
 .a{position:absolute;left:20px;top:200px;width:120px;height:40px}.b{position:absolute;left:40px;top:205px;width:120px;height:40px}
 .cover{position:absolute;left:300px;top:300px;width:200px;height:60px;background:rgba(0,0,0,.1)}.under{position:absolute;left:320px;top:310px}
 </style></head><body>
+<a class="sr" href="#content">Skip to content</a>
 <div class="wide">wide banner</div>
 <button type="button" class="clip">A very long label that does not fit</button>
 <span class="dots">Intentional ellipsis that does not fit</span>

@@ -5,6 +5,7 @@ import { dismissCookies, describeOutcome, COOKIE_CHOICES, COOKIE_WAIT_MS, COOKIE
 import { prepareUpload, accepts, sendAsBytes, asBytes } from './upload.js';
 import { judgeBackend, judgeUi, permissionText, operationOf, type PermissionCheck } from './permissions.js';
 import type { FileChooser, Locator } from 'playwright';
+import { looksLikeSelector } from './util/selector.js';
 
 /** How long an upload step waits for the file picker once its click on an element that is not a file input has landed. */
 const CHOOSER_WAIT_MS = 2000;
@@ -376,12 +377,20 @@ export async function runStep(session: Session, s: Step, tmpl?: Step): Promise<S
         break;
       }
       case 'expect_count': {
+        // The target is a CSS selector. Plain words ("Add to cart") are valid CSS too: the tags <add> <to> <cart>, which
+        // nothing matches, so the count was 0 whatever the page showed, "expect 0" passed and "expect 10" failed for the
+        // wrong reason. Words that cannot be meant as a selector are counted by their visible name, and the line says so.
         const sel = need(s, 'target');
         const n = Number(need(s, 'value'));
+        const byName = !looksLikeSelector(sel);
         const loc = page.locator(sel.replace(/^css=/, ''));
         let c = -1;
-        if (!(await poll(session.signal, async () => (c = await loc.count()) === n, timeout))) throw new Error(`count is ${c}, expected ${n}`);
-        recorded.code = `await expect(page.locator(${q(sel.replace(/^css=/, ''))})).toHaveCount(${n});`;
+        const count = () => (byName ? session.visibleCount(sel, s.frame) : loc.count());
+        if (!(await poll(session.signal, async () => (c = await count()) === n, timeout))) throw new Error(`count is ${c}, expected ${n}${byName ? ` (visible elements named ${q(sel)})` : ''}`);
+        if (byName) note = `counted by name: ${n} visible element${n === 1 ? '' : 's'} named ${q(sel)}`;
+        recorded.code = byName
+          ? `// fastqa:unsupported expect_count ${q(sel)} ${n} (counted by visible name; enforced by fastqa replay only)`
+          : `await expect(page.locator(${q(sel.replace(/^css=/, ''))})).toHaveCount(${n});`;
         break;
       }
       case 'expect_request': {

@@ -5,22 +5,26 @@ e1 link "Home"
 e2 link "Products"
 e3 link "Help"
 h1 "Sign in"
-e4 textbox "Email" [required]
+e4 textbox "Email" [required] type:email
 e5 textbox "Password" [required]
 e6 checkbox "Remember me"
 e7 button "Log in"
 e8 link "Terms"
 e9 link "Privacy"
+↳ page: 1 form, 3 fields (2 required), 4 test ideas in evidence view "forms"
 (Nms)
+QA: clean · 1 request observed
 
 ### act {"steps":[{"do":"fill","target":"Email","value":"john@example.com"},{"do":"fill","target":"Password","value":"{{password}}"},{"do":"click","target":"Log in"},{"do":"expect_url","value":"/account"},{"do":"check","target":"css=#card-tshirt .tc"},{"do":"click","target":"Add Blue T-shirt to cart"},{"do":"expect_request","target":"POST /api/cart/tshirt","value":"2xx"},{"do":"expect_text","value":"Added to cart: Blue T-shirt"},{"do":"select","target":"Currency","value":"GBP"},{"do":"expect_value","target":"Currency","value":"GBP"},{"do":"expect_no_errors"}]}
 PASSED 11/11 steps in Nms
 ✓ fill "Email" "john@example.com" (Nms)
 ✓ fill "Password" "•••" (Nms)
 ✓ click "Log in" (Nms)
+  ↳ POST /api/login 200 Nms
 ✓ expect_url "/account" (Nms)
 ✓ check "css=#card-tshirt .tc" (Nms)
 ✓ click "Add Blue T-shirt to cart" (Nms)
+  ↳ POST /api/cart/tshirt 200 Nms
 ✓ expect_request "POST /api/cart/tshirt" "2xx" (Nms)
 ✓ expect_text "Added to cart: Blue T-shirt" (Nms)
 ✓ select "Currency" "GBP" (Nms)
@@ -45,9 +49,10 @@ e17 button "Add Coffee mug to cart" [disabled]
 h3 "Grey hoodie"
 e18 checkbox "I have checked the size and colour"
 e19 button "Add Grey hoodie to cart" [disabled]
+QA: clean · 3 requests observed · 5/5 assertions passed
 
 ### flow {"action":"save","name":"legacy-shop"}
-Saved 12 steps to <FASTQA_DIR>\flows\legacy-shop.json
+Saved 12 steps to <FASTQA_DIR>/flows/legacy-shop.json
 
 ### flow {"action":"show","name":"legacy-shop"}
 1. goto "{{base}}/login"
@@ -67,8 +72,9 @@ Saved 12 steps to <FASTQA_DIR>\flows\legacy-shop.json
 FAILED at step 3/3 after Nms
 ✓ check "css=#card-hoodie .tc" (Nms)
 ✓ click "Add Grey hoodie to cart" (Nms)
+  ↳ POST /api/cart/hoodie 500 Nms
 ✗ expect_text "Added to cart: Grey hoodie" — text "Added to cart: Grey hoodie" not found. Visible text starts: "Account Products Orders 👤 Welcome back, John Cart total: 19.99 EUR Currency Recommended for you Blue T-shirt 19.99 EUR I have checked the size and colour Added to cart: Blue T-shirt Coffee mug 9.99 EUR I have checked the size and colour Add Coffee mug to cart Grey hoodie 39.99 EUR I have checked th"
-screenshot saved: <FASTQA_DIR>\artifacts\fail-N.jpg
+screenshot saved: <FASTQA_DIR>/artifacts/fail-N.jpg
 --- page now ---
 url: {{base}}/account
 title: Account – DemoShop
@@ -89,7 +95,10 @@ h3 "Grey hoodie"
 e18 checkbox "I have checked the size and colour" [checked]
 e19 button "Retry"
 status "Could not add to cart"
-⚠ 2 JS error(s), 1 failed request(s) so far — call evidence for details
+QA: 2 new candidate findings (highest HIGH) · 1 request observed · 1 of 1 assertion failed
+  F-001 HIGH NET-5XX POST /api/cart/hoodie returned 500 — A-14 click "Add Grey hoodie to cart" (inferred) — E-17
+  F-002 LOW CONSOLE-ERROR console.error: add to cart failed 500 — A-14 click "Add Grey hoodie to cart" (inferred) — E-19
+  → leads, not confirmed defects. F-001: the server failed POST /api/cart/hoodie; what it should have saved or sent may be missing (not verified). Next: check the resulting state (the record, message or email it should create) without submitting it again. F-002 is tied to the same action (A-14, by timing): possibly one failure, cause not proven
 
 ### evidence {}
 page errors (0)
@@ -128,8 +137,8 @@ status "Could not add to cart"
 ### flow {"action":"run","name":"legacy-shop"}
 1/1 flows passed
 PASS legacy-shop (Nms)
-report: <FASTQA_DIR>\reports\<stamp>.html
-junit: <FASTQA_DIR>\reports\<stamp>.junit.xml
+report: <FASTQA_DIR>/reports/<stamp>.html
+junit: <FASTQA_DIR>/reports/<stamp>.junit.xml
 
 ### flow {"action":"run","name":"legacy-shop","vars":{"password":"wrong"}}
 0/1 flows passed
@@ -139,10 +148,12 @@ FAIL legacy-shop (Nms)
     3. ✓ fill "Password" "•••" (Nms)
     4. ✓ click "Log in" (Nms)
     5. ✗ expect_url "/account" — url is "{{base}}/login", expected "/account"
-   screenshot: <FASTQA_DIR>\artifacts\legacy-shop-1795735777983.jpg
+   screenshot: <FASTQA_DIR>/artifacts/legacy-shop-N.jpg
    evidence: [error] Failed to load resource: the server responded with a status of 401 (Unauthorized) | 401 POST {{base}}/api/login
-report: <FASTQA_DIR>\reports\<stamp>.html
-junit: <FASTQA_DIR>\reports\<stamp>.junit.xml
+   QA: clean · 2 requests observed · 1 info
+   session S-b48e9990
+report: <FASTQA_DIR>/reports/<stamp>.html
+junit: <FASTQA_DIR>/reports/<stamp>.junit.xml
 
 ### flow {"action":"list"}
 legacy-shop
@@ -154,8 +165,8 @@ closed
 exit=0
 PASS legacy-shop (Nms)
 1/1 passed
-report: <FASTQA_DIR>\reports\<stamp>.html
-junit:  <FASTQA_DIR>\reports\<stamp>.junit.xml
+report: <FASTQA_DIR>/reports/<stamp>.html
+junit:  <FASTQA_DIR>/reports/<stamp>.junit.xml
 
 ### cli run legacy-shop --var=base={{base}} --var=password=wrong
 exit=1
@@ -167,14 +178,15 @@ FAIL legacy-shop (Nms)
     5. ✗ expect_url "/account" — url is "{{base}}/login", expected "/account"
    evidence: [error] Failed to load resource: the server responded with a status of 401 (Unauthorized)
    evidence: 401 POST {{base}}/api/login
+   QA: clean · 2 requests observed · 1 info
 0/1 passed
-report: <FASTQA_DIR>\reports\<stamp>.html
-junit:  <FASTQA_DIR>\reports\<stamp>.junit.xml
+report: <FASTQA_DIR>/reports/<stamp>.html
+junit:  <FASTQA_DIR>/reports/<stamp>.junit.xml
 
 ### cli run no-such-flow
 exit=2
-stderr: Error: ENOENT: no such file or directory, open '<FASTQA_DIR>\flows\no-such-flow.json'
+stderr: Error: ENOENT: no such file or directory, open '<FASTQA_DIR>/flows/no-such-flow.json'
 
 ### cli --version
 exit=0
-0.3.2
+1.0.7

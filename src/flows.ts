@@ -132,7 +132,8 @@ export async function runFlow(name: string, vars: Record<string, string> = {}, s
     try {
       url = s.redactor.pageUrl(s.page.url());
       if (s.cfg?.artifacts.screenshots !== false) {
-        const buf = await s.page.screenshot({ type: 'jpeg', quality: 60, mask: s.maskLocators() });
+        const { mask, maskColor } = await s.screenshotMask();
+        const buf = await s.page.screenshot({ type: 'jpeg', quality: 60, mask, maskColor });
         screenshot = buf.toString('base64');
         shotFile = path.join(FLOW_DIR(), 'artifacts', `${safe(name)}-${s.obs.runId}.jpg`);
         await fs.mkdir(path.dirname(shotFile), { recursive: true });

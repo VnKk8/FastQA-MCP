@@ -9,6 +9,7 @@ import path from 'node:path';
 
 process.env.FASTQA_DIR = mkdtempSync(path.join(tmpdir(), 'fq-unit-intel-'));
 const { oneLine, quoted } = await import('../dist/util/text.js');
+const { looksLikeSelector } = await import('../dist/util/selector.js');
 const { bodyKeyOf, BODY_HASH_MAX } = await import('../dist/observation/observer.js');
 const fx = await import('../dist/quality/effects.js');
 const { explain, relationOf } = await import('../dist/quality/explain.js');
@@ -93,9 +94,32 @@ test('FALSE-FAILURE: every call succeeded and the page said it failed; never wit
   assert.equal(fx.falseFailure(eff({ requests: [{ ...ok, status: undefined }], probe: probe({ messages: [toast('error', 'Error')] }) })), undefined, 'a call without an outcome yet');
   assert.equal(fx.falseFailure(eff({ requests: [req({ method: 'GET' })], probe: probe({ messages: [toast('error', 'Error')] }) })), undefined, 'reads only');
   assert.equal(fx.falseFailure(eff({ requests: [ok], probe: probe({ messages: [toast('error', 'Error'), toast('success', 'Saved')] }) })), undefined, 'contradictory');
+  for (const said of ['Not a valid coupon code', 'This email is already taken', 'Password must be at least 8 characters', 'Please enter a quantity', 'The code has expired', 'Email addresses do not match']) {
+    assert.equal(fx.falseFailure(eff({ requests: [ok], probe: probe({ messages: [toast('error', said, 'alert')] }) })), undefined, `a rejected input is an answer, not a failed operation: ${said}`);
+  }
+  assert.ok(fx.falseFailure(eff({ requests: [ok], probe: probe({ messages: [toast('error', 'Something went wrong, please try again', 'alert')] }) })), 'a failure that says nothing about the input stays a lead');
   const errToast = eff({ requests: [ok], probe: probe({ messages: [toast('error', 'Connection lost', 'alert')] }) });
   assert.ok(fx.falseFailure(errToast, { failedSince: () => false }));
   assert.equal(fx.falseFailure(errToast, { failedSince: () => true }), undefined, 'a background call failed meanwhile: the message may be about it');
+});
+
+test('network rows: a third-party request is named by its host, without the names of its parameters', async () => {
+  const { requestRow } = await import('../dist/evidence/query.js');
+  const obs = { actions: { describe: () => 'A-1 goto "/x" (inferred)' } };
+  const base = { id: 'R-1', method: 'POST', resourceType: 'fetch', status: 204, startedMs: 0, endedMs: 12, pageId: 'P-1', association: { confidence: 'inferred', reason: 'request started during the action' } };
+  const other = requestRow(obs, { ...base, firstParty: false, origin: 'https://stats.example', url: 'https://stats.example/g/collect?v=…&tid=…&gtm=…&_p=…&cid=…' });
+  assert.match(other, /^R-1 POST stats\.example\/g\/collect\?…5 params → 204 · fetch · third-party/);
+  const plain = requestRow(obs, { ...base, firstParty: false, origin: 'https://cdn.example', url: 'https://cdn.example/v2/lib.min.js' });
+  assert.match(plain, /^R-1 POST cdn\.example\/v2\/lib\.min\.js → 204/);
+  const own = requestRow(obs, { ...base, firstParty: true, origin: 'https://shop.example', url: 'https://shop.example/api/orders?page=…&size=…' });
+  assert.match(own, /^R-1 POST \/api\/orders\?page=…&size=… → 204/, 'a first-party request keeps its path and parameter names');
+});
+
+test('expect_count: what reads as a CSS selector and what is a name', () => {
+  for (const s of ['li', 'ul > li', '.item', '#cart', 'css=.x', 'input[type=checkbox]:checked', 'table tr', 'my-widget', 'a.btn, button', 'testid=row', '*', 'button:has-text("Add to cart")', 'ul >> li', '[data-x="a b"]', 'main h2 + p'])
+    assert.equal(looksLikeSelector(s), true, `selector: ${s}`);
+  for (const s of ['ADD TO CART', 'Add to cart', 'Delete', 'Total: 5', 'Save changes.', 'Home', 'Sign in', 'Name*', 'Accessories [+]', 'Next >', '+ Add item', 'Order #123', 'Summary', 'Search'])
+    assert.equal(looksLikeSelector(s), false, `name: ${s}`);
 });
 
 test('partial success: mixed outcomes on different endpoints; a retry to the same endpoint is not one', () => {

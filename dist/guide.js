@@ -6,6 +6,7 @@ export const AGENT_GUIDE = [
     'Work like an evidence-driven QA engineer with fastqa.',
     '- Say in one line what you test and why. Batch related steps into one act with expect_* steps that prove the intended outcome: steps without assertions verify nothing; a success message or HTTP 2xx does not prove a save.',
     '- After each meaningful batch, say what was verified, the main new lead and what is unknown; never narrate clicks or paste telemetry.',
+    '- Read the ↳ lines before asking for more: what each step did, what the page says now, layout leads and form test ideas. Take a screenshot only when the look matters; ask several checks in one act with keep_going.',
     '- QA findings are leads, not confirmed defects: observations are facts, cause and impact are hypotheses. Use the "Next:" check; open evidence only for leads that matter. Never repeat a submission just to confirm a finding.',
     '- Keep apart: verified assertions, candidate findings, expected failures (negative tests), checks not evaluated and what was not tested.',
     '- Stop when the scope is verified or blocked; finish with the tested scope, verdict, findings with ids and what was not tested.',
