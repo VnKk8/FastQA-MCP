@@ -10,7 +10,7 @@
 <style>
 /* VOICE work: benchmark results for engineers choosing a browser tool for their QA agent
    IDEA a newspaper graphics desk page: the finding as headline, big figures, dot charts with the lower left corner as the place to be
-   PICTURE cost against time, one panel per model: soft dots for the tools, a ring for the same tool with the QA prompt, the difference to Playwright MCP as figures beside FastQA
+   PICTURE cost against time, one panel per model: soft dots for the tools, a ring for the same tool with the QA prompt, nothing else in the plot; the differences in percent are tables below
    COLOUR pale pink ground, near-black ink, teal for FastQA, orange for Playwright CLI, charcoal for Playwright MCP
    TYPE Libre Franklin 800 headline + Libre Franklin text
    LAYOUT headline and six figures across the top, the two dot charts full width beneath; phone stacks */
@@ -46,7 +46,6 @@ p{margin:0 0 12px;max-width:70ch}
 .plot>svg{position:absolute;inset:0;width:100%;height:100%}
 svg text{font:13px "Libre Franklin",system-ui,sans-serif;fill:var(--ink);paint-order:stroke;stroke:var(--surface);stroke-width:5px;stroke-linejoin:round}
 svg .ax{fill:var(--mute)}
-svg .delta{font-weight:800;font-size:15px;fill:var(--teal)}
 .cols{display:grid;gap:30px;grid-template-columns:minmax(0,1fr)}
 @media(min-width:900px){.cols{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
 /* the differences as figures */
@@ -106,7 +105,7 @@ pre{margin:8px 0 10px;padding:12px 14px;background:var(--panel);border:1px solid
   </div>
   <div class="sec" id="picture">
     <h2 id="cornerTitle">Same test cases, same bugs found: what a run cost and how long it took</h2>
-    <p class="small" style="margin-bottom:0">One dot per setup. The closer to the lower left corner, the cheaper and faster. The teal figures beside FastQA say how much lower it is than Playwright MCP. The axes are zoomed to where the dots are; they do not start at zero.</p>
+    <p class="small" style="margin-bottom:0">One dot per setup. The closer to the lower left corner, the cheaper and faster. The differences in percent are in the tables below. The axes are zoomed to where the dots are; they do not start at zero.</p>
     <div class="key" id="key"></div>
     <div class="charts">
       <div><h3>Opus 5.5 (Medium)</h3><div class="plot" id="p1"><svg role="img" aria-label="Cost against time per run, Opus 5.5 (Medium)"></svg></div></div>
@@ -236,7 +235,7 @@ $('figs').innerHTML = [
 ].map(([b, s]) => `<div class="fig1"><b>${esc(b)}</b><span>${esc(s)}</span></div>`).join('');
 $('key').innerHTML = TOOLS.map((t) => `<span><i class="dot ${CLS[t]}"></i>${esc(t)}</span>`).join('') + '<span><i class="dot ring"></i>ring: the same tool with the QA prompt added</span>';
 
-// ---- dot charts: soft round dots, a tool's dot and ring joined, and beside FastQA the difference to Playwright MCP
+// ---- dot charts: soft round dots, a tool's dot and ring joined, the tool's name beside its dot
 function dots(id, model, xk, yk, xTick, yTick, xName, yName, cornerWord) {
   const box = $(id); const svg = box.querySelector('svg');
   const pts = C.filter((c) => c.model === model).map((c) => ({ c, x: c[xk].mean, y: c[yk].mean }));
@@ -271,31 +270,15 @@ function dots(id, model, xk, yk, xTick, yTick, xName, yName, cornerWord) {
       const ax1 = X(a.x), ay1 = Y(a.y), bx = X(b.x), by = Y(b.y), d = Math.hypot(bx - ax1, by - ay1);
       if (d > R + RQ + 6) s += `<line x1="${ax1}" y1="${ay1}" x2="${bx - ((bx - ax1) / d) * (RQ + 3)}" y2="${by - ((by - ay1) / d) * (RQ + 3)}" stroke="${VAR[tool]}" stroke-width="3" stroke-linecap="round" opacity=".45"/>`;
     }
-    // what FastQA saves against Playwright MCP (both without the QA prompt): figures beside FastQA's dot, no line between the two
-    const from = pts.find((p) => p.c.tool === 'Playwright MCP' && !p.c.qa), to = pts.find((p) => p.c.tool === 'FastQA' && !p.c.qa);
-    let note = '';
-    if (from && to) {
-      const x2 = X(to.x), y2 = Y(to.y);
-      const lines = [`${pctText(lower(to.x, from.x))} ${WORD[xk]}`, `${pctText(lower(to.y, from.y))} ${WORD[yk]}`], last = 'vs Playwright MCP';
-      const tw = Math.max(...lines.map((x) => x.length * 8.6), last.length * 6.6), th = 58;
-      const clear = (cx, cy) => cx - tw / 2 > m.l + 2 && cx + tw / 2 < W - 4 && cy - th / 2 > 4 && cy + th / 2 < H - m.b - 2
-        && !pts.some((q) => Math.abs(X(q.x) - cx) < tw / 2 + 20 && Math.abs(Y(q.y) - cy) < th / 2 + 20);
-      // the nearest free place, looking first to the right of FastQA's dot
-      const near = (cx, cy) => { const c = []; for (const dx of [0, 40, -40, 80, -80, 120, -120, 160, -160]) for (const dy of [0, 36, -36, 58, -58, 82, -82, 110, -110]) c.push([cx + dx, cy + dy, Math.hypot(dx * 0.7, dy)]); c.sort((p, q) => p[2] - q[2]); const hit = c.find(([x, y]) => clear(x, y)); return hit && { lx: hit[0], ly: hit[1] }; };
-      const best = near(x2 + R + 22 + tw / 2, y2) ?? { lx: Math.min(x2 + R + 22 + tw / 2, W - 6 - tw / 2), ly: Math.max(th / 2 + 6, y2 - 60) };
-      note += `<text class="delta" x="${best.lx}" y="${best.ly - 13}" text-anchor="middle">${esc(lines[0])}</text><text class="delta" x="${best.lx}" y="${best.ly + 6}" text-anchor="middle">${esc(lines[1])}</text><text class="ax" x="${best.lx}" y="${best.ly + 24}" text-anchor="middle" style="font-size:12px">${last}</text>`;
-      pts.noteBox = [best.lx - tw / 2 - 8, best.ly - th / 2 - 6, best.lx + tw / 2 + 8, best.ly + th / 2 + 6];
-    }
     for (const p of [...pts].sort((a, b) => Number(a.c.qa) - Number(b.c.qa))) {
       const k = VAR[p.c.tool], x = X(p.x), y = Y(p.y);
       s += p.c.qa
         ? `<g data-tip="${esc(tipOf(p.c))}"><circle cx="${x}" cy="${y}" r="${RQ}" fill="transparent" stroke="var(--surface)" stroke-width="7"/><circle cx="${x}" cy="${y}" r="${RQ}" fill="none" stroke="${k}" stroke-width="3.5"/></g>`
         : `<g data-tip="${esc(tipOf(p.c))}"><circle cx="${x}" cy="${y}" r="${R + 11}" fill="${k}" opacity=".15"/><circle cx="${x}" cy="${y}" r="${R}" fill="${k}"/></g>`;
     }
-    s += note;
-    // one name per tool, in the text ink, where it covers neither a dot, the figures nor another name;
+    // one name per tool, in the text ink, where it covers neither a dot nor another name;
     // where no such place is free the name is left out: the key above the charts says which colour is which
-    const placed = pts.noteBox ? [pts.noteBox] : [];
+    const placed = [];
     const hits = (p, o) => p[0] < o[2] && p[2] > o[0] && p[1] < o[3] && p[3] > o[1];
     for (const p of pts.filter((q) => !q.c.qa)) {
       const w = p.c.tool.length * 7, px = X(p.x), py = Y(p.y);
