@@ -1,7 +1,9 @@
 import type { ActionRecord, Association, BatchRecord } from '../observation/types.js';
 
 /** Steps that drive the page. Assertions and waits are passive: they never count as the origin of a request. */
-export const INTERACTIVE = /^(goto|click|dblclick|hover|fill|type|press|select|check|uncheck|upload)$/;
+export const INTERACTIVE = /^(goto|back|click|dblclick|hover|swipe|fill|type|press|select|check|uncheck|upload)$/;
+/** Steps that ask for a navigation of the page: its document request is theirs, and the page after it is a new one. */
+export const NAVIGATES = /^(goto|back)$/;
 
 const MAX_ACTIONS = 1000;
 /** A request that starts while the step itself executes, or this soon after it returned, is driven by that step. */
@@ -72,7 +74,7 @@ export class ActionTracker {
   associate(o: { endpointKey: string; mainFrameNavigation: boolean }): Association {
     const now = this.now();
     const cur = this.current?.interactive ? this.current : undefined;
-    if (cur && o.mainFrameNavigation && cur.do === 'goto' && !this.navigationClaimed) {
+    if (cur && o.mainFrameNavigation && NAVIGATES.test(cur.do) && !this.navigationClaimed) {
       this.navigationClaimed = true; cur.requests++;
       return { actionId: cur.actionId, confidence: 'direct', reason: 'navigation requested by the action' };
     }

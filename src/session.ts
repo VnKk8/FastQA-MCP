@@ -1,5 +1,5 @@
 import type { Browser, BrowserContext, Page, Locator, Frame, FrameLocator } from 'playwright';
-import { snapshotInPage, domSettleInPage, deepTextInPage, iframeInfoInPage, type SnapItem } from './snapshot.js';
+import { snapshotInPage, domSettleInPage, deepTextInPage, iframeInfoInPage, type SnapItem, type DomSettle } from './snapshot.js';
 import { loadConfig, type Config, type Mode } from './config.js';
 import { Observer } from './observation/observer.js';
 import { redactor as sharedRedactor, Redactor } from './privacy/redact.js';
@@ -10,6 +10,8 @@ import { oneLine } from './util/text.js';
 import type { PermissionCheck } from './permissions.js';
 
 export type Intent = 'click' | 'fill' | 'any';
+/** the prefers-reduced-motion media feature a session emulates */
+export type Motion = 'reduce' | 'no-preference';
 
 export interface Step {
   do: string;
@@ -146,6 +148,21 @@ export class Session {
   /** the latest interactive action (click, fill, goto, …) that ran: what an action-scoped expect_request judges */
   lastAction?: { id: string; startedMs: number; t: number };
   device?: string;
+  /** prefers-reduced-motion asked for in this session (open motion); kept like device. Unset: the browser default */
+  motion?: Motion;
+  /** open cpu: the page's main thread runs this many times slower (Chromium CPU throttling); kept like device. Unset: full speed */
+  cpu?: number;
+  private cpuSessions = new WeakMap<Page, Promise<import('playwright').CDPSession | undefined>>();
+  /** tells a page the session's CPU rate; the DevTools session stays open, because closing it would end the throttling */
+  private async throttle(page: Page) {
+    let s = this.cpuSessions.get(page);
+    if (!s) {
+      if (!this.cpu) return; // never throttled: nothing to undo
+      s = page.context().newCDPSession(page).catch(() => undefined);
+      this.cpuSessions.set(page, s);
+    }
+    await (await s)?.send('Emulation.setCPUThrottlingRate', { rate: this.cpu ?? 1 }).catch(() => {});
+  }
   /** observation scope of the current browser context; kept after close so evidence stays readable */
   obs!: Observer;
   cfg!: Config;
@@ -184,8 +201,14 @@ export class Session {
   async startBrowser() { if (!this.browser) this.browser = await launch(); }
 
   /** device: a Playwright device name such as "iPhone 13" or "Pixel 7"; switching device opens a new context. */
-  async ensure(fresh = false, device?: string): Promise<Page> {
+  async ensure(fresh = false, device?: string, motion?: Motion, cpu?: number): Promise<Page> {
     if (device !== undefined && device !== (this.device ?? '')) { fresh = true; this.device = device || undefined; }
+    const motionChanged = motion !== undefined && motion !== (this.motion ?? 'no-preference');
+    if (motion !== undefined) this.motion = motion;
+    // 0 and 1 are full speed
+    const rate = cpu === undefined ? this.cpu : cpu > 1 ? cpu : undefined;
+    const cpuChanged = rate !== this.cpu;
+    this.cpu = rate;
     if (fresh) await this.closeContext();
     if (!this.context) {
       // Validate configuration before any browser work: an invalid policy is an error, never a silent fallback.
@@ -200,7 +223,7 @@ export class Session {
       const tls = { ignoreHTTPSErrors: this.cfg.browser.ignoreHTTPSErrors };
       this.context = this.browser.contexts()[0] && env.FASTQA_CDP_URL
         ? this.browser.contexts()[0]
-        : await this.browser.newContext(this.device ? { ...deviceProfile((await playwright()).devices, this.device), ...tls } : { viewport: { width: w, height: h }, ...tls });
+        : await this.browser.newContext({ ...(this.device ? deviceProfile((await playwright()).devices, this.device) : { viewport: { width: w, height: h } }), ...tls, ...(this.motion ? { reducedMotion: this.motion } : {}) });
       this.context.setDefaultTimeout(DEFAULT_TIMEOUT);
       this.obs = new Observer(this.cfg, this.redactor);
       this.obs.environment.browser = `chromium ${this.browser.version()}`;
@@ -216,6 +239,10 @@ export class Session {
       this.attachPage(this.page);
       await this.page.evaluate(probeInit).catch(() => {}); // a page that was open before (attached over CDP)
     }
+    // a context made before the change keeps its own setting: its open pages are told the new one
+    if (motionChanged) for (const p of this.context.pages()) await p.emulateMedia({ reducedMotion: this.motion }).catch(() => {});
+    // before the page loads anything, so its own start-up runs at that speed too (new pages and popups: attachPage)
+    if (cpuChanged || this.cpu) for (const p of this.context.pages()) await this.throttle(p);
     return this.page;
   }
 
@@ -364,6 +391,7 @@ export class Session {
   private attachPage(page: Page) {
     if (this.attachedPages.has(page)) return;
     this.attachedPages.add(page);
+    if (this.cpu) void this.throttle(page); // a popup runs on the same slow CPU
     const nav = (f: Frame) => { if (f === page.mainFrame()) { this.docGen++; this.checkOrigin(f.url()); } this.obs.onNavigated(page, f); };
     const closed = () => {
       this.obs.onPage(page, 'page_closed');
@@ -471,12 +499,40 @@ export class Session {
       // to the action too: wait for it as well, within the same bound
       const before = this.starts;
       const left = Math.max(50, maxMs - (Date.now() - start));
-      await page.evaluate(domSettleInPage, { quietMs: 80, maxMs: left }).catch(() => {});
+      const dom = await page.evaluate(domSettleInPage, { quietMs: 80, maxMs: left }).catch(() => undefined);
+      if (dom) this.noteBusy(page.url(), dom);
       if (this.starts === before || !busy() || Date.now() - start >= maxMs) break;
     }
   }
   /** requests started in this context so far (settle: did a new one start while the DOM settled?) */
   private starts = 0;
+
+  /** a settle that never paused, for the result being built (see takeBusy) */
+  private busyNow?: { url: string; line: string };
+  /** pages (URL without hash) whose busy line was given in this session */
+  private busySaid = new Set<string>();
+  /**
+   * A page a script keeps changing (an animation that sets a style on every frame) never pauses, so every action on it
+   * waits the whole settle; on a slow phone that work also runs during every scroll and transition. Only a wait of a
+   * second or more that never paused, with an element that changed at least 20 times in it: a page that is still
+   * rendering pauses, and a short window proves nothing.
+   */
+  private noteBusy(url: string, d: DomSettle) {
+    const top = d.top?.[0];
+    if (d.quiet || d.ms < 1000 || !top) return;
+    const more = (d.movers ?? 1) - 1;
+    this.busyNow = { url, line: `busy page: the page changed for ${d.ms}ms without an 80 ms pause: a script keeps changing ${top.what.join(', ')} of ${top.el} (${top.n}×)${more > 0 ? ` and ${more} more element${more === 1 ? '' : 's'}` : ''}. Every action here waits the full settle, and on a slow device this work competes with scrolling and transitions` };
+  }
+  /** "\n↳ busy page: …" after a settle that never paused, once per page in a session; '' otherwise. Always clears it. */
+  takeBusy(): string {
+    const b = this.busyNow;
+    this.busyNow = undefined;
+    const key = b?.url.split('#')[0];
+    if (!b || !key || !this.page || this.page.isClosed() || this.page.url().split('#')[0] !== key || this.busySaid.has(key)) return '';
+    if (this.busySaid.size >= 500) this.busySaid.clear();
+    this.busySaid.add(key);
+    return `\n↳ ${b.line}`;
+  }
 
   async snapshot(mode: 'interactive' | 'full' = 'interactive', root?: string, max = Number(env.FASTQA_MAX_LINES || 250)) {
     const page = this.page!;
@@ -1087,6 +1143,9 @@ export class Session {
       for (const r of roles) c.push([sc.getByRole(r, { name: t, exact: true }), `page.getByRole('${r}', { name: ${s}, exact: true })`]);
       c.push([sc.getByLabel(t, { exact: true }), `page.getByLabel(${s}, { exact: true })`]);
       c.push([sc.getByText(t, { exact: true }), `page.getByText(${s}, { exact: true })`]);
+      // the snapshot names a control by its title before its text (<button title="Lift hours">Lift closed</button>), and
+      // the accessible name is the text: the name the snapshot shows must find it too
+      c.push([sc.getByTitle(t, { exact: true }), `page.getByTitle(${s}, { exact: true })`]);
       for (const r of ['button', 'link'] as const) c.push([sc.getByRole(r, { name: t }), `page.getByRole('${r}', { name: ${s} })`]);
       c.push([sc.getByText(t), `page.getByText(${s})`]);
     }

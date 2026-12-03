@@ -7,7 +7,8 @@ import { summarize, type QualityBlock } from './quality/summary.js';
 import type { PolicyOutcome } from './quality/engine.js';
 import type { ActionRecord, Association, Finding } from './observation/types.js';
 import type { SessionEvent } from './session.js';
-import { INTERACTIVE } from './correlation/actions.js';
+import { INTERACTIVE, NAVIGATES } from './correlation/actions.js';
+import { framesStart, framesRead, framesLine } from './frames.js';
 import { PROBED, failed, deadClick, silentFailures, stuckLoading, toldOf, type ActionEffects, type Judging } from './quality/effects.js';
 import { mergeProbes, EMPTY_SRC, type ProbeData } from './probe.js';
 import { effectLine, eventText, FACT } from './facts.js';
@@ -15,8 +16,13 @@ import { effectLine, eventText, FACT } from './facts.js';
 /** How long after its action a suspected silent failure or dead click is watched before it is judged (only then). */
 const SUSPECT_WAIT_MS = 1000;
 
-/** Steps after which the page is given a bounded moment to settle (the 0.3 set, plus cookies and upload). */
-const SETTLE_AFTER = /^(goto|click|dblclick|press|select|check|uncheck|cookies|upload)$/;
+/** Steps after which the page is given a bounded moment to settle (the 0.3 set, plus cookies, upload, swipe and back). */
+const SETTLE_AFTER = /^(goto|back|click|dblclick|swipe|press|select|check|uncheck|cookies|upload)$/;
+/** Steps whose frames are counted when the session's CPU is slowed down (open cpu): the ones that make a page move. */
+const FRAMED = /^(click|dblclick|hover|swipe|press|select|check|uncheck)$/;
+/** The frames of such a step are counted until at least this long after it, longer while a finite animation runs. */
+const FRAMES_MIN_MS = 1000;
+const FRAMES_CAP_MS = 3000;
 
 export interface BatchOptions {
   kind: 'open' | 'act' | 'flow';
@@ -108,6 +114,9 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
       const fixedWait = o.facts && step.do === 'wait' && !step.target && !!session.page;
       const requestsAtStart = obs.stats.requests;
       let waited: ProbeData | undefined;
+      // on a slowed-down CPU, the frames the page draws from now until a second after the step (see frames.ts)
+      const framedPage = o.facts && session.cpu && FRAMED.test(step.do) ? session.page : undefined;
+      if (framedPage) await framedPage.evaluate(framesStart).catch(() => {});
       try {
         const r = await runStep(session, bind(step, o.vars ?? {}, session.redactor), step);
         obs.actions.executed(action); // what follows is the settle phase
@@ -118,6 +127,12 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
         // the settle belongs to the action: requests it triggers are attributed while it runs
         if (r.ok && SETTLE_AFTER.test(step.do)) { await session.settle(o.settleMs ?? 1500, stepStart); unsettled = false; }
         else if (r.ok && INTERACTIVE.test(step.do)) unsettled = true; // fill, type, hover…: the page may still react (a debounced save)
+        if (framedPage && r.ok && framedPage === session.page && session.cpu) {
+          const left = executedAt + FRAMES_MIN_MS - Date.now();
+          const f = await framedPage.evaluate(framesRead, { minMs: left, capMs: Math.max(left, FRAMES_CAP_MS - (Date.now() - executedAt)) }).catch(() => undefined);
+          const short = (u: string) => { try { const x = new URL(u); return session.redactor.pageUrl(x.origin + x.pathname); } catch { return session.redactor.text(u); } };
+          if (f) facts[i].push(FACT + framesLine(f, session.cpu, short));
+        }
         // browser.allowedOrigins: a click, redirect or popup that took the page elsewhere fails the step and stops the batch
         const left = session.takeLeftOrigin();
         if (left && stepOk) {
@@ -146,7 +161,7 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
         if (r.ok && fixedWait) waited = await drain(lastOwner, 'gap');
         if (r.ok && INTERACTIVE.test(step.do)) {
           watched[i] = { action, probed, executedAt, endedAt: Date.now(), ...where(session, urlBefore, pagesBefore) };
-          if (probed || step.do === 'goto') { await drain(i, 'own'); lastOwner = i; }
+          if (probed || NAVIGATES.test(step.do)) { await drain(i, 'own'); lastOwner = i; }
         }
       } finally {
         obs.actions.endAction(action, stepOk);
@@ -200,7 +215,7 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
       // for behaviour signatures: from what was already judged, no page access. Probe data comes from the page: a page
       // that tampers with it must never break a run.
       try { e.action.told = toldOf(e); } catch { /* unreadable probe data: no feedback categories */ }
-      if (e.action.do !== 'goto') try { obs.quality.onAction(e, j); } catch { /* a rule must never break a run */ }
+      if (!NAVIGATES.test(e.action.do)) try { obs.quality.onAction(e, j); } catch { /* a rule must never break a run */ }
     }
     // a failed call's reason comes from its body, when capture is on: give a body that is being read a moment
     const end = Date.now() + 200;
@@ -220,7 +235,7 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
       ...lines.flatMap((l, i) => {
         const w = watched[i];
         const e = w ? byStep.get(w.action.actionId) : undefined;
-        const eff = e && e.action.do !== 'goto' ? effectLine(e, events[i] ?? [], goneAfter(windows, i)) : undefined;
+        const eff = e && !NAVIGATES.test(e.action.do) ? effectLine(e, events[i] ?? [], goneAfter(windows, i)) : undefined;
         const own = !eff && events[i]?.length ? `${FACT}${events[i].map(eventText).join(' · ')}` : undefined;
         return [l, ...(facts[i] ?? []), ...(eff ? [eff] : []), ...(own ? [own] : [])];
       }),
@@ -283,7 +298,7 @@ function judge(session: Session, watched: Array<Watched | undefined>, windows: P
 
 const suspicious = (e: ActionEffects, obs: Observer) => {
   try {
-    return e.action.do !== 'goto' && (deadClick(e) || silentFailures(e, (r) => obs.sentAgain(r)).length > 0 || stuckLoading(e).length > 0);
+    return !NAVIGATES.test(e.action.do) && (deadClick(e) || silentFailures(e, (r) => obs.sentAgain(r)).length > 0 || stuckLoading(e).length > 0);
   } catch { return false; } // probe data the page tampered with: no extra wait, no judgement
 };
 

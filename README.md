@@ -334,7 +334,7 @@ The guide is advice for the model; what FastQA guarantees is the deterministic t
 
 | | Tool | What it does | Main inputs |
 | :---: | :--- | :--- | :--- |
-| 🌐 | `open` | Opens a page, returns a compact snapshot (`e4 textbox "Email" [required] type:email`) and starts recording | `url`, `fresh` (new isolated context), `device` ("iPhone 13"), `cookies` (`accept` / `reject` / `keep`), `lane` |
+| 🌐 | `open` | Opens a page, returns a compact snapshot (`e4 textbox "Email" [required] type:email`) and starts recording | `url`, `fresh` (new isolated context), `device` ("iPhone 13"), `cookies` (`accept` / `reject` / `keep`), `motion` (`reduce`), `cpu` (4 = a slower phone CPU, with frames per action), `lane` |
 | ⚡ | `act` | Runs up to 50 steps in one call; returns pass/fail per step, what each action did and what the page says now (`↳` lines) and the page diff | `steps`, `snapshot` (`diff` / `full` / `none`), `strict` (no guessing on ambiguous targets), `keep_going` (a failed check does not stop the batch), `scope` (label for expected-error policies) |
 | 📄 | `snapshot` | The page as compact lines | `mode` (`interactive` / `full`), `root` (CSS scope) |
 | 📸 | `screenshot` | JPEG of the page (scaled down to a pixel budget) or of an element at full size; filled password fields are covered, and the result says both | `target`, `full_page` |
@@ -347,7 +347,7 @@ Every tool takes an optional `lane` ([parallel agents](#parallel-qa-agents)). **
 
 | Step kinds | |
 |---|---|
-| Actions | `goto` `click` `dblclick` `hover` `fill` `type` `press` `select` `check` `uncheck` `wait` `cookies` `upload` `dialog` |
+| Actions | `goto` `back` `click` `dblclick` `hover` `swipe` `fill` `type` `press` `select` `check` `uncheck` `wait` `cookies` `upload` `dialog` |
 | Assertions | `expect_text` `expect_no_text` `expect_url` `expect_title` `expect_value` `expect_visible` `expect_hidden` `expect_enabled` `expect_disabled` `expect_count` `expect_request` (`"POST /api/orders"`, status `"2xx"`) `expect_no_errors` `expect_accessible` `expect_permission` (`"allowed"` / `"denied"`) |
 
 ```json

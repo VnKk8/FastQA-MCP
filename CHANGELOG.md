@@ -2,6 +2,37 @@
 
 All notable changes to `fastqa-mcp`. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.9 (unreleased)
+
+What testing a mobile site on a phone showed. A session on a real site (1.0.8, `device: "iPhone 13"`) looked for the lag a person feels when menus slide. It found five places where FastQA could not say what happened or could not do what a phone user does, and it could not reproduce the lag itself: an emulated phone runs on the desktop's processor.
+
+### Fixed
+
+- **A click on a control that never holds still says why it timed out.** Playwright clicks only an element that is still for two frames, so a call-to-action that bobs for ever failed with `Timeout 5000ms exceeded` and nothing else. Now: `↳ "Pick your zone" kept moving (an animation): a click waits until it holds still, which it never did. press "Enter" on e7 clicks it by keyboard`. The keyboard way names the control's ref, because a `press` with a name looks for a field. A hover says the same, without the keyboard way.
+- **A control is found by the name the snapshot gives it.** The snapshot names a control by its title before its text: `<button title="Lift hours">Lift closed</button>` is listed as `button "Lift hours"`. A step with that name failed with `No visible element matches "Lift hours"` while suggesting `button "Lift hours"` as the closest match. The title is now a candidate right after the exact role, label and text matches, so a target an exact match found before still finds the same element.
+
+### Added
+
+- **`swipe` step.** A finger down in the middle of an element, moved up, down, left or right: `{ "do": "swipe", "target": "Pull up for details", "value": "up" }`, optionally with a distance (`"down 300"`, `"left 40%"`). On a touch screen (`open` with a phone `device`) it is real touch input through Chromium, so a carousel that only listens to touch events moves; otherwise a mouse drag. `↳ swiped 332px up by touch`. Recorded, replayed, and exported as `await fq.swipe(locator, "up")`, a helper carrying the same gesture code.
+- **`back` step.** The browser's Back: `{ "do": "back" }`. On a page that keeps its own history (a sheet opened as `#sheet`) it runs the page's own Back. With no earlier page in the tab it does nothing and says so: `↳ no earlier page in this tab: a person pressing Back here leaves the site`. Exported as `await page.goBack();`.
+- **`cpu` on `open`.** `cpu: 4` runs the page on a CPU four times slower (Chromium's CPU throttling, as in DevTools), kept for the session like `device` until `cpu: 0`. While it is set, each click, double-click, hover, swipe, press, select, check and uncheck reports its frames, from just before the step until a second after it (longer while a CSS transition still runs, at most 3 s): `↳ frames: 15 fps over 1300ms at CPU ×4, 10 frames over 50 ms (longest 117 ms; script https://shop.example/app.js 1134 ms)`. The script comes from the browser's Long Animation Frames timing. Opt-in, because measuring makes each of these steps last at least a second; without `cpu` nothing is measured.
+- **`motion` on `open`.** `motion: "reduce"` emulates `prefers-reduced-motion: reduce`, kept for the session like `device` until `motion: "no-preference"`.
+- **A page a script keeps changing is said once.** After each action FastQA waits until the page has not changed for 80 ms, at most 1.5 s. A page where a script changes an element on every frame never pauses, so every action on it costs the full wait, and on a phone that work competes with every scroll. The first result on such a page says so: `↳ busy page: the page changed for 1503ms without an 80 ms pause: a script keeps changing style of div.zone-dot (88×) and 4 more elements. …`. Only a wait of a second or more that never paused, with an element that changed at least 20 times. Not with `FASTQA_QUALITY=off`.
+
+### Changed
+
+- **`close` and `snapshot` say what they change and when to use them.** Glama's tool-definition score rated them lowest (close 4/5, snapshot 3.2/5): neither said what is lost or kept, what it needs first, or when another tool is the better choice, and `mode` and `root` had no descriptions. The 1.0.7 sentences stay as the start of each description; what follows says it (`close`: what is gone, what stays, without `lane`, safe to repeat, `fresh` for a clean start; `snapshot`: needs `open`, its refs, when `act` or `screenshot` is the better choice, the 250-line limit). Nothing either tool does changed.
+- **`bench/motion.mjs`** (48 checks) covers all of the above on fixture pages (`bench/motion-pages.mjs`), and runs with `npm test`.
+
+### Measured
+
+Same machine as 1.0.8 (Windows 11, Node 24.11.1), 1.0.8 from its build against this release.
+
+- **Default journey** (`node bench/perf.mjs --samples=15`): 1,280 → 1,265 ms median, p95 1,313 → 1,297 ms; replays 1,276 → 1,267 ms. The `act` result of the journey: 671 → 672 characters; `open`: 406, unchanged. Nothing new runs unless asked for: frames only with `cpu`, the busy line only on a page that never pauses.
+- **Start** (`node bench/perf-startup.mjs --samples=10`): first `open` 1,912 → 1,910 ms, first `act` 2,121 → 2,134 ms, server start 267 → 264 ms.
+- **Tool definitions**: 9,270 → 10,328 bytes (+11%, about 265 tokens): `open` +356 (`motion`, `cpu`), `act` +58 (`swipe`, `back`), `snapshot` +374 and `close` +270 (the descriptions above).
+- **The frames line** on fixture pages: a calm page reads `60 fps … no frame over 50 ms` at CPU ×4; a menu sliding for a second with about 24 ms of script per frame reads 39 fps and no slow frame at full speed, 15 fps with 10 frames over 50 ms (longest 117 ms) at ×4. A fixed amount of script work took 45 / 87 / 177 / 285 ms at ×1 / ×2 / ×4 / ×6.
+
 ## 1.0.8 (2026-12-02)
 
 What the logs of real exploratory QA sessions showed. Six sessions on a public practice shop (Claude Opus and Sonnet through Claude Code, 1.0.7 against `@playwright/mcp`) were read call by call. FastQA was faster, but one "defect" it led an agent to report had been painted by FastQA itself, the agents took a screenshot on almost every page because a result did not say what the page says, about a fifth of the tokens they re-read were lines repeated from earlier pages, and a third of the run time was fixed waits the agents added themselves. This release fixes what those logs showed. From now on `bench/compat.mjs` compares the output with the previous release, 1.0.7, byte for byte; what changed on purpose is listed below and in that test.

@@ -4,14 +4,15 @@ import { redactor as sharedRedactor, type Redactor } from './privacy/redact.js';
 import { dismissCookies, describeOutcome, COOKIE_CHOICES, COOKIE_WAIT_MS, COOKIE_RECHECK_MS, type CookieChoice } from './cookies.js';
 import { prepareUpload, accepts, sendAsBytes, asBytes } from './upload.js';
 import { judgeBackend, judgeUi, permissionText, operationOf, type PermissionCheck } from './permissions.js';
-import type { FileChooser, Locator } from 'playwright';
+import type { FileChooser, Locator, Page } from 'playwright';
 import { looksLikeSelector } from './util/selector.js';
+import { swipeGesture } from './gesture.js';
 
 /** How long an upload step waits for the file picker once its click on an element that is not a file input has landed. */
 const CHOOSER_WAIT_MS = 2000;
 
 export const STEP_KINDS = [
-  'goto', 'click', 'dblclick', 'hover', 'fill', 'type', 'press', 'select', 'check', 'uncheck', 'wait', 'cookies', 'upload', 'dialog',
+  'goto', 'click', 'dblclick', 'hover', 'fill', 'type', 'press', 'select', 'check', 'uncheck', 'wait', 'cookies', 'upload', 'dialog', 'swipe', 'back',
   'expect_text', 'expect_no_text', 'expect_url', 'expect_title', 'expect_value',
   'expect_visible', 'expect_hidden', 'expect_enabled', 'expect_disabled', 'expect_count',
   'expect_request', 'expect_no_errors', 'expect_accessible', 'expect_permission',
@@ -28,7 +29,7 @@ export interface StepResult {
 
 const q = JSON.stringify;
 /** Steps that search their target (or, for expect_text, the text) inside a `within` container. */
-const WITHIN_STEPS = /^(click|dblclick|hover|check|uncheck|fill|type|select|press|wait|expect_text|expect_no_text|expect_value|expect_visible|expect_hidden|expect_enabled|expect_disabled)$/;
+const WITHIN_STEPS = /^(click|dblclick|hover|swipe|check|uncheck|fill|type|select|press|wait|expect_text|expect_no_text|expect_value|expect_visible|expect_hidden|expect_enabled|expect_disabled)$/;
 
 /** Thrown when the tool call was cancelled while a step waited: the step stops, and no later step starts. */
 export class CancelledError extends Error {
@@ -124,6 +125,14 @@ export async function runStep(session: Session, s: Step, tmpl?: Step): Promise<S
         recorded.code = `await page.goto(${q(url)});`;
         break;
       }
+      case 'back': {
+        // the browser's Back. With no earlier page in the tab (or only the blank page a new tab starts on) a desktop
+        // browser does nothing and a phone leaves the site: said, and nothing is done
+        if ((await earlierEntry(page)) === null) facts.push('no earlier page in this tab: a person pressing Back here leaves the site');
+        else await page.goBack({ waitUntil: 'domcontentloaded', timeout: Math.max(timeout, 15000) });
+        recorded.code = 'await page.goBack();';
+        break;
+      }
       case 'click': case 'dblclick': case 'hover': case 'check': case 'uncheck': {
         const r = await session.resolve(need(s, 'target'), 'click', timeout, s.frame, opt);
         target = r.loc;
@@ -133,6 +142,14 @@ export async function runStep(session: Session, s: Step, tmpl?: Step): Promise<S
         if (s.do === 'check') await r.loc.check({ timeout });
         if (s.do === 'uncheck') await r.loc.uncheck({ timeout });
         recorded = { ...s, target: r.record, frame: r.frame, ...keep(r), code: `await ${r.code}.${s.do}();` };
+        break;
+      }
+      case 'swipe': {
+        const r = await session.resolve(need(s, 'target'), 'click', timeout, s.frame, opt);
+        target = r.loc;
+        const g = await swipeGesture(page, r.loc, s.value ?? '');
+        facts.push(`swiped ${g.distance}px ${g.dir} by ${g.touch ? 'touch' : 'mouse'}`);
+        recorded = { ...s, target: r.record, frame: r.frame, ...keep(r), code: `await fq.swipe(${r.code}, ${V(s.value ?? '')});` };
         break;
       }
       case 'fill': case 'type': case 'select': {
@@ -522,10 +539,29 @@ export async function runStep(session: Session, s: Step, tmpl?: Step): Promise<S
  * Why an action on a found element did not happen, from Playwright's own log of its attempts: an element on top that
  * takes the click, or a control that stayed disabled (with the form fields that keep it so). Read only on failure.
  */
+/** The page before this one in the tab's history (Chromium's own list, which other origins are in too); null when there
+ *  is none, or only about:blank; undefined when the browser cannot say. */
+async function earlierEntry(page: Page): Promise<string | null | undefined> {
+  const cdp = await page.context().newCDPSession(page).catch(() => undefined);
+  if (!cdp) return undefined;
+  try {
+    const h = await cdp.send('Page.getNavigationHistory');
+    const prev = h.entries[h.currentIndex - 1];
+    return prev && prev.url !== 'about:blank' ? prev.url : null;
+  } catch { return undefined; } finally { await cdp.detach().catch(() => {}); }
+}
+
 async function explain(full: string, s: Step, target?: Locator): Promise<string[]> {
   const who = q(s.target ?? '');
   const cover = /(<[a-z][^>]{0,200}>)[^\n]*?intercepts pointer events/i.exec(full);
   if (cover) return [`${who} is covered by ${cover[1].replace(/<\/[a-z]+>$/i, '')}`];
+  // a control an animation keeps moving (a bobbing call-to-action): Playwright waits for two still frames, which never come
+  if (/element is not stable/.test(full)) {
+    // a press finds a control by its ref (by name it looks for fields): the ref the snapshot gave it, when it has one
+    const ref = /^e\d+$/.test(s.target ?? '') ? s.target : await target?.getAttribute('data-fq', { timeout: 300 }).catch(() => null);
+    const keys = s.do !== 'click' ? '' : ref ? `. press "Enter" on ${ref} clicks it by keyboard` : '. press "Enter" on its ref (from a snapshot) clicks it by keyboard';
+    return [`${who} kept moving (an animation): a ${s.do} waits until it holds still, which it never did${keys}`];
+  }
   if (target && /element is not enabled/.test(full)) {
     const why = await target.evaluate((el: any) => {
       const form = el.form || el.closest('form');

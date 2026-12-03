@@ -4,6 +4,7 @@ import { cookiePage } from './cookie-pages.mjs';
 import { uploadPage, multipartFiles } from './upload-pages.mjs';
 import { factsPage, factsApi } from './facts-pages.mjs';
 import { intelPage, intelApi } from './intel-pages.mjs';
+import { motionPage } from './motion-pages.mjs';
 
 const page = (title, body) => `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title>
 <style>body{font-family:sans-serif;max-width:720px;margin:40px auto}label{display:block;margin:8px 0}
@@ -229,6 +230,8 @@ export function start(port = 0) {
     if (uploadFixture) return send(200, 'text/html', uploadFixture);
     const factsFixture = factsPage(pathname);
     if (factsFixture) return send(200, 'text/html', factsFixture);
+    const motionFixture = motionPage(pathname);
+    if (motionFixture) return send(200, 'text/html', motionFixture);
     const intelFixture = intelPage(pathname);
     if (intelFixture) return send(200, 'text/html', intelFixture);
     const intelRoute = intelApi(pathname, (req.url ?? '').split('?')[1] ?? '');
