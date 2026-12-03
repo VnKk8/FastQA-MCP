@@ -2,7 +2,13 @@
 
 All notable changes to `fastqa-mcp`. Versions follow [semantic versioning](https://semver.org/).
 
-## 1.0.10 (unreleased)
+## 1.0.11 (unreleased)
+
+### Added
+
+- **fastqa-mcp.com.** One static page (`site/index.html`), published by GitHub Pages (`.github/workflows/pages.yml`) with the logo and the benchmark report at `/benchmark/`. It shows the README's real `act` result, what FastQA finds, the benchmark figures, how to install it and who makes it. Like FastQA it sends nothing: no scripts, cookies, or fonts and images from other sites. `bench/unit-site.mjs` checks that, and that its result, install lines and figures are the README's.
+
+## 1.0.10 (2026-12-03)
 
 FastQA as a Claude plugin, the form in which a local server can go to the Claude directory.
 

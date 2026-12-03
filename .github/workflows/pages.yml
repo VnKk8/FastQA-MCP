@@ -1,0 +1,45 @@
+# fastqa-mcp.com: the page in site/, the plugin's logo and the benchmark report, published by GitHub Pages.
+# Runs when one of them changes on main, or by hand. Settings > Pages: source "GitHub Actions", custom domain fastqa-mcp.com.
+name: Website
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - site/**
+      - plugin/logo.svg
+      - docs/benchmarks/qa-benchmark.html
+      - .github/workflows/pages.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Publish fastqa-mcp.com
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Put the site together
+        run: |
+          mkdir -p _site/benchmark
+          cp -R site/. _site/
+          cp plugin/logo.svg _site/logo.svg
+          cp docs/benchmarks/qa-benchmark.html _site/benchmark/index.html
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4
