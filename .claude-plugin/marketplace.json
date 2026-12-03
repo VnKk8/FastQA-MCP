@@ -1,0 +1,28 @@
+{
+  "name": "fastqa",
+  "description": "FastQA: a QA mindset for your AI agent, not just browser control.",
+  "owner": {
+    "name": "VnKk8"
+  },
+  "plugins": [
+    {
+      "name": "fastqa",
+      "source": "./plugin",
+      "description": "Gives Claude a QA mindset, not just browser control: whole browser tests in one call, the failures a passing page hides with evidence, and replay in CI without a model.",
+      "version": "1.0.9",
+      "author": {
+        "name": "VnKk8"
+      },
+      "homepage": "https://github.com/VnKk8/FastQA-MCP#readme",
+      "license": "MIT",
+      "keywords": [
+        "qa",
+        "testing",
+        "browser",
+        "playwright",
+        "accessibility",
+        "e2e"
+      ]
+    }
+  ]
+}

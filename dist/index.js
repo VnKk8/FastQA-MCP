@@ -163,6 +163,8 @@ const server = new McpServer({ name: 'fastqa', version: VERSION }, { instruction
 const LANE_OPEN = z.string().optional().describe('Parallel QA: name for an isolated session (own context, refs, evidence). Pass it on every later call; omit for the default.');
 const LANE = z.string().optional().describe('lane from open');
 server.registerTool('open', {
+    title: 'Open a page',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     description: 'Open a URL in the QA browser and return a compact snapshot: one line per element, e.g. `e4 textbox "Email" [required]`. Shadow DOM content is inlined; iframes appear as indented `frame "…"` blocks. ' +
         'Refs (eN) can be used as targets in act. Starts recording a new tape for flow save.',
     inputSchema: {
@@ -279,6 +281,8 @@ const StepSchema = z.object({
     scope: z.enum(['action', 'batch']).optional().describe('expect_request only: "action" (default) judges the latest request of the latest action; "batch" passes on any matching request since the batch started.'),
 });
 server.registerTool('act', {
+    title: 'Act on the page',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     description: 'Run MANY steps in ONE call (fill a whole form, submit, assert) — this is what makes fastqa fast. ' +
         'Targets resolve by ref, label, placeholder, role+name or text — also inside open shadow DOM and iframes — so you usually do not need a snapshot first. ' +
         'Stops at the first failing step and then returns the page so you can recover. ' +
@@ -379,6 +383,8 @@ server.registerTool('act', {
     return text(session, `${head}${tag(lane)}\n${shown.join('\n')}${arrived}${busyLine(session)}${said}${tail}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
 }));
 server.registerTool('snapshot', {
+    title: 'Page snapshot',
+    annotations: { readOnlyHint: true, openWorldHint: false },
     description: 'Compact page snapshot. mode=interactive (default): controls, headings, alerts. mode=full: also visible text. root=css to scope to part of the page. ' +
         'Needs open first; its refs (eN) are act targets. act already returns what changed; screenshot shows the look. Clicks and sends nothing, only tags elements with their refs. Stops at 250 lines (truncated): then scope with root.',
     inputSchema: {
@@ -453,6 +459,8 @@ async function scaleDown(session, buf, maxPixels) {
     }
 }
 server.registerTool('screenshot', {
+    title: 'Screenshot',
+    annotations: { readOnlyHint: true, openWorldHint: false },
     description: 'JPEG screenshot. Only use when layout/visuals matter — text snapshots are much cheaper. To read what a page says, use the ↳ text lines of act or snapshot mode=full.',
     inputSchema: {
         target: z.string().optional().describe('element to capture (ref/text/selector)'),
@@ -475,6 +483,8 @@ server.registerTool('screenshot', {
     return { content: note ? [image, { type: 'text', text: note }] : [image] };
 }));
 server.registerTool('audit', {
+    title: 'Accessibility audit',
+    annotations: { readOnlyHint: true, openWorldHint: false },
     description: 'Accessibility check (axe-core, WCAG 2.1 A/AA) of the current page and its iframes. Returns violations grouped by impact.',
     inputSchema: { lane: LANE },
 }, tool(async (_a, lane) => {
@@ -503,6 +513,8 @@ function pickObserver(lane, id) {
     return `No session "${id}". Known: ${[...new Set(known)].join(', ') || 'none'}`;
 }
 server.registerTool('evidence', {
+    title: 'Evidence and findings',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     description: 'JS errors, console errors/warnings and failed HTTP requests (>=400) collected since the last call. Use for bug reports. ' +
         'With view (read-only): findings = candidate issues fastqa observed, network = requests with status and the action they belong to, timeline, summary, discovery, config, ' +
         'forms = test ideas from the field rules (nothing submitted), visual = layout issues (overflow, clipping, overlap). ' +
@@ -580,6 +592,8 @@ function flowReport(r) {
         (r.bundle ? `\n   bundle: ${r.bundle}` : '');
 }
 server.registerTool('flow', {
+    title: 'Record and replay flows',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     description: 'Record & replay without the model. start: begin a new recording tape. save: store the steps recorded since open/start as a named flow. ' +
         'run: replay a flow (or "*" for all) in an isolated context, no LLM calls, returns pass/fail per step. ' +
         'list / show: inspect flows. export: write a Playwright Test .spec.ts.',
@@ -693,6 +707,8 @@ async function closeHostIfIdle(maxMs) {
     return closeBrowser(host.take(), { maxMs });
 }
 server.registerTool('close', {
+    title: 'Close the browser',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description: 'Close the browser. Session evidence stays readable until the next open. lane: only that lane. ' +
         'Use it when testing is done: cookies, logins and refs are gone; the recording (flow save) also stays until the next open. Without lane: the default session (the browser stays open while other lanes run). Safe to repeat. For a clean start, open with fresh: true instead.',
     inputSchema: { lane: LANE },

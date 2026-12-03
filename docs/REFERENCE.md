@@ -909,8 +909,17 @@ Releases are automated by `.github/workflows/publish.yml`. Don't run `npm publis
 
 - **Manually:** Actions → **Release** → **Run workflow**, then pick `patch`, `minor` or `major`, or type an exact version.
 - **On merge:** label a pull request `release:patch`, `release:minor` or `release:major` before merging it into `main`. Merged pull requests without one of these labels publish nothing.
+- **To the Claude directory as well:** add the label `anthropic` (or tick "Also send this version to the Claude directory" in a manual run). Without it a release goes to npm only.
 
-The workflow bumps the version in `package.json` and `server.json`, runs the tests, publishes to npm with trusted publishing (with a provenance attestation), then pushes a `vX.Y.Z` commit and tag and creates the GitHub release. The server reads its version from `package.json`, so nothing else needs changing. Add the new version's notes to `CHANGELOG.md`.
+| Labels on the merged pull request | npm | Claude directory |
+| :--- | :--- | :--- |
+| `release:patch` | new version | unchanged |
+| `release:patch` and `anthropic` | new version | that version |
+| `anthropic` | unchanged | the newest npm version, if the directory does not have it yet |
+
+The Claude directory reads the plugin (`plugin/`) from the branch `claude-directory`, and each new version there goes to its review. Only the `anthropic` label moves that branch, after npm shows the version the plugin starts, and always forward to a commit of `main`, never forced. People who install from this repository (`/plugin install fastqa --marketplace VnKk8/FastQA-MCP`) read `main`, which always starts the newest npm version.
+
+The workflow bumps the version in `package.json`, `server.json`, the plugin and its marketplace (`bench/set-version.mjs`), runs the tests, publishes to npm with trusted publishing (with a provenance attestation), then pushes a `vX.Y.Z` commit and tag and creates the GitHub release. The server reads its version from `package.json`, so nothing else needs changing. Add the new version's notes to `CHANGELOG.md`.
 
 A last job publishes `server.json` to the [official MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.VnKk8/fastqa-mcp`. The registry stores this description of the server, not the package, and other directories and clients read from it.
 

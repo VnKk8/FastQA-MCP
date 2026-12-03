@@ -42,8 +42,9 @@ test('limits of the registry schema', () => {
 });
 
 test('the Release workflow keeps server.json in step and publishes it after npm', () => {
-  assert.match(workflow, /j\.version = process\.argv\[1\]; for \(const p of j\.packages\) p\.version = process\.argv\[1\]/, 'the version bump also sets server.json');
-  assert.match(workflow, /git add package\.json package-lock\.json server\.json dist/, 'the release commit includes server.json');
+  // bench/set-version.mjs sets server.json, the Claude plugin and its marketplace (unit-plugin.mjs tests what it writes)
+  assert.match(workflow, /npm version "\$RELEASE"[\s\S]*node bench\/set-version\.mjs "\$VERSION"/, 'the version bump also sets server.json');
+  assert.match(workflow, /git add package\.json package-lock\.json server\.json plugin \.claude-plugin dist/, 'the release commit includes server.json and the plugin');
   assert.match(workflow, /needs: release[\s\S]*mcp-publisher login github-oidc[\s\S]*mcp-publisher publish/, 'a registry job after the npm release');
   assert.match(workflow, /MCP_PUBLISHER_VERSION: v\d+\.\d+\.\d+/, 'mcp-publisher is pinned');
   // npm can take many minutes to validate a new version before it is public; the registry checks npm, so the job

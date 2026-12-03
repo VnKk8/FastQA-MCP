@@ -28,7 +28,7 @@
 
 A successful click is not a successful business operation. A passing UI assertion can hide a failed API call, a misleading success message or a client-side exception.
 
-FastQA is a browser execution and QA layer for AI agents, built on Playwright. While your agent's steps run, it watches the network, the console and the page, ties what it sees to the action that caused it, applies deterministic QA rules and returns the result in the same tool response: what passed, what looks wrong, how sure the link is, and one safe next check. **Your model decides what to test; FastQA helps it understand what happened.**
+FastQA is a QA layer for your AI agent's browser tests, built on Playwright. While your agent's steps run, it watches the network, the console and the page, ties what it sees to the action that caused it, applies deterministic QA rules and returns the result in the same tool response: what passed, what looks wrong, how sure the link is, and one safe next check. **Your model decides what to test; FastQA helps it understand what happened.**
 
 <table>
 <tr>
@@ -166,7 +166,7 @@ Compared by default workflow, checked against `@playwright/mcp` 0.0.86 (its 25 t
 
 | Client | Where the setup goes | Good for |
 | :--- | :--- | :--- |
-| ![Claude Code](https://img.shields.io/badge/Claude_Code-D97757?style=for-the-badge&logo=claude&logoColor=white) | `claude mcp add`, or `.mcp.json` in the project | Agentic coding and QA, subagents |
+| ![Claude Code](https://img.shields.io/badge/Claude_Code-D97757?style=for-the-badge&logo=claude&logoColor=white) | the FastQA plugin, `claude mcp add`, or `.mcp.json` in the project | Agentic coding and QA, subagents |
 | ![OpenCode](https://img.shields.io/badge/OpenCode-0F172A?style=for-the-badge) | `opencode.json` in the project or `~/.config/opencode/` | Autonomous QA, subagents |
 | ![Claude Desktop](https://img.shields.io/badge/Claude_Desktop-D97757?style=for-the-badge&logo=claude&logoColor=white) | `claude_desktop_config.json` | Interactive exploration |
 | ![Cursor](https://img.shields.io/badge/Cursor-000000?style=for-the-badge&logo=cursor&logoColor=white) | `.cursor/mcp.json` | QA next to code changes |
@@ -175,6 +175,14 @@ Compared by default workflow, checked against `@playwright/mcp` 0.0.86 (its 25 t
 
 <details open>
 <summary><b>Claude Code</b></summary>
+
+The plugin is the quickest way: it adds the server at the version of its release and a `/fastqa:qa` command that starts a QA session. It works in Claude Code and in Cowork on your computer, not in chat on the web or a phone.
+
+```text
+/plugin install fastqa --marketplace VnKk8/FastQA-MCP
+```
+
+Or add the server yourself, which also lets you pass settings:
 
 ```bash
 claude mcp add fastqa -- npx -y fastqa-mcp@latest

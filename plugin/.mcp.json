@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "fastqa": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "fastqa-mcp@1.0.9"
+      ]
+    }
+  }
+}
