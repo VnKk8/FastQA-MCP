@@ -476,17 +476,17 @@ FastQA saves model turns by running a whole test per call, finding targets witho
 </table>
 
 <p align="center">
-  <a href="https://htmlpreview.github.io/?https://github.com/VnKk8/FastQA-MCP/blob/main/docs/benchmarks/qa-benchmark-1.0.8.html">
+  <a href="https://htmlpreview.github.io/?https://github.com/VnKk8/FastQA-MCP/blob/main/docs/benchmarks/qa-benchmark.html">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/benchmarks/qa-benchmark-1.0.8-dark.png">
-      <img src="docs/benchmarks/qa-benchmark-1.0.8-light.png" width="960" alt="Two dot charts, one per model, of cost per run against minutes per run for the same 17 test cases. Opus 5.5 (Medium): Playwright MCP $0.76 and 4.4 minutes, Playwright CLI $0.89 and 6.1 minutes, FastQA $0.55 and 2.3 minutes. Sonnet 5.5 (Medium): Playwright MCP $0.50 and 3.0 minutes, Playwright CLI $0.32 and 5.0 minutes, FastQA $0.29 and 2.7 minutes. Every setup found all 11 bugs.">
+      <source media="(prefers-color-scheme: dark)" srcset="docs/benchmarks/qa-benchmark-dark.png">
+      <img src="docs/benchmarks/qa-benchmark-light.png" width="960" alt="Two dot charts, one per model, of cost per run against minutes per run for the same 17 test cases. Opus 5.5 (Medium): Playwright MCP $0.76 and 4.4 minutes, Playwright CLI $0.89 and 6.1 minutes, FastQA $0.55 and 2.3 minutes. Sonnet 5.5 (Medium): Playwright MCP $0.50 and 3.0 minutes, Playwright CLI $0.32 and 5.0 minutes, FastQA $0.29 and 2.7 minutes. Every setup found all 11 bugs.">
     </picture>
   </a>
 </p>
 
 A test case here is a small test of its own, not a single assertion: it says where to go, what to do and what should happen, and the agent has to find its way through the shop, do the steps and judge what the shop answers (Playwright MCP needed 60 to 72 tool calls for the 17, FastQA 35 to 39). Against Playwright CLI: 9–43% lower cost, 46–67% less time, 15–48% fewer tokens, 22–39% fewer tool calls. One shop and three runs per setup: a measurement of the same fixed work, not a promise for every site, and not of open-ended exploration.
 
-**[Open the full report](https://htmlpreview.github.io/?https://github.com/VnKk8/FastQA-MCP/blob/main/docs/benchmarks/qa-benchmark-1.0.8.html)**: every number, the method, the prompt word for word and all 17 test cases with what the shop really does.
+**[Open the full report](https://htmlpreview.github.io/?https://github.com/VnKk8/FastQA-MCP/blob/main/docs/benchmarks/qa-benchmark.html)**: every number, the method, the prompt word for word and all 17 test cases with what the shop really does.
 
 ### Parallel lanes
 
