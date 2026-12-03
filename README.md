@@ -28,7 +28,7 @@
 
 A successful click is not a successful business operation. A passing UI assertion can hide a failed API call, a misleading success message or a client-side exception.
 
-FastQA is a browser execution and QA layer for AI agents, built on Playwright. While your agent's steps run, it watches the network, the console and the page, ties what it sees to the action that caused it, applies deterministic QA rules and returns the result in the same tool response: what passed, what looks wrong, how sure the link is, and one safe next check. **Your model decides what to test; FastQA helps it understand what happened.**
+FastQA is a QA layer for your AI agent's browser tests, built on Playwright. While your agent's steps run, it watches the network, the console and the page, ties what it sees to the action that caused it, applies deterministic QA rules and returns the result in the same tool response: what passed, what looks wrong, how sure the link is, and one safe next check. **Your model decides what to test; FastQA helps it understand what happened.**
 
 <table>
 <tr>

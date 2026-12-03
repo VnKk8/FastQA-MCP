@@ -16,7 +16,7 @@ FastQA as a Claude plugin, the form in which a local server can go to the Claude
 ### Changed
 
 - **Every tool says what it may change.** Each tool has a title and MCP annotations: `snapshot`, `screenshot` and `audit` are read-only; `act` and `flow` may change a site (`destructiveHint`), because they click and submit; `open` visits a page; `evidence` writes a bug draft when asked; `close` is safe to repeat. A client can use them to ask before a tool that changes something, and the Claude directory and Glama's score look for them.
-- **FastQA is described as what it is: QA for your agent, not a browser.** The MCP registry text (`server.json`) said "QA browser MCP for AI agents"; it now reads "Gives AI agents a QA mindset: …", like the README's headline. The plugin, its marketplace and its README say the same.
+- **FastQA is described as what it is: QA for your agent, not a browser.** The MCP registry text (`server.json`) said "QA browser MCP for AI agents"; it now reads "Gives AI agents a QA mindset: …", like the README's headline. The README's first paragraph called FastQA "a browser execution and QA layer"; it is now "a QA layer for your AI agent's browser tests". The plugin, its marketplace and its README say the same.
 
 ### Measured
 

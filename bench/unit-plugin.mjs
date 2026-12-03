@@ -44,8 +44,10 @@ test('FastQA is described as QA for an agent, not as a browser', () => {
     'server.json': json('server.json').description,
     'plugin README': readFileSync(path.join(PLUGIN, 'README.md'), 'utf8').split('\n## ')[0],
     'qa skill': readFileSync(path.join(PLUGIN, 'skills', 'qa', 'SKILL.md'), 'utf8').split('\n---')[0],
+    // up to "See it in action": the headline and "Why FastQA?" (later sections compare FastQA with general browser tools)
+    'README intro': readFileSync('README.md', 'utf8').split('\n## See it in action')[0],
   };
-  for (const [where, text] of Object.entries(texts)) assert.doesNotMatch(text, /QA browser|browser tools|a browser for/i, where);
+  for (const [where, text] of Object.entries(texts)) assert.doesNotMatch(text, /QA browser|browser tools|a browser for|browser execution/i, where);
   assert.match(texts['plugin.json'], /QA mindset, not just browser control/, 'the README headline');
 });
 
