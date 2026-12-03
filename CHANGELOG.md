@@ -2,7 +2,24 @@
 
 All notable changes to `fastqa-mcp`. Versions follow [semantic versioning](https://semver.org/).
 
-## 1.0.9 (unreleased)
+## 1.0.10 (unreleased)
+
+FastQA as a Claude plugin, the form in which a local server can go to the Claude directory.
+
+### Added
+
+- **Claude plugin.** `plugin/` is a Claude Code plugin and the repo is its marketplace: `/plugin install fastqa --marketplace VnKk8/FastQA-MCP` adds the server at the version of the release, and `/fastqa:qa`, a skill that starts a QA session (scope, batches with assertions, a verdict) and says so when FastQA's tools are not there. The plugin runs in Claude Code and in Cowork on your computer; chat on the web or a phone cannot start a local server. It is the form in which a local server can go to the Claude directory, which no longer takes desktop extensions. The release job sets the version in the plugin, its marketplace and `server.json` (`bench/set-version.mjs`), so the plugin always starts a published release. A release goes to the Claude directory only with the label `anthropic` next to `release:*` (or alone, for the newest npm version): the directory reads the branch `claude-directory`, and only that label moves it. On Windows, Claude Code 2.1.302 started it with plain `npx`, no `cmd /c`.
+- **`PRIVACY.md`.** What FastQA sends (nothing, to anyone), what it stores (in `.fastqa/`, on your computer) and what it masks.
+
+### Changed
+
+- **Every tool says what it may change.** Each tool has a title and MCP annotations: `snapshot`, `screenshot` and `audit` are read-only; `act` and `flow` may change a site (`destructiveHint`), because they click and submit; `open` visits a page; `evidence` writes a bug draft when asked; `close` is safe to repeat. A client can use them to ask before a tool that changes something, and the Claude directory and Glama's score look for them.
+
+### Measured
+
+- **Tool definitions**: titles and annotations add 915 bytes to the tool list (10,328 → 11,243). The name, description and input schema of each tool, which is all a tool definition in Claude's API holds, are unchanged (10,016 bytes).
+
+## 1.0.9 (2026-12-03)
 
 What testing a mobile site on a phone showed. A session on a real site (1.0.8, `device: "iPhone 13"`) looked for the lag a person feels when menus slide. It found five places where FastQA could not say what happened or could not do what a phone user does, and it could not reproduce the lag itself: an emulated phone runs on the desktop's processor.
 
@@ -18,12 +35,9 @@ What testing a mobile site on a phone showed. A session on a real site (1.0.8, `
 - **`cpu` on `open`.** `cpu: 4` runs the page on a CPU four times slower (Chromium's CPU throttling, as in DevTools), kept for the session like `device` until `cpu: 0`. While it is set, each click, double-click, hover, swipe, press, select, check and uncheck reports its frames, from just before the step until a second after it (longer while a CSS transition still runs, at most 3 s): `↳ frames: 15 fps over 1300ms at CPU ×4, 10 frames over 50 ms (longest 117 ms; script https://shop.example/app.js 1134 ms)`. The script comes from the browser's Long Animation Frames timing. Opt-in, because measuring makes each of these steps last at least a second; without `cpu` nothing is measured.
 - **`motion` on `open`.** `motion: "reduce"` emulates `prefers-reduced-motion: reduce`, kept for the session like `device` until `motion: "no-preference"`.
 - **A page a script keeps changing is said once.** After each action FastQA waits until the page has not changed for 80 ms, at most 1.5 s. A page where a script changes an element on every frame never pauses, so every action on it costs the full wait, and on a phone that work competes with every scroll. The first result on such a page says so: `↳ busy page: the page changed for 1503ms without an 80 ms pause: a script keeps changing style of div.zone-dot (88×) and 4 more elements. …`. Only a wait of a second or more that never paused, with an element that changed at least 20 times. Not with `FASTQA_QUALITY=off`.
-- **Claude plugin.** `plugin/` is a Claude Code plugin and the repo is its marketplace: `/plugin install fastqa --marketplace VnKk8/FastQA-MCP` adds the server at the version of the release, and `/fastqa:qa`, a skill that starts a QA session (scope, batches with assertions, a verdict) and says so when FastQA's tools are not there. The plugin runs in Claude Code and in Cowork on your computer; chat on the web or a phone cannot start a local server. It is the form in which a local server can go to the Claude directory, which no longer takes desktop extensions. The release job sets the version in the plugin, its marketplace and `server.json` (`bench/set-version.mjs`), so the plugin always starts a published release. A release goes to the Claude directory only with the label `anthropic` next to `release:*` (or alone, for the newest npm version): the directory reads the branch `claude-directory`, and only that label moves it. On Windows, Claude Code 2.1.302 started it with plain `npx`, no `cmd /c`.
-- **`PRIVACY.md`.** What FastQA sends (nothing, to anyone), what it stores (in `.fastqa/`, on your computer) and what it masks.
 
 ### Changed
 
-- **Every tool says what it may change.** Each tool has a title and MCP annotations: `snapshot`, `screenshot` and `audit` are read-only; `act` and `flow` may change a site (`destructiveHint`), because they click and submit; `open` visits a page; `evidence` writes a bug draft when asked; `close` is safe to repeat. A client can use them to ask before a tool that changes something, and the Claude directory and Glama's score look for them.
 - **`close` and `snapshot` say what they change and when to use them.** Glama's tool-definition score rated them lowest (close 4/5, snapshot 3.2/5): neither said what is lost or kept, what it needs first, or when another tool is the better choice, and `mode` and `root` had no descriptions. The 1.0.7 sentences stay as the start of each description; what follows says it (`close`: what is gone, what stays, without `lane`, safe to repeat, `fresh` for a clean start; `snapshot`: needs `open`, its refs, when `act` or `screenshot` is the better choice, the 250-line limit). Nothing either tool does changed.
 - **`bench/motion.mjs`** (48 checks) covers all of the above on fixture pages (`bench/motion-pages.mjs`), and runs with `npm test`.
 - **CI runs on pull requests only, in nine jobs side by side.** `npm test` is now three parts that can also run alone: `test:core` (unit tests, core tools, flows, compatibility), `test:reports` (what a result reports) and `test:safety` (privacy, policy, safety, review regressions). CI runs each part on Node.js 20, 22 and 24 at the same time, in jobs named like "Core tools · Node.js 20", instead of the whole suite one after another in "Test (Node 20)". A merge to `main` no longer runs the tests a second time: the release job runs the whole `npm test` before it publishes. A new push to a pull request stops the run it replaces, and a job that hangs stops after 20 minutes instead of 6 hours.
@@ -34,7 +48,7 @@ Same machine as 1.0.8 (Windows 11, Node 24.11.1), 1.0.8 from its build against t
 
 - **Default journey** (`node bench/perf.mjs --samples=15`): 1,280 → 1,265 ms median, p95 1,313 → 1,297 ms; replays 1,276 → 1,267 ms. The `act` result of the journey: 671 → 672 characters; `open`: 406, unchanged. Nothing new runs unless asked for: frames only with `cpu`, the busy line only on a page that never pauses.
 - **Start** (`node bench/perf-startup.mjs --samples=10`): first `open` 1,912 → 1,910 ms, first `act` 2,121 → 2,134 ms, server start 267 → 264 ms.
-- **Tool definitions**: 9,270 → 10,328 bytes (+11%, about 265 tokens): `open` +356 (`motion`, `cpu`), `act` +58 (`swipe`, `back`), `snapshot` +374 and `close` +270 (the descriptions above). Titles and annotations add 915 bytes to the tool list (10,328 → 11,243); the name, description and input schema of each tool, which is all a tool definition in Claude's API holds, are unchanged (10,016 bytes).
+- **Tool definitions**: 9,270 → 10,328 bytes (+11%, about 265 tokens): `open` +356 (`motion`, `cpu`), `act` +58 (`swipe`, `back`), `snapshot` +374 and `close` +270 (the descriptions above).
 - **The frames line** on fixture pages: a calm page reads `60 fps … no frame over 50 ms` at CPU ×4; a menu sliding for a second with about 24 ms of script per frame reads 39 fps and no slow frame at full speed, 15 fps with 10 frames over 50 ms (longest 117 ms) at ×4. A fixed amount of script work took 45 / 87 / 177 / 285 ms at ×1 / ×2 / ×4 / ×6.
 
 ## 1.0.8 (2026-12-02)
