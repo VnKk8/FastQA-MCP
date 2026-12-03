@@ -890,6 +890,9 @@ For exploratory testing, give the agent scope and limits yourself, for example: 
 ```bash
 npm test          # build, unit tests, then every end-to-end suite over real MCP stdio
 npm run test:unit # unit tests only (after npm run build)
+npm run test:core     # one part of npm test (after npm run build): unit tests, core tools, flows, compatibility
+npm run test:reports  # the second part: what a result reports (observation, evidence, facts, verdicts, pages that move)
+npm run test:safety   # the third part: privacy, policy, safety and the regressions of the technical reviews
 npm run bench     # one comparison run against @playwright/mcp
 npm run perf      # 30 warm samples: median, p95, response sizes, schema size, replay, memory
 npm run test:package  # pack the tarball, install it into an empty project, run the installed server and CLI
@@ -899,7 +902,7 @@ npm run demo      # demo shop on http://127.0.0.1:4321 (fault scenarios: /orders
 
 Test suites in `bench/`: `unit*.mjs` (pure modules), `e2e`, `export-check`, `qa-features` (0.3 suites, unchanged), `compat` (comparison with the recorded output of the previous release, 1.0.7), `page-text` (what the page says, folded listings), `observe`, `privacy`, `policy`, `safety`, `artifacts`, `review` and `unit-review` (regressions for the findings of two independent reviews).
 
-CI (`.github/workflows/ci.yml`) runs `npm test` on Node 20, 22 and 24 for every push and pull request. It also fails if the committed `dist/` doesn't match the source, so run `npm run build` and commit `dist/` with source changes.
+CI (`.github/workflows/ci.yml`) runs on every pull request: the three parts of `npm test` side by side, each on Node.js 20, 22 and 24 (nine jobs, such as "Core tools · Node.js 20"). It also fails if the committed `dist/` doesn't match the source, so run `npm run build` and commit `dist/` with source changes. A merge to `main` runs the release workflow, whose release job runs the whole `npm test` before it publishes.
 
 ## Releasing
 Releases are automated by `.github/workflows/publish.yml`. Don't run `npm publish` by hand.

@@ -23,6 +23,7 @@ What testing a mobile site on a phone showed. A session on a real site (1.0.8, `
 
 - **`close` and `snapshot` say what they change and when to use them.** Glama's tool-definition score rated them lowest (close 4/5, snapshot 3.2/5): neither said what is lost or kept, what it needs first, or when another tool is the better choice, and `mode` and `root` had no descriptions. The 1.0.7 sentences stay as the start of each description; what follows says it (`close`: what is gone, what stays, without `lane`, safe to repeat, `fresh` for a clean start; `snapshot`: needs `open`, its refs, when `act` or `screenshot` is the better choice, the 250-line limit). Nothing either tool does changed.
 - **`bench/motion.mjs`** (48 checks) covers all of the above on fixture pages (`bench/motion-pages.mjs`), and runs with `npm test`.
+- **CI runs on pull requests only, in nine jobs side by side.** `npm test` is now three parts that can also run alone: `test:core` (unit tests, core tools, flows, compatibility), `test:reports` (what a result reports) and `test:safety` (privacy, policy, safety, review regressions). CI runs each part on Node.js 20, 22 and 24 at the same time, in jobs named like "Core tools · Node.js 20", instead of the whole suite one after another in "Test (Node 20)". A merge to `main` no longer runs the tests a second time: the release job runs the whole `npm test` before it publishes. A new push to a pull request stops the run it replaces, and a job that hangs stops after 20 minutes instead of 6 hours.
 
 ### Measured
 
