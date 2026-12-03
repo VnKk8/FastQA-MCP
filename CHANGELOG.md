@@ -9,6 +9,11 @@ All notable changes to `fastqa-mcp`. Versions follow [semantic versioning](https
 - **fastqa-mcp.com.** One static page (`site/index.html`), published by GitHub Pages (`.github/workflows/pages.yml`) with the logo and the benchmark report at `/benchmark/`. It shows the README's real `act` result, what FastQA finds, the benchmark figures, how to install it and who makes it. Like FastQA it sends nothing: no scripts, cookies, or fonts and images from other sites. `bench/unit-site.mjs` checks that, and that its result, install lines and figures are the README's.
 - **The benchmark chart on fastqa-mcp.com.** The Benchmark section shows the README's cost and time chart, light or dark to match the reader's system, with the README's description as its alt text. It links to the full report.
 
+### Changed
+
+- **The benchmark report loads nothing from other sites.** Its font, Libre Franklin, was loaded from Google Fonts, which told Google about every reader. It is now inside the report itself (the 29 KB Latin subset, with its copyright and SIL Open Font License note), so the report also keeps its font through the README's preview link and when opened from disk. `bench/unit-site.mjs` checks that.
+- **Text that lines up on a phone, 1080p and 4K.** On fastqa-mcp.com the four benchmark figures share one label column, the rule codes sit in one place when their line wraps, and the JSON for other clients is printed the standard way, so it no longer wraps on a phone. In the report the headline no longer breaks inside "28–42%", the test case table's text columns line up under their headers, and on a phone each test case fits the screen, with what the shop does under its name.
+
 ## 1.0.10 (2026-12-03)
 
 FastQA as a Claude plugin, the form in which a local server can go to the Claude directory.

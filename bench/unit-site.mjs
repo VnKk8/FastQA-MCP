@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 
-const html = readFileSync('site/index.html', 'utf8');
+const html = readFileSync('site/index.html', 'utf8').replace(/\r\n/g, '\n');
 const readme = readFileSync('README.md', 'utf8').replace(/\r\n/g, '\n');
 const text = (s) => s.replace(/<[^>]+>/g, '').replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 
@@ -25,6 +25,20 @@ test('the page loads nothing from other sites', () => {
   assert.doesNotMatch(html, /<script/i, 'no scripts');
   assert.doesNotMatch(html, /<(img|link|iframe|source|video|audio|embed|object)\b[^>]*\b(src|srcset|href)="(https?:)?\/\//i, 'no images, stylesheets or fonts from elsewhere');
   assert.doesNotMatch(html, /@import|url\(\s*["']?(https?:)?\/\//i, 'no CSS from elsewhere');
+});
+
+test('the benchmark report loads nothing from other sites: its font is inside the file, with its license', () => {
+  const report = readFileSync('docs/benchmarks/qa-benchmark.html', 'utf8');
+  assert.doesNotMatch(report, /<(img|link|iframe|source|video|audio|embed|object|script)\b[^>]*\b(src|srcset|href)="(https?:)?\/\//i, 'no fonts, stylesheets or scripts from elsewhere');
+  assert.doesNotMatch(report, /@import|url\(\s*["']?(https?:)?\/\//i, 'no CSS from elsewhere');
+  const face = /@font-face\s*\{([^}]*)\}/.exec(report)?.[1] ?? '';
+  assert.match(face, /font-family:\s*"Libre Franklin"/);
+  assert.match(face, /font-weight:\s*100 900/, 'one variable font for every weight the page uses');
+  const b64 = /url\("data:font\/woff2;base64,([A-Za-z0-9+/=]+)"\)/.exec(face)?.[1];
+  assert.ok(b64, 'the font as a data URL');
+  assert.equal(Buffer.from(b64, 'base64').subarray(0, 4).toString('latin1'), 'wOF2', 'a real woff2 file');
+  assert.match(report, /Libre Franklin[^*]*Copyright 2020 The Libre Franklin Project Authors[^*]*SIL Open Font License/, 'the font\'s copyright and license travel with it');
+  assert.match(report, /font:[^;]*"Libre Franklin"/, 'the page uses it');
 });
 
 test('the links lead to the project, and every link inside the page has its target', () => {
@@ -48,6 +62,12 @@ test('install lines and figures are the ones the README gives', () => {
     assert.ok(readme.includes(line), `README: ${line}`);
     assert.ok(text(html).includes(line), `page: ${line}`);
   }
+  const json = /<pre class="cmd"><code>(\{[\s\S]*?\})<\/code><\/pre>/.exec(html)?.[1];
+  assert.ok(json, 'the JSON entry for other clients');
+  const entry = JSON.parse(text(json));
+  assert.deepEqual(entry, { mcpServers: { fastqa: { command: 'npx', args: ['-y', 'fastqa-mcp@latest'] } } });
+  assert.equal(text(json), JSON.stringify(entry, null, 2), 'printed the standard way, so a copy reads like the file');
+  assert.ok(text(json).split('\n').every((l) => l.length <= 30), 'no line wraps on a phone');
   for (const figure of ['11 / 11', '28–42%', '29–58%', '62%']) {
     assert.ok(readme.includes(figure), `README: ${figure}`);
     assert.ok(text(html).includes(figure), `page: ${figure}`);

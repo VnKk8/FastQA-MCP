@@ -89,15 +89,15 @@ h3 { font-size: 1.1rem; line-height: 1.3; margin: 0 0 0.4rem; }
 .part > .wrap > p, .say { max-width: 40rem; margin: 0 0 1rem; }
 
 .hides { list-style: none; margin: 1.8rem 0 1.6rem; padding: 0; display: grid; column-gap: 3rem; }
-.hides li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0.2rem 1rem; padding-block: 0.85rem; border-bottom: 1px solid var(--rule); }
+.hides li { display: grid; justify-items: start; gap: 0.2rem; padding-block: 0.85rem; border-bottom: 1px solid var(--rule); }
 .hides code { font-size: 0.78rem; color: var(--teal); white-space: nowrap; }
 
 .chart { display: block; margin-top: 1.8rem; border-radius: 10px; }
 .chart img { display: block; width: 100%; height: auto; border-radius: 10px; border: 1px solid var(--rule); }
 .figures { margin: 1.8rem 0 1.6rem; display: grid; }
-.figures div { display: grid; grid-template-columns: minmax(7.5rem, auto) 1fr; gap: 0.25rem 1.5rem; align-items: baseline; padding-block: 0.9rem; border-bottom: 1px solid var(--rule); }
-.figures dt { font-size: clamp(1.7rem, 1.3rem + 1.4vw, 2.3rem); font-weight: 800; letter-spacing: -0.03em; color: var(--teal); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.figures dd { margin: 0; }
+.figures div { display: grid; grid-template-columns: auto 1fr; gap: 0.25rem 1.5rem; align-items: baseline; padding-block: 0.9rem; border-bottom: 1px solid var(--rule); }
+.figures dt { min-width: 3.75em; font-size: clamp(1.7rem, 1.3rem + 1.4vw, 2.3rem); font-weight: 800; letter-spacing: -0.03em; color: var(--teal); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.figures dd { margin: 0; text-wrap: pretty; }
 .small { color: var(--muted); font-size: 0.93rem; max-width: 40rem; }
 
 .ways { display: grid; gap: 2rem; margin-top: 1.8rem; max-width: 46rem; }
@@ -110,6 +110,7 @@ footer ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: w
 
 @media (min-width: 46rem) {
   .hides { grid-template-columns: 1fr 1fr; }
+  .hides li { grid-template-columns: minmax(0, 1fr) auto; column-gap: 1rem; align-items: baseline; }
   .figures { grid-template-columns: 1fr 1fr; column-gap: 3rem; }
 }
 @media (min-width: 62rem) {
@@ -221,7 +222,13 @@ QA: 1 new candidate finding (highest HIGH) · 2 requests observed · 1/1 asserti
         <p>Add this entry to the client's MCP settings: <code>claude_desktop_config.json</code> for Claude Desktop, <code>.cursor/mcp.json</code> for Cursor.</p>
         <pre class="cmd"><code>{
   "mcpServers": {
-    "fastqa": { "command": "npx", "args": ["-y", "fastqa-mcp@latest"] }
+    "fastqa": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "fastqa-mcp@latest"
+      ]
+    }
   }
 }</code></pre>
       </div>
