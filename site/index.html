@@ -92,6 +92,8 @@ h3 { font-size: 1.1rem; line-height: 1.3; margin: 0 0 0.4rem; }
 .hides li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0.2rem 1rem; padding-block: 0.85rem; border-bottom: 1px solid var(--rule); }
 .hides code { font-size: 0.78rem; color: var(--teal); white-space: nowrap; }
 
+.chart { display: block; margin-top: 1.8rem; border-radius: 10px; }
+.chart img { display: block; width: 100%; height: auto; border-radius: 10px; border: 1px solid var(--rule); }
 .figures { margin: 1.8rem 0 1.6rem; display: grid; }
 .figures div { display: grid; grid-template-columns: minmax(7.5rem, auto) 1fr; gap: 0.25rem 1.5rem; align-items: baseline; padding-block: 0.9rem; border-bottom: 1px solid var(--rule); }
 .figures dt { font-size: clamp(1.7rem, 1.3rem + 1.4vw, 2.3rem); font-weight: 800; letter-spacing: -0.03em; color: var(--teal); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -183,13 +185,19 @@ QA: 1 new candidate finding (highest HIGH) · 2 requests observed · 1/1 asserti
   <div class="wrap">
     <h2>Every bug caught, for less</h2>
     <p>The same 17 test cases on a public practice shop for every setup: Claude Opus 5.5 and Sonnet 5.5 at medium effort, each with Playwright MCP, Playwright CLI and FastQA, three runs per setup.</p>
+    <a href="benchmark/" class="chart">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="media/qa-benchmark-dark.png">
+        <img src="media/qa-benchmark-light.png" width="2236" height="1274" loading="lazy" alt="Two dot charts, one per model, of cost per run against minutes per run for the same 17 test cases. Opus 5.5 (Medium): Playwright MCP $0.76 and 4.4 minutes, Playwright CLI $0.89 and 6.1 minutes, FastQA $0.55 and 2.3 minutes. Sonnet 5.5 (Medium): Playwright MCP $0.50 and 3.0 minutes, Playwright CLI $0.32 and 5.0 minutes, FastQA $0.29 and 2.7 minutes. Every setup found all 11 bugs.">
+      </picture>
+    </a>
     <dl class="figures">
       <div><dt>11 / 11</dt><dd>bugs caught in every run, with no false alarms</dd></div>
       <div><dt>28–42%</dt><dd>lower cost per run than Playwright MCP</dd></div>
       <div><dt>29–58%</dt><dd>fewer tokens than Playwright MCP</dd></div>
       <div><dt>62%</dt><dd>lower cost: Sonnet with FastQA against Opus with Playwright MCP</dd></div>
     </dl>
-    <p><a href="benchmark/">Read the benchmark report</a></p>
+    <p><a href="benchmark/">Read the full report</a></p>
     <p class="small">36 runs in all. Every setup gave the right verdict on every test case, so the comparison is what the same result costs.</p>
   </div>
 </section>

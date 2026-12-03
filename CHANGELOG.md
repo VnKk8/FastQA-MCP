@@ -7,6 +7,7 @@ All notable changes to `fastqa-mcp`. Versions follow [semantic versioning](https
 ### Added
 
 - **fastqa-mcp.com.** One static page (`site/index.html`), published by GitHub Pages (`.github/workflows/pages.yml`) with the logo and the benchmark report at `/benchmark/`. It shows the README's real `act` result, what FastQA finds, the benchmark figures, how to install it and who makes it. Like FastQA it sends nothing: no scripts, cookies, or fonts and images from other sites. `bench/unit-site.mjs` checks that, and that its result, install lines and figures are the README's.
+- **The benchmark chart on fastqa-mcp.com.** The Benchmark section shows the README's cost and time chart, light or dark to match the reader's system, with the README's description as its alt text. It links to the full report.
 
 ## 1.0.10 (2026-12-03)
 
