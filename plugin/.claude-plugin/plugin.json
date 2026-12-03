@@ -10,6 +10,7 @@
   "homepage": "https://github.com/VnKk8/FastQA-MCP#readme",
   "repository": "https://github.com/VnKk8/FastQA-MCP",
   "license": "MIT",
+  "icon": "./logo.svg",
   "keywords": [
     "qa",
     "testing",

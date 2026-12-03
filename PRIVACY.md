@@ -26,4 +26,4 @@ The results FastQA returns go to the AI client you use (for example Claude Code)
 
 ## Contact
 
-Questions: [GitHub issues](https://github.com/VnKk8/FastQA-MCP/issues).
+Questions: [GitHub issues](https://github.com/VnKk8/FastQA-MCP/issues). A secret that was not masked, or any other security problem: report it privately, as [SECURITY.md](SECURITY.md) says, not in an issue.

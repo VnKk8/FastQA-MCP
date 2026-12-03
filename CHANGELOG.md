@@ -10,6 +10,8 @@ FastQA as a Claude plugin, the form in which a local server can go to the Claude
 
 - **Claude plugin.** `plugin/` is a Claude Code plugin and the repo is its marketplace: `/plugin install fastqa --marketplace VnKk8/FastQA-MCP` adds the server at the version of the release, and `/fastqa:qa`, a skill that starts a QA session (scope, batches with assertions, a verdict) and says so when FastQA's tools are not there. The plugin runs in Claude Code and in Cowork on your computer; chat on the web or a phone cannot start a local server. It is the form in which a local server can go to the Claude directory, which no longer takes desktop extensions. The release job sets the version in the plugin, its marketplace and `server.json` (`bench/set-version.mjs`), so the plugin always starts a published release. A release goes to the Claude directory only with the label `anthropic` next to `release:*` (or alone, for the newest npm version): the directory reads the branch `claude-directory`, and only that label moves it. On Windows, Claude Code 2.1.302 started it with plain `npx`, no `cmd /c`.
 - **`PRIVACY.md`.** What FastQA sends (nothing, to anyone), what it stores (in `.fastqa/`, on your computer) and what it masks.
+- **`SECURITY.md`.** A vulnerability is reported privately through GitHub, not in an issue; it says what counts (files outside `.fastqa/`, a recognised secret left unmasked, an origin `browser.allowedOrigins` refuses) and what does not (lanes, the sites you test).
+- **A logo.** `plugin/logo.svg`, the plugin's icon in the Claude directory: a check with speed lines on FastQA's teal.
 
 ### Changed
 

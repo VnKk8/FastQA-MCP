@@ -24,11 +24,21 @@ test('plugin.json names the plugin, the release and where to find help', () => {
   assert.ok(m.description && m.description.length <= 200, 'a short description');
   assert.ok(m.author?.name);
   for (const k of ['homepage', 'documentationUrl', 'supportUrl', 'privacyPolicyUrl']) assert.match(m[k] ?? '', /^https:\/\/github\.com\/VnKk8\/FastQA-MCP/, k);
-  if (m.icon) {
-    const icon = path.join(PLUGIN, m.icon);
-    assert.ok(existsSync(icon), `icon ${m.icon} is in the plugin`);
-    assert.match(m.icon, /\.(svg|png)$/);
-  }
+});
+
+test('the plugin has its logo, a plain SVG with nothing that runs or loads', () => {
+  const m = json(PLUGIN, '.claude-plugin', 'plugin.json');
+  assert.equal(m.icon, './logo.svg');
+  const svg = readFileSync(path.join(PLUGIN, m.icon), 'utf8');
+  assert.match(svg, /^<svg [^>]*viewBox="0 0 256 256"/, 'square, drawn at 256');
+  assert.doesNotMatch(svg, /<script|<foreignObject|<image|href=|url\(|\son\w+=/i, 'no script, no embedded or linked content');
+  assert.ok(svg.length < 2048, 'a small file');
+});
+
+test('SECURITY.md says how to report a vulnerability privately', () => {
+  const s = readFileSync('SECURITY.md', 'utf8');
+  assert.match(s, /https:\/\/github\.com\/VnKk8\/FastQA-MCP\/security\/advisories\/new/);
+  assert.match(s, /not .*public issue/i, 'not in a public issue');
 });
 
 test('the MCP server is the npm package at exactly the version in package.json, started without a shell', () => {
