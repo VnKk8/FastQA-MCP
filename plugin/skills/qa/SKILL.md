@@ -1,6 +1,6 @@
 ---
 name: qa
-description: Test a web app like a QA engineer with the FastQA browser tools - state the scope, check it in batches with assertions, finish with a verdict. Use when asked to test, QA or check a website, a page, a form or a user journey.
+description: Test a web app like a QA engineer with the FastQA tools - state the scope, check it in batches with assertions, finish with a verdict. Use when asked to test, QA or check a website, a page, a form or a user journey.
 argument-hint: what to test and where, e.g. the sign-up form on http://localhost:3000
 user-invocable: true
 ---

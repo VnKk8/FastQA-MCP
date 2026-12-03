@@ -1,6 +1,6 @@
 # FastQA for Claude
 
-FastQA is a QA browser for Claude. Claude opens your web app, runs whole browser tests in one call and gets back what each step did and what the page says. FastQA also reports the failures a passing page hides: a save that the server answered with an error, a double submit, a click that does nothing, a message that says the opposite of what happened. Each comes as a finding with its evidence and a safe next check. A verified journey can be saved, replayed in CI without a model, or exported as a Playwright test.
+FastQA gives Claude a QA mindset, not just browser control. Claude opens your web app, runs whole browser tests in one call and gets back what each step did and what the page says. FastQA also reports the failures a passing page hides: a save that the server answered with an error, a double submit, a click that does nothing, a message that says the opposite of what happened. Each comes as a finding with its evidence and a safe next check. A verified journey can be saved, replayed in CI without a model, or exported as a Playwright test.
 
 ## Where it works
 

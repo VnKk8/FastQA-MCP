@@ -35,6 +35,20 @@ test('the plugin has its logo, a plain SVG with nothing that runs or loads', () 
   assert.ok(svg.length < 2048, 'a small file');
 });
 
+test('FastQA is described as QA for an agent, not as a browser', () => {
+  const market = json('.claude-plugin', 'marketplace.json');
+  const texts = {
+    'plugin.json': json(PLUGIN, '.claude-plugin', 'plugin.json').description,
+    'marketplace.json': market.description,
+    'marketplace.json plugin': market.plugins[0].description,
+    'server.json': json('server.json').description,
+    'plugin README': readFileSync(path.join(PLUGIN, 'README.md'), 'utf8').split('\n## ')[0],
+    'qa skill': readFileSync(path.join(PLUGIN, 'skills', 'qa', 'SKILL.md'), 'utf8').split('\n---')[0],
+  };
+  for (const [where, text] of Object.entries(texts)) assert.doesNotMatch(text, /QA browser|browser tools|a browser for/i, where);
+  assert.match(texts['plugin.json'], /QA mindset, not just browser control/, 'the README headline');
+});
+
 test('SECURITY.md says how to report a vulnerability privately', () => {
   const s = readFileSync('SECURITY.md', 'utf8');
   assert.match(s, /https:\/\/github\.com\/VnKk8\/FastQA-MCP\/security\/advisories\/new/);
