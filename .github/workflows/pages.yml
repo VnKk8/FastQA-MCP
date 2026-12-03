@@ -8,7 +8,7 @@ on:
     paths:
       - site/**
       - plugin/logo.svg
-      - docs/benchmarks/qa-benchmark.html
+      - docs/benchmarks/**
       - .github/workflows/pages.yml
   workflow_dispatch:
 
@@ -33,10 +33,12 @@ jobs:
       - uses: actions/checkout@v6
       - name: Put the site together
         run: |
-          mkdir -p _site/benchmark
+          mkdir -p _site/benchmark _site/media
           cp -R site/. _site/
           cp plugin/logo.svg _site/logo.svg
           cp docs/benchmarks/qa-benchmark.html _site/benchmark/index.html
+          cp docs/benchmarks/qa-benchmark-light.png _site/media/
+          cp docs/benchmarks/qa-benchmark-dark.png _site/media/
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         with:

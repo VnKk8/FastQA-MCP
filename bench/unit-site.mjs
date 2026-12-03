@@ -54,15 +54,26 @@ test('install lines and figures are the ones the README gives', () => {
   }
 });
 
+test('the benchmark charts are the README pictures, light and dark, with the same description, and lead to the report', () => {
+  const alt = /<img src="docs\/benchmarks\/qa-benchmark-light\.png" width="960" alt="([^"]+)"/.exec(readme)?.[1];
+  assert.ok(alt, 'the README chart and its alt text');
+  const pic = /<a href="benchmark\/"[^>]*>\s*<picture>([\s\S]*?)<\/picture>\s*<\/a>/.exec(html);
+  assert.ok(pic, 'a picture that links to the report');
+  assert.match(pic[1], /<source media="\(prefers-color-scheme: dark\)" srcset="media\/qa-benchmark-dark\.png">/);
+  assert.match(pic[1], /<img src="media\/qa-benchmark-light\.png" width="2236" height="1274" loading="lazy" alt="([^"]+)">/);
+  assert.equal(/alt="([^"]+)"/.exec(pic[1])[1], alt);
+});
+
 test('GitHub Pages publishes the page, the logo and the benchmark report from main', () => {
   const wf = parse(readFileSync('.github/workflows/pages.yml', 'utf8'));
   assert.deepEqual(wf.on.push.branches, ['main']);
   assert.ok('workflow_dispatch' in wf.on);
-  for (const p of ['site/**', 'plugin/logo.svg', 'docs/benchmarks/qa-benchmark.html', '.github/workflows/pages.yml']) assert.ok(wf.on.push.paths.includes(p), p);
+  for (const p of ['site/**', 'plugin/logo.svg', 'docs/benchmarks/**', '.github/workflows/pages.yml']) assert.ok(wf.on.push.paths.includes(p), p);
   assert.deepEqual(wf.permissions, { contents: 'read', pages: 'write', 'id-token': 'write' });
   const job = Object.values(wf.jobs)[0];
   const run = job.steps.map((s) => s.run ?? '').join('\n');
-  for (const [from, to] of [['site/.', '_site/'], ['plugin/logo.svg', '_site/logo.svg'], ['docs/benchmarks/qa-benchmark.html', '_site/benchmark/index.html']]) {
+  for (const [from, to] of [['site/.', '_site/'], ['plugin/logo.svg', '_site/logo.svg'], ['docs/benchmarks/qa-benchmark.html', '_site/benchmark/index.html'],
+    ['docs/benchmarks/qa-benchmark-light.png', '_site/media/'], ['docs/benchmarks/qa-benchmark-dark.png', '_site/media/']]) {
     assert.ok(run.includes(`cp -R ${from} ${to}`) || run.includes(`cp ${from} ${to}`), `${from} -> ${to}`);
     if (!from.endsWith('/.')) assert.ok(existsSync(from), from);
   }
