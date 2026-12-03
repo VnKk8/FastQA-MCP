@@ -1,7 +1,7 @@
 {
   "name": "fastqa",
   "displayName": "FastQA",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "description": "Gives Claude a QA mindset, not just browser control: whole browser tests in one call, the failures a passing page hides with evidence, and replay in CI without a model.",
   "author": {
     "name": "VnKk8",
