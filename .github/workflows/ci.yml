@@ -1,19 +1,25 @@
 name: CI
 
+# Pull requests only: a merge to main runs the release workflow, whose release job tests what it publishes.
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# A new push to the same pull request stops the run it replaces.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     name: Test (Node ${{ matrix.node }})
     # Pinned: Playwright's --with-deps only knows the system packages of Ubuntu releases it supports.
     runs-on: ubuntu-24.04
+    # A run takes about 8 minutes, 15 on a slow package mirror; a hang stops here instead of after 6 hours.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
