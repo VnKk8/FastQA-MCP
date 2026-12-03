@@ -1,0 +1,24 @@
+{
+  "name": "fastqa",
+  "displayName": "FastQA",
+  "version": "1.0.8",
+  "description": "A QA browser for Claude: whole browser tests in one call, the failures a passing page hides with evidence, and replay in CI without a model.",
+  "author": {
+    "name": "VnKk8",
+    "url": "https://github.com/VnKk8"
+  },
+  "homepage": "https://github.com/VnKk8/FastQA-MCP#readme",
+  "repository": "https://github.com/VnKk8/FastQA-MCP",
+  "license": "MIT",
+  "keywords": [
+    "qa",
+    "testing",
+    "browser",
+    "playwright",
+    "accessibility",
+    "e2e"
+  ],
+  "documentationUrl": "https://github.com/VnKk8/FastQA-MCP/blob/main/docs/REFERENCE.md",
+  "supportUrl": "https://github.com/VnKk8/FastQA-MCP/issues",
+  "privacyPolicyUrl": "https://github.com/VnKk8/FastQA-MCP/blob/main/PRIVACY.md"
+}

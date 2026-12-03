@@ -31,6 +31,28 @@ const call = async (name, args, expect) => {
 const tools = await client.listTools();
 console.log('tools:', tools.tools.map((t) => t.name).join(', '));
 
+// Every tool says what it may change (MCP tool annotations): a client can then ask before a tool that changes a site,
+// and the Claude directory asks for a title and readOnlyHint or destructiveHint on each tool. The hints must be true:
+// act and flow run can submit forms; evidence report writes a bug draft; snapshot, screenshot and audit change nothing.
+const HINTS = {
+  open: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  act: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+  snapshot: { readOnlyHint: true, openWorldHint: false },
+  screenshot: { readOnlyHint: true, openWorldHint: false },
+  audit: { readOnlyHint: true, openWorldHint: false },
+  evidence: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  flow: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+  close: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+};
+for (const t of tools.tools) {
+  const want = HINTS[t.name];
+  const got = Object.fromEntries(Object.keys(want ?? {}).map((k) => [k, t.annotations?.[k]]));
+  const ok = !!want && typeof t.title === 'string' && t.title.length > 0 && t.title.length <= 40 && JSON.stringify(got) === JSON.stringify(want);
+  if (!ok) fails++;
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${t.name}: title ${JSON.stringify(t.title)}, hints ${JSON.stringify(t.annotations ?? null)}`);
+}
+if (tools.tools.length !== Object.keys(HINTS).length) { fails++; console.log(`FAIL ${tools.tools.length} tools, the hints list names ${Object.keys(HINTS).length}`); }
+
 await call('open', { url: base + '/login' }, ['textbox "Email"', 'button "Log in"', 'h1 "Sign in"']);
 
 // wrong password -> error alert shows up in the diff

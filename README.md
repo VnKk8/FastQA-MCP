@@ -166,7 +166,7 @@ Compared by default workflow, checked against `@playwright/mcp` 0.0.86 (its 25 t
 
 | Client | Where the setup goes | Good for |
 | :--- | :--- | :--- |
-| ![Claude Code](https://img.shields.io/badge/Claude_Code-D97757?style=for-the-badge&logo=claude&logoColor=white) | `claude mcp add`, or `.mcp.json` in the project | Agentic coding and QA, subagents |
+| ![Claude Code](https://img.shields.io/badge/Claude_Code-D97757?style=for-the-badge&logo=claude&logoColor=white) | the FastQA plugin, `claude mcp add`, or `.mcp.json` in the project | Agentic coding and QA, subagents |
 | ![OpenCode](https://img.shields.io/badge/OpenCode-0F172A?style=for-the-badge) | `opencode.json` in the project or `~/.config/opencode/` | Autonomous QA, subagents |
 | ![Claude Desktop](https://img.shields.io/badge/Claude_Desktop-D97757?style=for-the-badge&logo=claude&logoColor=white) | `claude_desktop_config.json` | Interactive exploration |
 | ![Cursor](https://img.shields.io/badge/Cursor-000000?style=for-the-badge&logo=cursor&logoColor=white) | `.cursor/mcp.json` | QA next to code changes |
@@ -175,6 +175,14 @@ Compared by default workflow, checked against `@playwright/mcp` 0.0.86 (its 25 t
 
 <details open>
 <summary><b>Claude Code</b></summary>
+
+The plugin is the quickest way: it adds the server at the version of its release and a `/fastqa:qa` command that starts a QA session. It works in Claude Code and in Cowork on your computer, not in chat on the web or a phone.
+
+```text
+/plugin install fastqa --marketplace VnKk8/FastQA-MCP
+```
+
+Or add the server yourself, which also lets you pass settings:
 
 ```bash
 claude mcp add fastqa -- npx -y fastqa-mcp@latest

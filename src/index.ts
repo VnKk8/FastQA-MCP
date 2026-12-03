@@ -166,6 +166,8 @@ const LANE_OPEN = z.string().optional().describe('Parallel QA: name for an isola
 const LANE = z.string().optional().describe('lane from open');
 
 server.registerTool('open', {
+  title: 'Open a page',
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   description:
     'Open a URL in the QA browser and return a compact snapshot: one line per element, e.g. `e4 textbox "Email" [required]`. Shadow DOM content is inlined; iframes appear as indented `frame "…"` blocks. ' +
     'Refs (eN) can be used as targets in act. Starts recording a new tape for flow save.',
@@ -279,6 +281,8 @@ const StepSchema = z.object({
 });
 
 server.registerTool('act', {
+  title: 'Act on the page',
+  annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   description:
     'Run MANY steps in ONE call (fill a whole form, submit, assert) — this is what makes fastqa fast. ' +
     'Targets resolve by ref, label, placeholder, role+name or text — also inside open shadow DOM and iframes — so you usually do not need a snapshot first. ' +
@@ -373,6 +377,8 @@ server.registerTool('act', {
 }));
 
 server.registerTool('snapshot', {
+  title: 'Page snapshot',
+  annotations: { readOnlyHint: true, openWorldHint: false },
   description: 'Compact page snapshot. mode=interactive (default): controls, headings, alerts. mode=full: also visible text. root=css to scope to part of the page. ' +
     'Needs open first; its refs (eN) are act targets. act already returns what changed; screenshot shows the look. Clicks and sends nothing, only tags elements with their refs. Stops at 250 lines (truncated): then scope with root.',
   inputSchema: {
@@ -430,6 +436,8 @@ async function scaleDown(session: Session, buf: Buffer, maxPixels: number): Prom
 }
 
 server.registerTool('screenshot', {
+  title: 'Screenshot',
+  annotations: { readOnlyHint: true, openWorldHint: false },
   description: 'JPEG screenshot. Only use when layout/visuals matter — text snapshots are much cheaper. To read what a page says, use the ↳ text lines of act or snapshot mode=full.',
   inputSchema: {
     target: z.string().optional().describe('element to capture (ref/text/selector)'),
@@ -452,6 +460,8 @@ server.registerTool('screenshot', {
 }));
 
 server.registerTool('audit', {
+  title: 'Accessibility audit',
+  annotations: { readOnlyHint: true, openWorldHint: false },
   description: 'Accessibility check (axe-core, WCAG 2.1 A/AA) of the current page and its iframes. Returns violations grouped by impact.',
   inputSchema: { lane: LANE },
 }, tool(async (_a: { lane?: string }, lane) => {
@@ -478,6 +488,8 @@ function pickObserver(lane: Lane, id?: string): Observer | string {
 }
 
 server.registerTool('evidence', {
+  title: 'Evidence and findings',
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   description:
     'JS errors, console errors/warnings and failed HTTP requests (>=400) collected since the last call. Use for bug reports. ' +
     'With view (read-only): findings = candidate issues fastqa observed, network = requests with status and the action they belong to, timeline, summary, discovery, config, ' +
@@ -555,6 +567,8 @@ function flowReport(r: FlowRun): string {
 }
 
 server.registerTool('flow', {
+  title: 'Record and replay flows',
+  annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   description:
     'Record & replay without the model. start: begin a new recording tape. save: store the steps recorded since open/start as a named flow. ' +
     'run: replay a flow (or "*" for all) in an isolated context, no LLM calls, returns pass/fail per step. ' +
@@ -652,6 +666,8 @@ async function closeHostIfIdle(maxMs: number): Promise<'closed' | 'pending' | 'k
 }
 
 server.registerTool('close', {
+  title: 'Close the browser',
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   description: 'Close the browser. Session evidence stays readable until the next open. lane: only that lane. ' +
     'Use it when testing is done: cookies, logins and refs are gone; the recording (flow save) also stays until the next open. Without lane: the default session (the browser stays open while other lanes run). Safe to repeat. For a clean start, open with fresh: true instead.',
   inputSchema: { lane: LANE },
