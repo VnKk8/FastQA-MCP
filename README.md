@@ -12,7 +12,7 @@
 [![license: MIT](https://img.shields.io/npm/l/fastqa-mcp.svg)](LICENSE)
 [![VnKk8/FastQA-MCP MCP server](https://glama.ai/mcp/servers/VnKk8/FastQA-MCP/badges/score.svg)](https://glama.ai/mcp/servers/VnKk8/FastQA-MCP)
 
-[Why FastQA?](#why-fastqa) · [See it in action](#see-it-in-action) · [Quick start](#quick-start) · [QA recipes](#qa-recipes) · [Parallel agents](#parallel-qa-agents) · [CI replay](#replay-in-ci-without-a-model) · [Reference](docs/REFERENCE.md)
+[Why FastQA?](#why-fastqa) · [See it in action](#see-it-in-action) · [Benchmark](#benchmark-the-same-bugs-found-for-less) · [Quick start](#quick-start) · [QA recipes](#qa-recipes) · [Parallel agents](#parallel-qa-agents) · [CI replay](#replay-in-ci-without-a-model) · [Reference](docs/REFERENCE.md)
 
 <img src="docs/media/fastqa-demo.gif" width="960" alt="FastQA in 20 seconds: a whole test in one call; a failed call behind a passing page reported as a possible bug; the bug explained with what was expected, which click caused it and the evidence; facts such as field rules and why a step failed; 2 calls instead of 10, and the saved test replayed in CI without a model. Every line is real FastQA output.">
 
@@ -22,7 +22,7 @@
 
 ---
 
-> **New in 1.0.7.** Results you can take at their word: "clean" covers only what that result observed, an open lead or a check that could not run is always said, and every finding has a specific next check that never retries · API contracts are used whole or reported as not checked, a Swagger file endpoint that returns an HTML error page is caught from its header, and large contracts are matched by index. See the [changelog](CHANGELOG.md).
+> **New in 1.0.8.** A result now says what the page says (`↳ text`), so a total or a message needs no screenshot · several checks in one call with `keep_going` · a listed page folds the lines shown before · no false leads from covered password fields, hidden images or a rejected coupon · measured on 17 test cases: [every bug caught at 28–42% lower cost than Playwright MCP](#benchmark-the-same-bugs-found-for-less). See the [changelog](CHANGELOG.md).
 
 ## Why FastQA?
 
@@ -460,46 +460,37 @@ Each run writes HTML and JUnit reports to `.fastqa/reports/` (`latest.html`). `f
 
 ## Performance
 
-FastQA saves model turns by running a whole test per call, finding targets without extra snapshots and returning only what changed. Inside a call, most of the time is spent waiting for the page to settle; 1.0.5 waits only for what the action itself started.
+FastQA saves model turns by running a whole test per call, finding targets without extra snapshots and returning only what changed.
+
+### Benchmark: the same bugs found, for less
+
+**Every bug caught, at 28–42% lower cost than Playwright MCP.** The same 17 test cases on a public practice shop for every setup: Claude Opus 5.5 and Sonnet 5.5 at medium effort, each with Playwright MCP, Playwright CLI and FastQA, three runs per setup, 36 runs in all. Every run gave the right verdict on every test case: all 11 bugs found, no false alarm. So the comparison is about what the same result costs.
 
 <table>
 <tr>
-<td align="center" width="25%"><h3>−14%</h3><sub>journey time vs 1.0.4<br>(median, 2 × 40 runs)</sub></td>
-<td align="center" width="25%"><h3>3.0×</h3><sub>throughput with<br>4 parallel lanes</sub></td>
-<td align="center" width="25%"><h3>2 calls</h3><sub>per test, 10 with Playwright<br>MCP's regular tools</sub></td>
-<td align="center" width="25%"><h3>0</h3><sub>model calls to<br>replay in CI</sub></td>
+<td align="center" width="25%"><h3>11 / 11</h3><sub>bugs caught in every run,<br>no false alarms</sub></td>
+<td align="center" width="25%"><h3>28–42%</h3><sub>lower cost per run<br>than Playwright MCP</sub></td>
+<td align="center" width="25%"><h3>29–58%</h3><sub>fewer tokens<br>than Playwright MCP</sub></td>
+<td align="center" width="25%"><h3>62%</h3><sub>lower cost: Sonnet + FastQA<br>against Opus + Playwright MCP</sub></td>
 </tr>
 </table>
 
-1.0.5 against 1.0.4 on the same machine, the same journey (log in, add to cart, switch currency on the bundled demo shop) and the same settings, interleaved: 1.0.4, 1.0.5, 1.0.4, 1.0.5, with 40 warm runs and 15 replays per round (`npm run perf`):
+<p align="center">
+  <a href="https://htmlpreview.github.io/?https://github.com/VnKk8/FastQA-MCP/blob/main/docs/benchmarks/qa-benchmark-1.0.8.html">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/benchmarks/qa-benchmark-1.0.8-dark.png">
+      <img src="docs/benchmarks/qa-benchmark-1.0.8-light.png" width="960" alt="Two dot charts, one per model, of cost per run against minutes per run for the same 17 test cases. Opus 5.5 (Medium): Playwright MCP $0.76 and 4.4 minutes, Playwright CLI $0.89 and 6.1 minutes, FastQA $0.55 and 2.3 minutes. Sonnet 5.5 (Medium): Playwright MCP $0.50 and 3.0 minutes, Playwright CLI $0.32 and 5.0 minutes, FastQA $0.29 and 2.7 minutes. Every setup found all 11 bugs.">
+    </picture>
+  </a>
+</p>
 
-| Measure | 1.0.4 | 1.0.5 | Change |
-| :--- | ---: | ---: | :--- |
-| ⏱️ Journey (2 tool calls), median | 1,504 ms | **1,293 ms** | ![−14.0%](https://img.shields.io/badge/%E2%88%9214.0%25-faster-16a34a?style=flat-square) |
-| ⏱️ Journey, p95 | 1,540 ms | **1,322 ms** | ![−14.1%](https://img.shields.io/badge/%E2%88%9214.1%25-faster-16a34a?style=flat-square) |
-| ⚡ `act` with 9 steps, median | 1,302 ms | **1,092 ms** | ![−16.1%](https://img.shields.io/badge/%E2%88%9216.1%25-faster-16a34a?style=flat-square) |
-| 🌐 `open`, median | 202 ms | 200 ms | ![±0%](https://img.shields.io/badge/%C2%B10%25-noise-64748b?style=flat-square) |
-| 🔁 Replay of the saved flow, median | 1,419 ms | **1,287 ms** | ![−9.3%](https://img.shields.io/badge/%E2%88%929.3%25-faster-16a34a?style=flat-square) |
-| 📐 Tool definitions | 8,311 bytes | 8,888 bytes | ![+6.9%](https://img.shields.io/badge/%2B6.9%25-the_optional_lane-d97706?style=flat-square) |
-| 📄 `act` result size | 1,117 chars | 1,104 chars | ![−1%](https://img.shields.io/badge/%E2%88%921%25-same-64748b?style=flat-square) |
-| 🧠 Server memory after the run | 106–123 MB | 102–124 MB | ![same](https://img.shields.io/badge/%C2%B10-same-64748b?style=flat-square) |
+A test case here is a small test of its own, not a single assertion: it says where to go, what to do and what should happen, and the agent has to find its way through the shop, do the steps and judge what the shop answers (Playwright MCP needed 60 to 72 tool calls for the 17, FastQA 35 to 39). Against Playwright CLI: 9–43% lower cost, 46–67% less time, 15–48% fewer tokens, 22–39% fewer tool calls. One shop and three runs per setup: a measurement of the same fixed work, not a promise for every site, and not of open-ended exploration.
 
-<table>
-<tr>
-<td valign="top" width="50%">
+**[Open the full report](https://htmlpreview.github.io/?https://github.com/VnKk8/FastQA-MCP/blob/main/docs/benchmarks/qa-benchmark-1.0.8.html)**: every number, the method, the prompt word for word and all 17 test cases with what the shop really does.
 
-**📈 Long batches** · one `act` of N clicks, each with a request (`bench/perf-scale.mjs`, 5 rounds)
+### Parallel lanes
 
-| Clicks | 1.0.4 | 1.0.5 |
-| ---: | ---: | ---: |
-| 10 | 1,566 ms | **1,241 ms** · −21% |
-| 25 | 3,705 ms | **3,015 ms** · −19% |
-| 50 | 7,258 ms | **6,026 ms** · −17% |
-
-</td>
-<td valign="top" width="50%">
-
-**🔀 Parallel lanes** · 8 journeys through one server (`bench/perf-lanes.mjs`, 3 rounds)
+8 journeys through one server (`bench/perf-lanes.mjs`, 3 rounds):
 
 | Lanes | Wall time | Throughput |
 | ---: | ---: | ---: |
@@ -507,15 +498,11 @@ FastQA saves model turns by running a whole test per call, finding targets witho
 | 2 | 6.2 s | **1.8×** |
 | 4 | 3.7 s | **3.0×** |
 
-</td>
-</tr>
-</table>
-
 **How to read the lanes table:** one "journey" is a complete small test: log in, add an item to the cart, switch the currency, with its checks. We ran the same 8 journeys three ways. With **1 lane**, one tester does all 8, one after the other: 11.2 s. With **2 lanes**, two testers do 4 each at the same time: 6.2 s. With **4 lanes**, four testers do 2 each: 3.7 s. "Throughput" is how much testing gets done per second compared with one lane, so 3.0× means the same work finished in about a third of the time.
 
 It is not a perfect 4× with 4 lanes because the testers still share one computer and one browser. Most of a test's time is spent waiting for pages and the server, and lanes fill those waits with other testers' work. How much you gain depends on your site, your machine, and on your agent client actually sending the subagents' calls at the same time (some clients send one call at a time; then run one FastQA server per subagent instead).
 
-One small fixture on one machine (Ryzen 7 7800X3D, Windows 11, Node 24, Chromium 143 headless): not a promise for every site. Against `@playwright/mcp` 0.0.86 the same journey took 10 tool calls in the leanest sequence of its regular tools (multi-field fill included) and 2 with FastQA (`npm run bench`); a script through its `browser_run_code_unsafe` could take fewer, which that count does not use. Method, raw samples and older versions: [reference](docs/REFERENCE.md#measured-performance).
+One small fixture on one machine (Ryzen 7 7800X3D, Windows 11, Node 24, Chromium 143 headless): not a promise for every site. The "2 calls instead of 10" of the demo above is the bundled demo shop's journey against `@playwright/mcp` 0.0.86 in the leanest sequence of its regular tools, multi-field fill included (`npm run bench`); a script through its `browser_run_code_unsafe` could take fewer. Journey times against earlier versions, long batches, method and raw samples: [reference](docs/REFERENCE.md#measured-performance).
 
 ## Credentials, safety and limits
 

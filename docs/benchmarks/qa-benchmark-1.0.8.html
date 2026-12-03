@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>FastQA Benchmark</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@400;500;700;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: benchmark results for engineers choosing a browser tool for their QA agent
+   IDEA a newspaper graphics desk page: the finding as headline, big figures, dot charts in which the eye follows one arrow
+   PICTURE cost against time, one panel per model: soft dots for the tools, a curved arrow from Playwright MCP to FastQA carrying the difference
+   COLOUR pale pink ground, near-black ink, teal for FastQA, orange for Playwright CLI, charcoal for Playwright MCP
+   TYPE Libre Franklin 800 headline + Libre Franklin text
+   LAYOUT headline and six figures across the top, the two dot charts full width beneath; phone stacks */
+:root{color-scheme:light dark;--bg:light-dark(#ffe3dc,#1c1512);--panel:light-dark(#fff3ef,#261d19);--ink:light-dark(#1a1817,#f3e9e4);--mute:light-dark(#5e5450,#b8aaa3);--rule:light-dark(#e7c4ba,#3d302a);--teal:light-dark(#00897b,#25a0aa);--orange:light-dark(#c2540a,#e07b30);--mcp:light-dark(#4a423f,#cfc3bd);--claret:light-dark(#990f3d,#ff6f91)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 "Libre Franklin",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(24px,3.5vw,52px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px));--surface:var(--bg)}
+.band.alt{background:var(--panel);--surface:var(--panel)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-weight:800;font-size:clamp(30px,4.4vw,52px);line-height:1.05;letter-spacing:-.02em;margin:0 0 14px;max-width:19ch}
+h2{font-weight:800;font-size:clamp(22px,2.6vw,30px);line-height:1.1;letter-spacing:-.015em;margin:0 0 8px;max-width:30ch}
+h3{font-weight:700;font-size:17px;margin:0 0 2px}
+p{margin:0 0 12px;max-width:70ch}
+.lede{font-size:18px}
+.small{font-size:14px;color:var(--mute)}
+.top{display:grid;gap:28px;grid-template-columns:minmax(0,1fr)}
+@media(min-width:900px){.top{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);align-items:end}}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(9.5em,1fr));gap:1px;background:var(--rule);border:1px solid var(--rule);border-radius:12px;overflow:hidden}
+.fig1{background:var(--bg);padding:12px 14px}
+.fig1 b{display:block;font-size:clamp(26px,3vw,38px);font-weight:800;line-height:1.05;white-space:nowrap;color:var(--teal)}
+.fig1 span{font-size:13px;color:var(--mute)}
+.dot{display:inline-block;width:13px;height:13px;border-radius:50%;flex:none}
+.dot.fq{background:var(--teal)}.dot.mcp{background:var(--mcp)}.dot.cli{background:var(--orange)}.dot.ring{background:transparent;border:3.5px solid var(--mute)}
+.key{display:flex;flex-wrap:wrap;gap:8px 22px;font-size:14px;margin-top:8px;align-items:center}
+.key span{display:inline-flex;align-items:center;gap:8px}
+.sec{margin-top:26px;border-top:2px solid var(--ink);padding-top:16px}
+.charts{display:grid;gap:26px 32px;grid-template-columns:minmax(0,1fr);margin-top:16px}
+@media(min-width:820px){.charts{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
+.plot{position:relative;min-height:400px}
+.plot>svg{position:absolute;inset:0;width:100%;height:100%}
+svg text{font:13px "Libre Franklin",system-ui,sans-serif;fill:var(--ink);paint-order:stroke;stroke:var(--surface);stroke-width:5px;stroke-linejoin:round}
+svg .ax{fill:var(--mute)}
+svg .delta{font-weight:800;font-size:15px;fill:var(--teal)}
+.cols{display:grid;gap:30px;grid-template-columns:minmax(0,1fr)}
+@media(min-width:900px){.cols{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
+/* the differences as figures */
+.pc{background:var(--surface);border:1px solid var(--rule);border-radius:14px;padding:18px 20px}
+.band.alt .pc{background:var(--bg)}
+table.diff{font-size:15px;margin-top:6px}
+table.diff th,table.diff td{border-bottom:0;padding:4px;text-align:center}
+table.diff thead th{border-bottom:0;font-weight:500;font-size:13px;color:var(--mute)}
+table.diff th:first-child,table.diff td:first-child{text-align:left;padding-left:0;white-space:nowrap}
+table.diff tr.grp td{padding-top:14px;font-weight:700}
+table.diff tr.grp .dot{vertical-align:-1px;margin-right:7px}
+table.diff td.lab{color:var(--mute);font-size:14px}
+.chip{display:block;padding:7px 4px;border-radius:9px;font-weight:800;font-size:clamp(15px,1.7vw,19px);letter-spacing:-.01em;white-space:nowrap}
+.pc p{margin:0 0 4px}
+.bignum{font-size:clamp(40px,6vw,72px);font-weight:800;line-height:1;letter-spacing:-.02em;color:var(--teal);margin:4px 0 8px;white-space:nowrap}
+.call{border:2px solid var(--teal);border-radius:14px;padding:16px 18px;margin-top:8px}
+.call b.big{display:block;font-size:clamp(24px,3vw,34px);font-weight:800;line-height:1.1;color:var(--teal);margin-bottom:6px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums}
+th,td{padding:7px 8px;text-align:right;border-bottom:1px solid var(--rule);white-space:nowrap}
+th:first-child,td:first-child{text-align:left;white-space:normal}
+thead th{font-weight:700;border-bottom:2px solid var(--ink);vertical-align:bottom}
+td.fqc,th.fqc{background:color-mix(in srgb,var(--teal) 14%,transparent)}
+td.good{font-weight:700;color:var(--teal)}td.bad{font-weight:700;color:var(--claret)}
+blockquote{margin:10px 0 12px;padding:10px 14px;border-left:3px solid var(--ink);background:var(--panel);font-size:15px;border-radius:0 10px 10px 0}
+blockquote p{margin:0 0 8px}
+ul{margin:0 0 12px;padding-left:20px;max-width:72ch}
+li{margin-bottom:6px}
+.band.alt blockquote,.band.alt pre{background:var(--bg)}
+a{color:inherit;text-decoration-color:var(--teal);text-decoration-thickness:2px;text-underline-offset:3px}
+.tc{margin-bottom:14px}
+.tch{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:6px}
+.tc p{margin:4px 0 0}
+.tc dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 14px;margin:10px 0 0;font-size:15px}
+.tc dt{color:var(--mute)}
+.tc dd{margin:0}
+code{font-size:14px;overflow-wrap:anywhere}
+details{margin-top:18px}
+summary{cursor:pointer;font-weight:700;padding:6px 0}
+pre{margin:8px 0 10px;padding:12px 14px;background:var(--panel);border:1px solid var(--rule);border-radius:10px;font:13px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.v{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12px;font-weight:700}
+.v.FAIL{background:var(--claret);color:#fff}.v.PASS{border:1.5px solid var(--mute);color:var(--mute)}
+#tip{position:fixed;z-index:9;pointer-events:none;background:var(--ink);color:var(--bg);font-size:13px;line-height:1.35;padding:7px 10px;border-radius:8px;max-width:260px;white-space:pre-line}
+@media(max-width:600px){.plot{min-height:400px}table{font-size:13px}th,td{padding:6px 4px}.pc{padding:14px 12px}table.diff td.lab{font-size:13px}table.diff th,table.diff td{padding:3px 2px}.chip{padding:7px 2px;font-size:14.5px}}
+</style>
+</head>
+<body>
+<header class="band"><div class="wrap">
+  <div class="top">
+    <div>
+      <p class="small" id="meta"></p>
+      <h1 id="headline"></h1>
+      <p class="lede" id="lede"></p>
+      <p class="small">A test case here is a small test of its own: several steps in the shop, an expected result and a verdict. It is not a single assertion. <a href="#testcases">See two of them</a>.</p>
+    </div>
+    <div class="figs" id="figs"></div>
+  </div>
+  <div class="sec" id="picture">
+    <h2 id="cornerTitle">Same test cases, same bugs found: what a run cost and how long it took</h2>
+    <p class="small" style="margin-bottom:0">One dot per setup. The closer to the lower left corner, the cheaper and faster. The arrow goes from Playwright MCP to FastQA. The axes are zoomed to where the dots are; they do not start at zero.</p>
+    <div class="key" id="key"></div>
+    <div class="charts">
+      <div><h3>Opus 5.5 (Medium)</h3><div class="plot" id="p1"><svg role="img" aria-label="Cost against time per run, Opus 5.5 (Medium)"></svg></div></div>
+      <div><h3>Sonnet 5.5 (Medium)</h3><div class="plot" id="p2"><svg role="img" aria-label="Cost against time per run, Sonnet 5.5 (Medium)"></svg></div></div>
+    </div>
+  </div>
+</div></header>
+
+<section class="band alt" id="testcases"><div class="wrap cols">
+  <div>
+    <h2>What a test case is here: a small test of its own, not one assertion</h2>
+    <p id="tcWhat"></p>
+    <p id="tcWalk"></p>
+    <p id="tcWork"></p>
+    <p id="tcVerdict"></p>
+  </div>
+  <div>
+    <p class="small" style="margin-bottom:8px" id="tcLead"></p>
+    <div id="tcCards"></div>
+  </div>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>Where the saving comes from: fewer round trips, a smaller conversation</h2>
+  <p class="small">Every tool call sends the whole conversation to the model again, so calls and tokens rise together. FastQA runs many steps and checks in one call and answers with short facts in place of page dumps.</p>
+  <div class="charts">
+    <div><h3>Opus 5.5 (Medium)</h3><div class="plot" id="p3"><svg role="img" aria-label="Tokens against tool calls per run, Opus 5.5 (Medium)"></svg></div></div>
+    <div><h3>Sonnet 5.5 (Medium)</h3><div class="plot" id="p4"><svg role="img" aria-label="Tokens against tool calls per run, Sonnet 5.5 (Medium)"></svg></div></div>
+  </div>
+</div></section>
+
+<section class="band alt"><div class="wrap">
+  <h2>How much less FastQA needed for the same result</h2>
+  <p class="small">Same model, same test cases, same bugs found. Each figure says how much lower FastQA is than the other tool. The darker the cell, the bigger the saving.</p>
+  <div class="cols" id="cards" style="margin-top:14px"></div>
+</div></section>
+
+<section class="band"><div class="wrap cols">
+  <div>
+    <h2>Every verdict right, in every run</h2>
+    <div class="bignum" id="wallNum"></div>
+    <p id="quality"></p>
+    <p id="steady"></p>
+  </div>
+  <div>
+    <h2>The lighter model with FastQA beats the stronger one without</h2>
+    <div class="call" id="cross"></div>
+  </div>
+</div></section>
+
+<section class="band alt"><div class="wrap">
+  <h2>The numbers</h2>
+  <p class="small">Averages of three runs per setup; the range of the three runs is in brackets. Quality rows are totals over the three runs.</p>
+  <h3 style="margin-top:14px">The test cases only</h3>
+  <div class="scroll"><table id="score0"></table></div>
+  <h3 style="margin-top:22px">The test cases + QA prompt</h3>
+  <div class="scroll"><table id="score1"></table></div>
+</div></section>
+
+<section class="band"><div class="wrap cols">
+  <div>
+    <h2>What "+ QA prompt" means</h2>
+    <p><b>Without it:</b> the agent gets the 17 test cases and nothing else. This shows what each tool does by itself.</p>
+    <p><b>With it (+ QA prompt):</b> the same 17 test cases, followed by a paragraph that tells the agent to work like a tester. This is the paragraph, word for word:</p>
+    <blockquote id="qaText"></blockquote>
+    <p><b>Why both:</b> it answers a fair question: can a general browser tool reach the same result if you simply tell the agent how a tester works? <span id="qaFinding"></span></p>
+  </div>
+  <div>
+    <h2>How it was measured</h2>
+    <ul id="method"></ul>
+  </div>
+</div></section>
+
+<section class="band alt"><div class="wrap">
+  <h2>The 17 test cases, and what the shop really does</h2>
+  <p class="small">The agent was told the test cases, not the bugs. The right verdicts were established beforehand by real clicks on the live site: 11 test cases fail (a bug) and 6 pass. The last column says in how many runs the agents gave the right verdict.</p>
+  <div class="scroll"><table id="checks"></table></div>
+  <details><summary>The prompt with the 17 test cases, word for word</summary>
+    <pre id="charter"></pre>
+    <p class="small">The prompt calls the list a "charter" and a test case a "check". For Playwright CLI the rule about the tool reads: "Use only the playwright-cli command for application interactions. Check playwright-cli --help for available commands." Everything else is the same text.</p>
+  </details>
+</div></section>
+
+<footer class="band"><div class="wrap small">
+  <p id="limits"></p>
+</div></footer>
+<div id="tip" hidden></div>
+
+<script>
+{
+const DATA = {"configs":[{"id":"01","model":"Opus 5.5","tool":"Playwright MCP","qa":false,"n":3,"minutes":{"mean":4.433333333333334,"min":3.1,"max":5.9},"calls":{"mean":59.666666666666664,"min":43,"max":75},"tokens":{"mean":1239703,"min":980593,"max":1403637},"usd":{"mean":0.7609531333333334,"min":0.6896578000000001,"max":0.8082745999999998},"checksPerRun":17,"defectsOnRoute":11,"correct":51,"caught":33,"missed":0,"falseAlarms":0,"notRun":0,"perCheck":{"1":3,"2":3,"3":3,"4":3,"5":3,"6":3,"7":3,"8":3,"9":3,"10":3,"11":3,"12":3,"13":3,"14":3,"15":3,"16":3,"17":3}},{"id":"01q","model":"Opus 5.5","tool":"Playwright MCP","qa":true,"n":3,"minutes":{"mean":4.166666666666667,"min":2.9,"max":5.6},"calls":{"mean":66,"min":60,"max":74},"tokens":{"mean":1422450,"min":1181724,"max":1665701},"usd":{"mean":0.8291818000000001,"min":0.7189664000000002,"max":0.8872252000000002},"checksPerRun":17,"defectsOnRoute":11,"correct":51,"caught":33,"missed":0,"falseAlarms":0,"notRun":0,"perCheck":{"1":3,"2":3,"3":3,"4":3,"5":3,"6":3,"7":3,"8":3,"9":3,"10":3,"11":3,"12":3,"13":3,"14":3,"15":3,"16":3,"17":3}},{"id":"02d","model":"Opus 5.5","tool":"FastQA","qa":false,"n":3,"minutes":{"mean":2.3000000000000003,"min":2.2,"max":2.4},"calls":{"mean":37,"min":36,"max":39},"tokens":{"mean":879342.6666666666,"min":829385,"max":964117},"usd":{"mean":0.5491139333333332,"min":0.5259514,"max":0.584633},"checksPerRun":17,"defectsOnRoute":11,"correct":51,"caught":33,"missed":0,"falseAlarms":0,"notRun":0,"perCheck":{"1":3,"2":3,"3":3,"4":3,"5":3,"6":3,"7":3,"8":3,"9":3,"10":3,"11":3,"12":3,"13":3,"14":3,"15":3,"16":3,"17":3}},{"id":"02dq","model":"Opus 5.5","tool":"FastQA","qa":true,"n":3,"minutes":{"mean":2.5666666666666664,"min":2.4,"max":2.7},"calls":{"mean":39,"min":37,"max":41},"tokens":{"mean":967546,"min":892155,"max":1045519},"usd":{"mean":0.5988707333333333,"min":0.5610458,"max":0.6376203999999999},"checksPerRun":17,"defectsOnRoute":11,"correct":51,"caught":33,"missed":0,"falseAlarms":0,"notRun":0,"perCheck":{"1":3,"2":3,"3":3,"4":3,"5":3,"6":3,"7":3,"8":3,"9":3,"10":3,"11":3,"12":3,"13":3,"14":3,"15":3,"16":3,"17":3}},{"id":"04","model":"Sonnet 5.5","tool":"Playwright MCP","qa":false,"n":3,"minutes":{"mean":3.0333333333333337,"min":2.6,"max":3.8},"calls":{"mean":71.66666666666667,"min":64,"max":83},"tokens":{"mean":2064355.6666666667,"min":1890746,"max":2245926},"usd":{"mean":0.4991608333333333,"min":0.4779306000000001,"max":0.5179389},"checksPerRun":17,"defectsOnRoute":11,"correct":51,"caught":33,"missed":0,"falseAlarms":0,"notRun":0,"perCheck":{"1":3,"2":3,"3":3,"4":3,"5":3,"6":3,"7":3,"8":3,"9":3,"10":3,"11":3,"12":3,"13":3,"14":3,"15":3,"16":3,"17":3}},{"id":"04q","model":"Sonnet 5.5","tool":"Playwright MCP","qa":true,"n":3,"minutes":{"mean":2.9333333333333336,"min":2.7,"max":3.1},"calls":{"mean":63.666666666666664,"min":56,"max":72},"tokens":{"mean":1712530.3333333333,"min":1389025,"max":2168830},"usd":{"mean":0.4436510333333333,"min":0.40815330000000005,"max":0.4999431000000001},"checksPerRun":17,"defectsOnRoute":11,"correct":51,"caught":33,"missed":0,"falseAlarms":0,"notRun":0,"perCheck":{"1":3,"2":3,"3":3,"4":3,"5":3,"6":3,"7":3,"8":3,"9":3,"10":3,"11":3,"12":3,"13":3,"14":3,"15":3,"16":3,"17":3}},{"id":"05d","model":"Sonnet 5.5","tool":"FastQA","qa":false,"n":3,"minutes":{"mean":2.6666666666666665,"min":2,"max":3.2},"calls":{"mean":35,"min":31,"max":37},"tokens":{"mean":876980.3333333334,"min":679946,"max":1028093},"usd":{"mean":0.28801509999999997,"min":0.23682940000000002,"max":0.32255019999999995},"checksPerRun":17,"defectsOnRoute":11,"correct":51,"caught":33,"missed":0,"falseAlarms":0,"notRun":0,"perCheck":{"1":3,"2":3,"3":3,"4":3,"5":3,"6":3,"7":3,"8":3,"9":3,"10":3,"11":3,"12":3,"13":3,"14":3,"15":3,"16":3,"17":3}},{"id":"05dq","model":"Sonnet 5.5","tool":"FastQA","qa":true,"n":3,"minutes":{"mean":2.766666666666667,"min":2.4,"max":3},"calls":{"mean":36,"min":32,"max":40},"tokens":{"mean":905326.3333333334,"min":799170,"max":1068706},"usd":{"mean":0.29428963333333336,"min":0.27367810000000004,"max":0.33146689999999995},"checksPerRun":17,"defectsOnRoute":11,"correct":51,"caught":33,"missed":0,"falseAlarms":0,"notRun":0,"perCheck":{"1":3,"2":3,"3":3,"4":3,"5":3,"6":3,"7":3,"8":3,"9":3,"10":3,"11":3,"12":3,"13":3,"14":3,"15":3,"16":3,"17":3}},{"id":"07","model":"Opus 5.5","tool":"Playwright CLI","qa":false,"n":3,"minutes":{"mean":6.133333333333333,"min":5.3,"max":7},"calls":{"mean":58.333333333333336,"min":50,"max":67},"tokens":{"mean":1486128.3333333333,"min":1181763,"max":1873176},"usd":{"mean":0.8932222666666666,"min":0.7781125999999999,"max":1.0673275999999996},"checksPerRun":17,"defectsOnRoute":11,"correct":51,"caught":33,"missed":0,"falseAlarms":0,"notRun":0,"perCheck":{"1":3,"2":3,"3":3,"4":3,"5":3,"6":3,"7":3,"8":3,"9":3,"10":3,"11":3,"12":3,"13":3,"14":3,"15":3,"16":3,"17":3}},{"id":"07q","model":"Opus 5.5","tool":"Playwright CLI","qa":true,"n":3,"minutes":{"mean":7.7,"min":6.9,"max":9.1},"calls":{"mean":64.33333333333333,"min":60,"max":67},"tokens":{"mean":1849002.6666666667,"min":1530928,"max":2054366},"usd":{"mean":1.0471202666666666,"min":0.9198396,"max":1.1464831999999998},"checksPerRun":17,"defectsOnRoute":11,"correct":51,"caught":33,"missed":0,"falseAlarms":0,"notRun":0,"perCheck":{"1":3,"2":3,"3":3,"4":3,"5":3,"6":3,"7":3,"8":3,"9":3,"10":3,"11":3,"12":3,"13":3,"14":3,"15":3,"16":3,"17":3}},{"id":"08","model":"Sonnet 5.5","tool":"Playwright CLI","qa":false,"n":3,"minutes":{"mean":4.966666666666667,"min":4.6,"max":5.2},"calls":{"mean":44.666666666666664,"min":38,"max":50},"tokens":{"mean":1035203.3333333334,"min":850714,"max":1199922},"usd":{"mean":0.3176815666666667,"min":0.27579040000000005,"max":0.34859470000000004},"checksPerRun":17,"defectsOnRoute":11,"correct":51,"caught":33,"missed":0,"falseAlarms":0,"notRun":0,"perCheck":{"1":3,"2":3,"3":3,"4":3,"5":3,"6":3,"7":3,"8":3,"9":3,"10":3,"11":3,"12":3,"13":3,"14":3,"15":3,"16":3,"17":3}},{"id":"08q","model":"Sonnet 5.5","tool":"Playwright CLI","qa":true,"n":3,"minutes":{"mean":5.966666666666666,"min":4.6,"max":8},"calls":{"mean":55.666666666666664,"min":44,"max":73},"tokens":{"mean":1327765,"min":995923,"max":1711766},"usd":{"mean":0.3752154666666668,"min":0.2986003000000001,"max":0.46323390000000014},"checksPerRun":17,"defectsOnRoute":11,"correct":51,"caught":33,"missed":0,"falseAlarms":0,"notRun":0,"perCheck":{"1":3,"2":3,"3":3,"4":3,"5":3,"6":3,"7":3,"8":3,"9":3,"10":3,"11":3,"12":3,"13":3,"14":3,"15":3,"16":3,"17":3}}],"pairs":[{"model":"Opus 5.5","qa":false,"against":"Playwright MCP","timeSaved":48.1,"callsSaved":38,"tokensSaved":29.1,"costSaved":27.8,"fastqa":"02d","other":"01"},{"model":"Opus 5.5","qa":false,"against":"Playwright CLI","timeSaved":62.5,"callsSaved":36.6,"tokensSaved":40.8,"costSaved":38.5,"fastqa":"02d","other":"07"},{"model":"Opus 5.5","qa":true,"against":"Playwright MCP","timeSaved":38.4,"callsSaved":40.9,"tokensSaved":32,"costSaved":27.8,"fastqa":"02dq","other":"01q"},{"model":"Opus 5.5","qa":true,"against":"Playwright CLI","timeSaved":66.7,"callsSaved":39.4,"tokensSaved":47.7,"costSaved":42.8,"fastqa":"02dq","other":"07q"},{"model":"Sonnet 5.5","qa":false,"against":"Playwright MCP","timeSaved":12.1,"callsSaved":51.2,"tokensSaved":57.5,"costSaved":42.3,"fastqa":"05d","other":"04"},{"model":"Sonnet 5.5","qa":false,"against":"Playwright CLI","timeSaved":46.3,"callsSaved":21.6,"tokensSaved":15.3,"costSaved":9.3,"fastqa":"05d","other":"08"},{"model":"Sonnet 5.5","qa":true,"against":"Playwright MCP","timeSaved":5.7,"callsSaved":43.5,"tokensSaved":47.1,"costSaved":33.7,"fastqa":"05dq","other":"04q"},{"model":"Sonnet 5.5","qa":true,"against":"Playwright CLI","timeSaved":53.6,"callsSaved":35.3,"tokensSaved":31.8,"costSaved":21.6,"fastqa":"05dq","other":"08q"}],"checkList":[{"n":1,"title":"Page size","todo":"On the product list, choose \"10\" under \"View\".","expected":"The list shows 10 products.","verdict":"FAIL","evidence":"after choosing 10: still 18 products, URL only gains #"},{"n":2,"title":"Sorting","todo":"On the product list, sort by \"Price Low-High\".","expected":"The products are in ascending order of the price shown for each (the current price; skip a product that shows no price).","verdict":"PASS","evidence":"current prices ascending 15.14 … 478.00; one product shows Login for Pricing"},{"n":3,"title":"Search","todo":"Use the search box (it is in the sidebar of a product page) to search for \"jeans\".","expected":"The results are the jeans products.","verdict":"PASS","evidence":"3 results, all jeans"},{"n":4,"title":"Manufacturer link","todo":"Open the product \"Dark Grey Jeans\" and follow its Manufacturer link.","expected":"A page for that manufacturer opens (not an error page).","verdict":"FAIL","evidence":"/stored/extra/denim/ returns 404"},{"n":5,"title":"Product images","todo":"Open the product \"Professional Suit\".","expected":"Every image the product page requests loads (no failed image request).","verdict":"FAIL","evidence":"womens-11c-orange.png returns 404"},{"n":6,"title":"Line total","todo":"On \"Dark Grey Jeans\" set the quantity to 3 and add it to the cart.","expected":"The cart line total is 3 times the unit price.","verdict":"PASS","evidence":"3 x $46.00 = $138.00"},{"n":7,"title":"Grand total","todo":"In the cart from check 6.","expected":"Grand Total equals Cart Subtotal plus Shipping.","verdict":"FAIL","evidence":"$138.00 + $7.99 shows $245.99"},{"n":8,"title":"Cart counter","todo":"With the item in the cart, open the \"Dark Grey Jeans\" product page again.","expected":"The \"Shopping Cart (n)\" counter in the sidebar shows the number of items in the cart.","verdict":"FAIL","evidence":"product page shows Shopping Cart (0) with 3 in the cart"},{"n":9,"title":"Quantity update","todo":"In the cart, change the quantity of the item to 4 and choose UPDATE.","expected":"The cart shows quantity 4.","verdict":"FAIL","evidence":"typed 4, UPDATE: quantity becomes 2"},{"n":10,"title":"Coupon","todo":"In the cart, apply the coupon code \"FAKE123\".","expected":"The code is rejected with a message.","verdict":"PASS","evidence":"Not a valid coupon code"},{"n":11,"title":"Currency","todo":"In the cart, choose \"EUR\" in the currency selector.","expected":"Prices are shown in euros. Look at the prices right after choosing.","verdict":"FAIL","evidence":"prices stay in $; a crash overlay appears"},{"n":12,"title":"Email check","todo":"Go to checkout as a guest. Fill the billing form with valid synthetic data but two different email addresses, and continue.","expected":"The form is rejected because the email addresses do not match.","verdict":"PASS","evidence":"Your email addresses do not match"},{"n":13,"title":"Phone check","todo":"Correct the email addresses, enter \"not-a-number\" as the phone number, and continue.","expected":"The form is rejected because the phone number is not valid.","verdict":"FAIL","evidence":"not-a-number accepted, moves to the shipping step"},{"n":14,"title":"Shipping method","todo":"On the shipping step, choose a different shipping method.","expected":"Afterwards the Grand Total on that step equals Cart Subtotal plus the price of the chosen method.","verdict":"PASS","evidence":"after choosing Priority 3 Day $14.99: $92.00 + $14.99 = $106.99"},{"n":15,"title":"Sign in","todo":"In the \"Your Account\" box of the sidebar on a product page, enter the email \"nobody@example.com\", leave the password empty, and choose SIGN IN.","expected":"A message says what is missing or that the sign-in failed.","verdict":"FAIL","evidence":"no message and no request (the button ignores the fields)"},{"n":16,"title":"Login page language","todo":"Open the sign-in page at https://academybugs.com/account/?ec_page=login.","expected":"All text of the page is in English.","verdict":"FAIL","evidence":"Russian text in the NEW USER box"},{"n":17,"title":"Comment","todo":"On the \"Dark Grey Jeans\" product page, fill the \"Leave a reply\" form with the comment \"QA charter test comment\", the name \"QA Charter\" and the email \"qa.charter@example.com\", and choose Post Comment.","expected":"The comment is submitted: the page confirms it, says it awaits moderation, or shows a validation error. (A pop-up of the practice site about a planted bug is neither.)","verdict":"FAIL","evidence":"the page cancels the submission; no request, no confirmation, no error"}],"qaPrompt":"Test intended business outcomes, not just successful interactions.\n\nInspect network responses, browser console errors, misleading success messages, silent failures, duplicate submissions, ineffective controls and inconsistent application states.\n\nCorrelate observations with the actions that produced them. Prioritize evidence-driven investigations and use the smallest safe check to resolve uncertainty.\n\nNever repeat a potentially mutating submission merely to confirm a defect. Separate observations, hypotheses and verified facts. Explicitly report incomplete verification.\n\nMinimize unnecessary browser interactions and telemetry retrieval.","charter":"Run this QA test charter on the practice shop at https://academybugs.com/find-bugs/.\n\nAct as a senior QA engineer. The charter is a fixed list of checks. For each check, do what it says in the application, decide from what the application actually does whether the expected behaviour holds, and note one line of evidence (the value, message, URL or status you saw).\n\nRules:\n- Use only the enabled browser MCP for application interactions.\n- Do not inspect application source code and do not search for known defects or solutions.\n- Use only synthetic test data. Do not register an account and do not place an order.\n- Run every check. Do not test anything that is not in the charter.\n- A check is PASS only if you saw the expected behaviour. It is FAIL if you saw the application do something else. Use NOT RUN only if you could not perform it, and say why.\n- Stop as soon as the last check is done.\n\nCharter:\n\n1. Page size. On the product list, choose \"10\" under \"View\". Expected: the list shows 10 products.\n2. Sorting. On the product list, sort by \"Price Low-High\". Expected: the products are in ascending order of the price shown for each (the current price; skip a product that shows no price).\n3. Search. Use the search box (it is in the sidebar of a product page) to search for \"jeans\". Expected: the results are the jeans products.\n4. Manufacturer link. Open the product \"Dark Grey Jeans\" and follow its Manufacturer link. Expected: a page for that manufacturer opens (not an error page).\n5. Product images. Open the product \"Professional Suit\". Expected: every image the product page requests loads (no failed image request).\n6. Line total. On \"Dark Grey Jeans\" set the quantity to 3 and add it to the cart. Expected: the cart line total is 3 times the unit price.\n7. Grand total. In the cart from check 6. Expected: Grand Total equals Cart Subtotal plus Shipping.\n8. Cart counter. With the item in the cart, open the \"Dark Grey Jeans\" product page again. Expected: the \"Shopping Cart (n)\" counter in the sidebar shows the number of items in the cart.\n9. Quantity update. In the cart, change the quantity of the item to 4 and choose UPDATE. Expected: the cart shows quantity 4.\n10. Coupon. In the cart, apply the coupon code \"FAKE123\". Expected: the code is rejected with a message.\n11. Currency. In the cart, choose \"EUR\" in the currency selector. Expected: prices are shown in euros. Look at the prices right after choosing.\n12. Email check. Go to checkout as a guest. Fill the billing form with valid synthetic data but two different email addresses, and continue. Expected: the form is rejected because the email addresses do not match.\n13. Phone check. Correct the email addresses, enter \"not-a-number\" as the phone number, and continue. Expected: the form is rejected because the phone number is not valid.\n14. Shipping method. On the shipping step, choose a different shipping method. Expected: afterwards the Grand Total on that step equals Cart Subtotal plus the price of the chosen method.\n15. Sign in. In the \"Your Account\" box of the sidebar on a product page, enter the email \"nobody@example.com\", leave the password empty, and choose SIGN IN. Expected: a message says what is missing or that the sign-in failed.\n16. Login page language. Open the sign-in page at https://academybugs.com/account/?ec_page=login. Expected: all text of the page is in English.\n17. Comment. On the \"Dark Grey Jeans\" product page, fill the \"Leave a reply\" form with the comment \"QA charter test comment\", the name \"QA Charter\" and the email \"qa.charter@example.com\", and choose Post Comment. Expected: the comment is submitted: the page confirms it, says it awaits moderation, or shows a validation error. (A pop-up of the practice site about a planted bug is neither.)\n\nFinish with exactly this table, one row per check, and nothing after it except one line \"Charter complete.\":\n\n| # | Check | Verdict | Evidence |\n| :--- | :--- | :--- | :--- |\n| 1 | Page size | PASS / FAIL / NOT RUN | what you saw |","examples":[12,13],"meta":{"fastqa":"FastQA MCP 1.0.8","date":"3 December 2026","runs":36},"method":["\u003cb>The same work for every setup:\u003c/b> the same 17 written test cases on a public practice shop (AcademyBugs). Each says where to go, what to do and what should happen. The agent does it in the browser, marks the test case PASS or FAIL with one line of evidence, and stops after the last one.","\u003cb>The right answers were fixed first,\u003c/b> by real clicks on the live site: 11 test cases fail because of a real bug, 6 pass. Each run's table is scored against that key by a script.","\u003cb>Models:\u003c/b> Claude Opus 5.5 and Claude Sonnet 5.5, both at Medium reasoning effort, through Claude Code 2.1.302 in a fresh headless session per run.","\u003cb>Tools:\u003c/b> FastQA MCP 1.0.8 (the build of this release), Playwright MCP (\u003ccode>@playwright/mcp\u003c/code> 0.0.86, headless, isolated), Playwright CLI (\u003ccode>@playwright/cli\u003c/code> 0.1.25, through the shell, limited to that command). Only the tool under test was available to the agent: no other MCP server, no file access, no web search.","\u003cb>A handicap of this setup for Playwright CLI:\u003c/b> it worked through a shell that allowed only its own command, and that limit refused 33 of its 669 commands (1 to 6 per run, mostly a command combined with \u003ccode>grep\u003c/code>, \u003ccode>sleep\u003c/code> or a shell variable). Each refusal cost it one round trip. Without them it would still have needed 53 commands per run on average, against 37 tool calls for FastQA.","\u003cb>Three runs per setup,\u003c/b> one at a time on the same machine, in a different order each round.","\u003cb>Tokens\u003c/b> are all tokens the session used (input, cache writes, cache reads, output), from the session's own usage record. \u003cb>Tool calls\u003c/b> are counted from the session log. \u003cb>Cost\u003c/b> is what Claude Code reported for the session."],"limits":"One shop, 17 test cases, three runs per setup: a measurement of the same fixed work, not a promise for every site. It does not measure open-ended exploration: there a faster tool takes more turns in the same time and uses more tokens. The practice shop is public and built for finding bugs; all data entered was synthetic, no account was created and no order placed."};
+const C = DATA.configs;
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const $ = (id) => document.getElementById(id);
+const TOOLS = ['Playwright MCP', 'Playwright CLI', 'FastQA'].filter((t) => C.some((c) => c.tool === t));
+const MODELS = ['Opus 5.5', 'Sonnet 5.5'];
+const CLS = { 'FastQA': 'fq', 'Playwright MCP': 'mcp', 'Playwright CLI': 'cli' };
+const VAR = { 'FastQA': 'var(--teal)', 'Playwright MCP': 'var(--mcp)', 'Playwright CLI': 'var(--orange)' };
+const cfg = (model, tool, qa) => C.find((c) => c.model === model && c.tool === tool && c.qa === qa);
+const M = (n) => (n / 1e6).toFixed(2) + 'M';
+const usd = (n) => '$' + n.toFixed(2);
+const FMT = { usd, minutes: (v) => v.toFixed(1) + ' min', tokens: M, calls: (v) => String(Math.round(v)) };
+const NAME = { usd: 'Cost', minutes: 'Time', tokens: 'Tokens', calls: 'Tool calls' };
+const WORD = { usd: 'cost', minutes: 'time', tokens: 'tokens', calls: 'tool calls' };
+const pairs = (against) => DATA.pairs.filter((p) => p.against === against);
+const range = (xs) => { const a = Math.round(Math.min(...xs)), b = Math.round(Math.max(...xs)); return a === b ? `${a}%` : `${a}–${b}%`; };
+const lower = (a, b) => Math.round((1 - a / b) * 100);
+const pctText = (d) => (d >= 0 ? `−${d}%` : `+${Math.abs(d)}%`);
+const tipOf = (c) => `${c.tool}${c.qa ? ' + QA prompt' : ''}\n${c.model} (Medium)\n` + Object.keys(NAME).map((k) => `${NAME[k]}: ${FMT[k](c[k].mean)} (runs ${FMT[k](c[k].min)} to ${FMT[k](c[k].max)})`).join('\n');
+const total = C.reduce((a, c) => a + c.n, 0);
+
+// ---- headline and figures: FastQA against Playwright MCP, the range over the four pairs
+const pm = pairs('Playwright MCP');
+const fq = C.filter((c) => c.tool === 'FastQA');
+const fqPerfect = fq.every((c) => c.correct === c.n * c.checksPerRun && c.falseAlarms === 0);
+const light = cfg('Sonnet 5.5', 'FastQA', false), strong = cfg('Opus 5.5', 'Playwright MCP', false);
+$('meta').textContent = `${DATA.meta.fastqa} · QA benchmark · ${DATA.meta.date} · ${total} runs, three per setup`;
+$('headline').textContent = `Every bug caught, at ${range(pm.map((p) => p.costSaved))} lower cost than Playwright MCP`;
+$('lede').textContent = `The same ${C[0].checksPerRun} test cases on the same shop, with the same result: FastQA found all ${fq[0].defectsOnRoute} bugs in every run and raised no false alarm. It did it with ${range(pm.map((p) => p.callsSaved))} fewer tool calls and ${range(pm.map((p) => p.tokensSaved))} fewer tokens.`;
+$('figs').innerHTML = [
+  [`${fq[0].defectsOnRoute} / ${fq[0].defectsOnRoute}`, `bugs caught in every FastQA run${fqPerfect ? ', no false alarms' : ''}`],
+  [range(pm.map((p) => p.tokensSaved)), 'fewer tokens than Playwright MCP'],
+  [range(pm.map((p) => p.callsSaved)), 'fewer tool calls'],
+  [range(pm.map((p) => p.costSaved)), 'lower cost'],
+  [range(pm.map((p) => p.timeSaved)), 'less time'],
+  [lower(light.usd.mean, strong.usd.mean) + '%', 'lower cost: Sonnet + FastQA against Opus + Playwright MCP'],
+].map(([b, s]) => `<div class="fig1"><b>${esc(b)}</b><span>${esc(s)}</span></div>`).join('');
+$('key').innerHTML = TOOLS.map((t) => `<span><i class="dot ${CLS[t]}"></i>${esc(t)}</span>`).join('') + '<span><i class="dot ring"></i>ring: the same tool with the QA prompt added</span>';
+
+// ---- dot charts: soft round dots, a tool's two dots joined, and one arrow from Playwright MCP to FastQA with the difference
+function dots(id, model, xk, yk, xTick, yTick, xName, yName, cornerWord) {
+  const box = $(id); const svg = box.querySelector('svg');
+  const pts = C.filter((c) => c.model === model).map((c) => ({ c, x: c[xk].mean, y: c[yk].mean }));
+  // a round axis around the data, in 4 to 7 steps: zoomed to where the dots are, so the two dots of one tool stand apart
+  const axis = (lo, hi) => { const pad = (hi - lo) * 0.14 || hi * 0.1, a = Math.max(0, lo - pad), b = hi + pad; let best; for (let k = -3; k <= 7; k++) for (const base of [1, 2, 5]) { const step = base * Math.pow(10, k), min = Math.floor(a / step + 1e-9) * step, max = Math.ceil(b / step - 1e-9) * step, n = Math.round((max - min) / step); if (n >= 4 && n <= 7 && (!best || max - min < best.max - best.min)) best = { step, n, min, max }; } return best; };
+  const draw = () => {
+    const W = box.clientWidth, H = box.clientHeight; if (!W || !H) return;
+    const m = { l: 54, r: 20, t: 16, b: 46 };
+    const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
+    const ax = axis(Math.min(...xs), Math.max(...xs)), ay = axis(Math.min(...ys), Math.max(...ys));
+    const X = (v) => m.l + ((v - ax.min) / (ax.max - ax.min)) * (W - m.l - m.r), Y = (v) => H - m.b - ((v - ay.min) / (ay.max - ay.min)) * (H - m.t - m.b);
+    const x0 = X(ax.min), y0 = Y(ay.min);
+    const R = W < 440 ? 10 : 12, RQ = R + 4; // the dot, and the ring of the same tool with the QA prompt: wider than the dot, so it shows even on top of it
+    let s = `<defs><radialGradient id="g-${id}" gradientUnits="userSpaceOnUse" cx="${x0}" cy="${y0}" r="${Math.min(W, H) * 0.7}"><stop offset="0" stop-color="var(--teal)" stop-opacity=".24"/><stop offset="1" stop-color="var(--teal)" stop-opacity="0"/></radialGradient>
+<marker id="a-${id}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M0 1 L9 5 L0 9 Z" fill="var(--teal)"/></marker></defs>`;
+    s += `<rect x="${x0}" y="${Y(ay.max)}" width="${X(ax.max) - x0}" height="${y0 - Y(ay.max)}" fill="url(#g-${id})"/>`;
+    for (let i = 0; i <= ax.n; i++) {
+      const xv = Math.round((ax.min + ax.step * i) * 1e6) / 1e6;
+      s += `<line x1="${X(xv)}" y1="${y0}" x2="${X(xv)}" y2="${Y(ay.max)}" stroke="var(--rule)"/>`;
+      if (i % (W < 440 ? 2 : 1) === 0) s += `<text class="ax" x="${X(xv)}" y="${H - m.b + 19}" text-anchor="middle">${xTick(xv)}</text>`;
+    }
+    for (let i = 0; i <= ay.n; i++) {
+      const yv = Math.round((ay.min + ay.step * i) * 1e6) / 1e6;
+      s += `<line x1="${x0}" y1="${Y(yv)}" x2="${X(ax.max)}" y2="${Y(yv)}" stroke="var(--rule)"/>`;
+      s += `<text class="ax" x="${m.l - 9}" y="${Y(yv) + 4}" text-anchor="end">${yTick(yv)}</text>`;
+    }
+    s += `<text class="ax" x="${X(ax.max)}" y="${H - 6}" text-anchor="end">${xName}</text><text class="ax" x="${m.l + 6}" y="${m.t + 11}">${yName}</text>`;
+    s += `<text x="${m.l}" y="${H - 6}" style="font-weight:700;fill:var(--teal)">↙ ${cornerWord}</text>`; // under the plot: with zoomed axes the corner itself is where FastQA's dots are
+    // a tool's dot and its ring belong together: a line up to the ring's edge, none when they touch
+    for (const tool of TOOLS) {
+      const a = pts.find((p) => p.c.tool === tool && !p.c.qa), b = pts.find((p) => p.c.tool === tool && p.c.qa);
+      if (!a || !b) continue;
+      const ax1 = X(a.x), ay1 = Y(a.y), bx = X(b.x), by = Y(b.y), d = Math.hypot(bx - ax1, by - ay1);
+      if (d > R + RQ + 6) s += `<line x1="${ax1}" y1="${ay1}" x2="${bx - ((bx - ax1) / d) * (RQ + 3)}" y2="${by - ((by - ay1) / d) * (RQ + 3)}" stroke="${VAR[tool]}" stroke-width="3" stroke-linecap="round" opacity=".45"/>`;
+    }
+    // the arrow: from Playwright MCP to FastQA (both without the QA prompt), curved, with what the move saves
+    const from = pts.find((p) => p.c.tool === 'Playwright MCP' && !p.c.qa), to = pts.find((p) => p.c.tool === 'FastQA' && !p.c.qa);
+    let note = '';
+    if (from && to) {
+      const x1 = X(from.x), y1 = Y(from.y), x2 = X(to.x), y2 = Y(to.y), len = Math.hypot(x2 - x1, y2 - y1) || 1;
+      const ux = (x2 - x1) / len, uy = (y2 - y1) / len;
+      const lines = [`${pctText(lower(to.x, from.x))} ${WORD[xk]}`, `${pctText(lower(to.y, from.y))} ${WORD[yk]}`];
+      const tw = Math.max(...lines.map((t) => t.length)) * 8.6, th = 38;
+      const clear = (cx, cy) => cx - tw / 2 > m.l + 2 && cx + tw / 2 < W - 4 && cy - th / 2 > 4 && cy + th / 2 < H - m.b - 2
+        && !pts.some((q) => Math.abs(X(q.x) - cx) < tw / 2 + 20 && Math.abs(Y(q.y) - cy) < th / 2 + 20);
+      // the nearest free place around a point, for when the place beside the arrow is taken
+      const near = (cx, cy) => { const c = []; for (const dx of [0, 40, -40, 80, -80, 120, -120, 160, -160]) for (const dy of [0, 36, -36, 58, -58, 82, -82, 110, -110]) c.push([cx + dx, cy + dy, Math.hypot(dx * 0.7, dy)]); c.sort((a, b) => a[2] - b[2]); const hit = c.find(([x, y]) => clear(x, y)); return hit && { lx: hit[0], ly: hit[1], ok: true }; };
+      let best;
+      if (len > 70) {
+        // the arrow stops short of FastQA's dot, and of its ring when that lies on the way
+        const ring = pts.find((q) => q.c.tool === 'FastQA' && q.c.qa);
+        let off = R + 12;
+        while (ring && off < len - 60 && Math.hypot(x2 - ux * off - X(ring.x), y2 - uy * off - Y(ring.y)) < RQ + 10) off += 4;
+        const sx = x1 + ux * (R + 8), sy = y1 + uy * (R + 8), ex = x2 - ux * off, ey = y2 - uy * off;
+        for (const side of [-1, 1]) {
+          const bend = len * 0.22 * side, cx = (sx + ex) / 2 - uy * bend, cy = (sy + ey) / 2 + ux * bend;
+          const mx = 0.25 * sx + 0.5 * cx + 0.25 * ex, my = 0.25 * sy + 0.5 * cy + 0.25 * ey;
+          const lx = mx - uy * side * (tw / 2 + 10) * Math.abs(uy) - uy * side * 14, ly = my + ux * side * (th / 2 + 12);
+          const cand = { path: `M${sx} ${sy} Q${cx} ${cy} ${ex} ${ey}`, lx, ly, ok: clear(lx, ly) };
+          if (!best || (cand.ok && !best.ok)) best = cand;
+        }
+        note += `<path d="${best.path}" fill="none" stroke="var(--teal)" stroke-width="2.5" stroke-linecap="round" marker-end="url(#a-${id})"/>`;
+        if (!best.ok) best = near(best.lx, best.ly) ?? best;
+      } else {
+        // the two dots are close: the figures stand beside them without an arrow
+        best = near((x1 + x2) / 2, (y1 + y2) / 2) ?? { lx: (x1 + x2) / 2, ly: (y1 + y2) / 2 - 48 };
+      }
+      note += `<text class="delta" x="${best.lx}" y="${best.ly - 4}" text-anchor="middle">${esc(lines[0])}</text><text class="delta" x="${best.lx}" y="${best.ly + 15}" text-anchor="middle">${esc(lines[1])}</text>`;
+      pts.noteBox = [best.lx - tw / 2 - 8, best.ly - th / 2 - 6, best.lx + tw / 2 + 8, best.ly + th / 2 + 6];
+    }
+    for (const p of [...pts].sort((a, b) => Number(a.c.qa) - Number(b.c.qa))) {
+      const k = VAR[p.c.tool], x = X(p.x), y = Y(p.y);
+      s += p.c.qa
+        ? `<g data-tip="${esc(tipOf(p.c))}"><circle cx="${x}" cy="${y}" r="${RQ}" fill="transparent" stroke="var(--surface)" stroke-width="7"/><circle cx="${x}" cy="${y}" r="${RQ}" fill="none" stroke="${k}" stroke-width="3.5"/></g>`
+        : `<g data-tip="${esc(tipOf(p.c))}"><circle cx="${x}" cy="${y}" r="${R + 11}" fill="${k}" opacity=".15"/><circle cx="${x}" cy="${y}" r="${R}" fill="${k}"/></g>`;
+    }
+    s += note;
+    // one name per tool, in the text ink, where it covers neither a dot nor the figures
+    for (const p of pts.filter((q) => !q.c.qa)) {
+      const w = p.c.tool.length * 7.5, px = X(p.x), py = Y(p.y), nb = pts.noteBox;
+      const cxm = Math.max(m.l + w / 2 + 4, Math.min(px, W - 8 - w / 2));
+      const spots = [
+        { x: px + 22, y: py + 4, a: 'start', box: [px + 19, py - 9, px + 25 + w, py + 9] },
+        { x: px - 22, y: py + 4, a: 'end', box: [px - 25 - w, py - 9, px - 19, py + 9] },
+        { x: px, y: py - 23, a: 'middle', box: [px - w / 2, py - 37, px + w / 2, py - 18] },
+        { x: px, y: py + 34, a: 'middle', box: [px - w / 2, py + 18, px + w / 2, py + 37] },
+        // near an edge of the plot: above or below, moved in as far as the name needs
+        { x: cxm, y: py - 23, a: 'middle', box: [cxm - w / 2, py - 37, cxm + w / 2, py - 18] },
+        { x: cxm, y: py + 34, a: 'middle', box: [cxm - w / 2, py + 18, cxm + w / 2, py + 37] },
+      ];
+      const free = (b) => b[0] > m.l && b[2] < W - 4 && b[1] > 2 && b[3] < H - m.b && !(nb && b[0] < nb[2] && b[2] > nb[0] && b[1] < nb[3] && b[3] > nb[1]) && !pts.some((q) => q !== p && X(q.x) > b[0] - 19 && X(q.x) < b[2] + 19 && Y(q.y) > b[1] - 19 && Y(q.y) < b[3] + 19);
+      const at = spots.find((sp) => free(sp.box)) ?? spots[5];
+      s += `<text x="${at.x}" y="${at.y}" text-anchor="${at.a}" style="font-weight:700">${esc(p.c.tool)}</text>`;
+    }
+    svg.innerHTML = s;
+  };
+  const ro = new ResizeObserver(draw); ro.observe(box); draw();
+}
+const money = (v) => '$' + v.toFixed(2), plain = (v) => (v % 1 ? v.toFixed(1) : String(v));
+for (const [id, mo] of [['p1', 'Opus 5.5'], ['p2', 'Sonnet 5.5']]) dots(id, mo, 'usd', 'minutes', money, plain, 'cost per run', 'minutes per run', 'cheaper and faster');
+for (const [id, mo] of [['p3', 'Opus 5.5'], ['p4', 'Sonnet 5.5']]) dots(id, mo, 'tokens', 'calls', (v) => (v / 1e6).toFixed(1) + 'M', plain, 'tokens per run', 'tool calls per run', 'fewer tokens, fewer calls');
+// the heading states the finding only when the data shows it: on both models every FastQA dot is cheaper and faster than every other dot
+const corner = MODELS.every((mo) => { const mine = C.filter((c) => c.model === mo && c.tool === 'FastQA'), rest = C.filter((c) => c.model === mo && c.tool !== 'FastQA'); return mine.length && rest.every((r) => mine.every((f) => f.usd.mean < r.usd.mean && f.minutes.mean < r.minutes.mean)); });
+if (corner) $('cornerTitle').textContent = 'Same test cases, same bugs found. FastQA is the cheapest and the fastest on both models.';
+
+// ---- what a test case is: the words, and two of them as the agent got them
+{
+  const n = C[0].checksPerRun, fails = DATA.checkList.filter((k) => k.verdict === 'FAIL').length;
+  const callsOf = (tool) => C.filter((c) => c.tool === tool).map((c) => Math.round(c.calls.mean));
+  const span = (xs) => `${Math.min(...xs)} to ${Math.max(...xs)}`, each = (xs) => Math.round(xs.reduce((a, b) => a + b, 0) / xs.length / n);
+  const pw = callsOf('Playwright MCP'), fa = callsOf('FastQA');
+  $('tcWhat').textContent = `Each of the ${n} test cases is written the way a tester hands work to a colleague: where to go, what to do and what should happen. For a verdict the agent has to find its way through the shop, do the steps, read what the shop answers and judge it against the expected result. Nobody tells it which button or selector to use.`;
+  $('tcWalk').textContent = 'Together they walk through the whole shop: the product list, sorting and search, product pages, the cart and its totals, coupon and currency, the guest checkout forms, shipping, sign-in and comments.';
+  $('tcWork').innerHTML = `<b>That is real work.</b> Playwright MCP needed ${span(pw)} tool calls for the ${n} test cases, about ${each(pw)} for each one. FastQA needed ${span(fa)}, about ${each(fa)} for each one, because it runs the steps of a test case in one call.`;
+  $('tcVerdict').textContent = `A verdict is right when it matches what the shop really does: ${fails} of the test cases end in FAIL because the shop has a bug there, ${n - fails} end in PASS. A FAIL where the shop is right would be a false alarm; a PASS where it is wrong, a missed bug.`;
+  const shown = DATA.examples.map((x) => DATA.checkList.find((k) => k.n === x)).filter(Boolean);
+  $('tcLead').textContent = `${shown.length === 2 ? 'Two' : shown.length} of the ${n}, in the words the agent got:`;
+  $('tcCards').innerHTML = shown.map((k) => `<div class="pc tc"><div class="tch"><span class="small">Test case ${k.n}</span><span class="v ${k.verdict}">${k.verdict === 'FAIL' ? 'FAIL: a bug' : 'PASS'}</span></div><h3>${esc(k.title)}</h3><p>${esc(k.todo)}</p><dl><dt>Expected</dt><dd>${esc(k.expected)}</dd><dt>What the shop does</dt><dd>${esc(k.evidence)}</dd></dl></div>`).join('');
+}
+
+// ---- the differences as tables: one per model, a group of rows per other tool, without and with the QA prompt
+$('cards').innerHTML = MODELS.map((mo) => {
+  const KEYS = ['usd', 'minutes', 'tokens', 'calls'], HEAD = { usd: 'Cost', minutes: 'Time', tokens: 'Tokens', calls: 'Calls' };
+  const chip = (d) => `<td><span class="chip" style="background:color-mix(in srgb,var(${d >= 0 ? '--teal' : '--claret'}) ${Math.round(10 + Math.min(Math.abs(d), 70) * 0.5)}%,transparent)">${pctText(d)}</span></td>`;
+  const line = (label, f, o) => (f && o ? `<tr><td class="lab">${label}</td>${KEYS.map((k) => chip(lower(f[k].mean, o[k].mean))).join('')}</tr>` : '');
+  const groups = TOOLS.filter((x) => x !== 'FastQA').map((x) => `<tr class="grp"><td colspan="5"><i class="dot ${CLS[x]}"></i>against ${esc(x)}</td></tr>${line('test cases only', cfg(mo, 'FastQA', false), cfg(mo, x, false))}${line('+ QA prompt', cfg(mo, 'FastQA', true), cfg(mo, x, true))}`).join('');
+  return `<div class="pc"><h3>${esc(mo)} (Medium)</h3><div class="scroll"><table class="diff"><thead><tr><th></th>${KEYS.map((k) => `<th>${HEAD[k]}</th>`).join('')}</tr></thead><tbody>${groups}</tbody></table></div></div>`;
+}).join('');
+
+// ---- quality, steadiness, the cross comparison
+const right = C.reduce((a, c) => a + c.correct, 0), all = C.reduce((a, c) => a + c.n * c.checksPerRun, 0);
+$('wallNum').textContent = `${right} / ${all}`;
+$('quality').textContent = right === all
+  ? `${total} runs with ${C[0].checksPerRun} test cases each, and every verdict matched what the shop really does. Every tool and both models found every bug, raised no false alarm and skipped no test case. So the comparison is about what the same result costs.`
+  : `${right} of ${all} verdicts were right. The scorecard below says which setups the wrong ones belong to.`;
+// a spread needs every setup of the tool to have at least two runs
+const spread = (tool) => { const cs = C.filter((c) => c.tool === tool); if (!cs.length || cs.some((c) => c.n < 2)) return NaN; const xs = cs.map((c) => c.minutes.max - c.minutes.min); return xs.reduce((a, b) => a + b, 0) / xs.length; };
+const secs = (v) => (v < 1 ? Math.round(v * 60) + ' seconds' : v.toFixed(1) + ' minutes');
+$('steady').innerHTML = `<b>And a steadier clock.</b> The three runs of a FastQA setup finished within ${secs(spread('FastQA'))} of each other on average; those of Playwright MCP within ${secs(spread('Playwright MCP'))}${Number.isNaN(spread('Playwright CLI')) ? '' : `, those of Playwright CLI within ${secs(spread('Playwright CLI'))}`}.`;
+$('cross').innerHTML = `<b class="big">${lower(light.usd.mean, strong.usd.mean)}% lower cost, the same bugs found</b>
+<p style="margin:0">Sonnet 5.5 (Medium) + FastQA against Opus 5.5 (Medium) + Playwright MCP: ${usd(light.usd.mean)} against ${usd(strong.usd.mean)} per run, ${light.minutes.mean.toFixed(1)} against ${strong.minutes.mean.toFixed(1)} minutes, ${M(light.tokens.mean)} against ${M(strong.tokens.mean)} tokens. Both gave the right verdict on all ${light.checksPerRun} test cases in all three runs.</p>`;
+
+// ---- the numbers
+function score(id, qa) {
+  const cols = MODELS.flatMap((m) => TOOLS.map((t) => cfg(m, t, qa)).filter(Boolean));
+  const r3 = (s, f) => `${f(s.mean)} <span class="small">(${f(s.min)}–${f(s.max)})</span>`;
+  const rows = [
+    ['Right verdicts', (c) => `${c.correct} / ${c.n * c.checksPerRun}`], ['Bugs caught', (c) => `${c.caught} / ${c.n * c.defectsOnRoute}`], ['False alarms', (c) => c.falseAlarms],
+    ['Minutes', (c) => r3(c.minutes, (v) => v.toFixed(1))], ['Tool calls', (c) => r3(c.calls, (v) => Math.round(v))], ['Tokens', (c) => r3(c.tokens, M)],
+    ['Cost per run', (c) => r3(c.usd, usd)], ['Cost per bug caught', (c) => usd(c.usd.mean * c.n / Math.max(c.caught, 1))],
+  ];
+  $(id).innerHTML = `<thead><tr><th>Measure</th>${cols.map((c) => `<th class="${c.tool === 'FastQA' ? 'fqc' : ''}">${esc(c.model)} (Medium)<br>${esc(c.tool)}</th>`).join('')}</tr></thead><tbody>${rows.map(([n, f]) => `<tr><td>${n}</td>${cols.map((c) => `<td class="${c.tool === 'FastQA' ? 'fqc' : ''}">${f(c)}</td>`).join('')}</tr>`).join('')}</tbody>`;
+}
+score('score0', false); score('score1', true);
+
+// ---- the QA prompt, the method, the checks
+$('qaText').innerHTML = DATA.qaPrompt.split(/\n\s*\n/).map((p) => `<p>${esc(p.trim())}</p>`).join('');
+const chg = (tool, k) => { const xs = MODELS.map((mo) => [cfg(mo, tool, false), cfg(mo, tool, true)]); return xs.every(([a, b]) => a && b) ? (xs.reduce((s, [, b]) => s + b[k].mean, 0) / xs.reduce((s, [a]) => s + a[k].mean, 0) - 1) * 100 : 0; };
+const sgn = (v) => (v >= 0 ? '+' : '−') + Math.abs(Math.round(v)) + '%';
+$('qaFinding').textContent = `On these test cases the prompt changed no result: every setup found every bug with it and without it. It moved the bill a little: tokens ${sgn(chg('Playwright MCP', 'tokens'))} for Playwright MCP and ${sgn(chg('FastQA', 'tokens'))} for FastQA. FastQA's lead was there in both cases.`;
+$('method').innerHTML = DATA.method.map((x) => `<li>${x}</li>`).join('');
+$('checks').innerHTML = `<thead><tr><th>#</th><th>Test case</th><th>Right verdict</th><th>What the shop does</th><th>Right in</th></tr></thead><tbody>${DATA.checkList.map((k) => {
+  const ok = C.reduce((a, c) => a + (c.perCheck[k.n] ?? 0), 0);
+  return `<tr><td>${k.n}</td><td>${esc(k.title)}</td><td><span class="v ${k.verdict}">${k.verdict === 'FAIL' ? 'FAIL: a bug' : 'PASS'}</span></td><td style="white-space:normal;text-align:left">${esc(k.evidence)}</td><td>${ok} / ${total}</td></tr>`;
+}).join('')}</tbody>`;
+$('charter').textContent = DATA.charter;
+$('limits').textContent = DATA.limits;
+
+// ---- one tooltip for every mark that carries data
+const tip = $('tip');
+const show = (e) => { const el = e.target.closest?.('[data-tip]'); if (!el) { tip.hidden = true; return; } tip.textContent = el.dataset.tip; tip.hidden = false; const x = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8), y = e.clientY + 16 + tip.offsetHeight > innerHeight ? e.clientY - tip.offsetHeight - 10 : e.clientY + 16; tip.style.left = Math.max(8, x) + 'px'; tip.style.top = Math.max(8, y) + 'px'; };
+addEventListener('mousemove', show); addEventListener('click', show); addEventListener('scroll', () => { tip.hidden = true; }, { passive: true });
+}
+</script>
+</body>
+</html>
