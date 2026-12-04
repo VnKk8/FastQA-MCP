@@ -50,3 +50,21 @@ test('the duplicate-key check finds a repeated key and ignores the same key in s
   assert.deepEqual(duplicateKeys('{"a":1,"b":{"a":2},"a":3}'), ['a']);
   assert.deepEqual(duplicateKeys('{"x":{"k":1},"y":{"k":2},"z":[{"k":1},{"k":2}]}'), []);
 });
+
+// The reference must not fall behind the server: a new step or setting that it does not mention is a test failure.
+test('the reference lists exactly the step kinds the server accepts', async () => {
+  const { STEP_KINDS } = await import('../dist/runner.js');
+  const ref = readFileSync('docs/REFERENCE.md', 'utf8');
+  const line = /^Step kinds: (.+)\.$/m.exec(ref)?.[1];
+  assert.ok(line, 'the "Step kinds:" line');
+  assert.deepEqual(line.replace(/`/g, '').split(/\s+/).sort(), [...STEP_KINDS].sort());
+});
+
+test('the reference names every FASTQA_ environment variable the server reads', async () => {
+  const { readdirSync } = await import('node:fs');
+  const ref = readFileSync('docs/REFERENCE.md', 'utf8');
+  const files = readdirSync('src', { recursive: true }).filter((f) => String(f).endsWith('.ts'));
+  const vars = new Set(files.flatMap((f) => [...readFileSync(`src/${f}`, 'utf8').matchAll(/\bFASTQA_[A-Z_]*[A-Z]\b/g)].map((m) => m[0])));
+  assert.ok(vars.size >= 10, 'found the variables');
+  for (const v of vars) assert.ok(ref.includes(`\`${v}`), `${v} is not in docs/REFERENCE.md`);
+});

@@ -2,35 +2,52 @@
 
 If you're new, start with the [README](../README.md).
 
-> **Which version does this describe?** fastqa-mcp 1.0 to 1.0.5. What is new since 0.3 is listed in the [changelog](../CHANGELOG.md); where the behaviour differs from 0.3, the text says so.
+> **Which version does this describe?** The current release of fastqa-mcp and every 1.0.x before it. A behaviour added or changed after 1.0 names its release; where it differs from 0.3, the text says so. The [changelog](../CHANGELOG.md) lists every release with what it measured.
 
-fastqa is one MCP server for **Claude Code**, **OpenCode** or any other MCP client. It gives an agent fast, compact browser control with QA built in: batched actions, assertions, and continuous observation that reports candidate findings even when no step asked for a check. It needs no model of its own, no hosted service and no database.
+FastQA gives your AI agent a QA mindset for browser tests, not just browser control. It is one MCP server, built on Playwright, for **Claude Code** (also as a plugin), **Claude Desktop**, **Cursor**, **OpenCode** or any other MCP client. The agent runs a whole test per call. While it runs, FastQA watches the network, the console and the page, and reports the failures a passing page can hide as leads with evidence and one safe next check, even when no step asked for a check. Verified journeys replay in CI without a model. It needs no model of its own, no hosted service and no database.
 
 ## Measured performance
 
-Same journey on the bundled demo shop (login, add to cart, switch currency):
+### The same QA work with Playwright MCP, Playwright CLI and FastQA
 
-| | @playwright/mcp 0.0.86 | fastqa 0.3.2 | fastqa 1.0 | fastqa 1.0.2 | fastqa 1.0.3 | fastqa 1.0.5 |
-|---|---|---|---|---|---|---|
-| Model turns (tool calls) | 10 | **2** | **2** | **2** | **2** | **2** |
-| Tokens returned to the model | ~1,270 | **~310** | ~330 | ~360 | ~374 | ~371 |
-| Tool definitions in the prompt | ~5,300 tokens (25 tools) | **~1,420 tokens (8 tools)** | ~1,840 tokens (8 tools) | ~1,920 tokens (8 tools) | ~2,062 tokens (8 tools), plus ~227 tokens of server instructions sent once | ~2,222 tokens (8 tools), plus ~295 tokens of server instructions sent once |
-| Browser-side time, one run (`npm run bench`) | 3.2 s | 2.5 s | 2.4 s | 2.5 s | 2.5 s | **2.2 s** |
-| Browser-side time, 30 warm runs, median / p95 (`npm run perf`) | not measured | 1,481 ms / 1,513 ms | 1,484 ms / 1,526 ms | 1,543 ms / 1,568 ms | 1,524 ms / 1,583 ms | **1,293 ms / 1,322 ms** (40 warm runs) |
-| Estimated end-to-end at 3 s per model turn | ~33 s | **~8.5 s** | ~8.4 s | ~8.5 s | ~8.5 s | ~8.2 s |
-| Replay of the saved flow, median of 30 | needs the model again | **1.4 s, no model** | 1.4 s, no model | 1.4 s, no model | 1.4 s, no model | **1.3 s, no model** |
+The same 17 test cases on a public practice shop (AcademyBugs), run by Claude Opus 5.5 and Claude Sonnet 5.5 at medium effort with Playwright MCP 0.0.86, Playwright CLI 0.1.25 and FastQA 1.0.8, each with and without a paragraph of QA instructions, three runs per setup: 36 runs. A test case is a small test of its own (where to go, what to do, what should happen), not a single assertion. Every run gave the right verdict on all 17, with every tool: all 11 bugs found, no false alarm. So the difference is what the same result costs.
+
+| Per run, test cases only | Minutes | Tool calls | Tokens | Cost |
+|---|---|---|---|---|
+| Opus 5.5 + FastQA | **2.3** | **37** | **0.88M** | **$0.55** |
+| Opus 5.5 + Playwright MCP | 4.4 | 60 | 1.24M | $0.76 |
+| Opus 5.5 + Playwright CLI | 6.1 | 58 | 1.49M | $0.89 |
+| Sonnet 5.5 + FastQA | **2.7** | **35** | **0.88M** | **$0.29** |
+| Sonnet 5.5 + Playwright MCP | 3.0 | 72 | 2.06M | $0.50 |
+| Sonnet 5.5 + Playwright CLI | 5.0 | 45 | 1.04M | $0.32 |
+
+Over the four pairs of the same model and prompt, FastQA cost 28–42% less than Playwright MCP, with 29–58% fewer tokens, 38–51% fewer tool calls and 6–48% less time. Against Playwright CLI: 9–43% lower cost, 46–67% less time, 15–48% fewer tokens, 22–39% fewer tool calls. Sonnet with FastQA cost 62% less than Opus with Playwright MCP, for the same verdicts.
+
+One shop and three runs per setup: a measurement of the same fixed work, not a promise for every site, and not of open-ended exploration (with a fixed time a faster tool takes more turns, and tokens grow with the turns). The [full report](https://fastqa-mcp.com/benchmark/) has every number with its range, the method, the QA paragraph word for word and the 17 test cases with what the shop really does.
+
+### One scripted journey on the demo shop
+
+The same journey on the bundled demo shop (log in, add to cart, switch currency), through each server over real MCP stdio:
+
+| | @playwright/mcp 0.0.86 | fastqa 0.3.2 | fastqa 1.0.5 | fastqa 1.0.10 |
+|---|---|---|---|---|
+| Model turns (tool calls) | 10 | **2** | **2** | **2** |
+| Tokens returned to the model | ~1,270 | **~310** | ~371 | ~410 |
+| Tool definitions in the prompt | ~5,300 tokens (25 tools) | **~1,420 tokens (8 tools)** | ~2,222 tokens (8 tools), plus ~295 tokens of server instructions sent once | ~2,811 tokens (8 tools, with titles and annotations), plus ~363 tokens of server instructions sent once |
+| Browser-side time, one run (`npm run bench`) | 3.0 s | 2.5 s | 2.2 s | 2.8 s |
+| Browser-side time, 30 warm runs, median / p95 (`npm run perf`) | not measured | 1,481 / 1,513 ms | 1,293 / 1,322 ms | **1,282 / 1,313 ms** |
+| Estimated end-to-end at 3 s per model turn | ~33 s | **~8.5 s** | ~8.2 s | ~8.8 s |
+| Replay of the saved flow, median | needs the model again | **1.4 s, no model** | **1.3 s, no model** | **1.3 s, no model** |
 
 How to read this:
 
-- Measured on one machine (Windows 11, Node 24, Chromium 143 headless; 1.0.5: AMD Ryzen 7 7800X3D, 32 GB) against one small local fixture with one journey. They are not universal numbers and do not show that fastqa is faster in general: large SPAs, virtualized grids, frames, polling pages and slow backends are not covered, and the call and token counts compare one scripted journey, not equivalent task completion by a live model. Reproduce with `npm run bench` and `npm run perf`.
-- 1.0.5 was measured against 1.0.4 (the published `v1.0.4`) interleaved on the same machine: 1.0.4, 1.0.5, 1.0.4, 1.0.5, each round 5 warm-up journeys, 40 measured journeys and 15 replays (`node bench/perf.mjs --samples=40 --warmup=5 --replays=15`, the raw samples are in the JSON it writes), on the final code. Journey median 1,504 → 1,293 ms (−14.0%; the two rounds: 1,498 / 1,509 and 1,301 / 1,284 ms), p95 1,540 → 1,322 ms (−14.1%), `act` 1,302 → 1,092 ms (−16.1%), `open` 202 → 200 ms (noise), replay 1,419 → 1,287 ms (−9.3%), cold start plus the first journey 2,444 → 2,253 ms (two samples, includes the browser launch). An earlier pair of rounds, before the settle also waited for requests sent from a response handler, gave the same picture (−14.5%). Tool definitions grew 8,311 → 8,888 bytes (+6.9%: the optional `lane` on eight tools); the `act` result shrank by 13 characters; server memory after the run varied between rounds (106–123 MB for 1.0.4, 102–124 MB for 1.0.5). Where the time went (timing wrappers around the session's methods, 20 journeys each, not shipped): the settle after actions took 1,317 ms per journey in 1.0.4 and 1,083 ms in 1.0.5, with one settle fewer per `act` (5.2 instead of 6.3) and each ending when the last response arrives instead of on the next 25 ms poll; finding targets, probes and snapshots together stay under 70 ms per journey in both. No step, assertion or detector was removed or shortened: the 80 ms quiet window of the page, the 1.5 s settle bound and the suspicion wait are unchanged.
-- Long batches (`node bench/perf-scale.mjs`: one `act` of 10, 25 and 50 clicks, each changing the page and sending a request; median of 5): 1,566 / 3,705 / 7,258 ms in 1.0.4 and 1,241 / 3,015 / 6,026 ms in 1.0.5, about 120 ms per click and linear in both. Judging the effects of a batch is now one pass over its windows (it searched them again for every action) and is reused for the facts when nothing new arrived; its CPU time is far below the browser waits at these sizes.
-- Lanes (`node bench/perf-lanes.mjs`: 8 of the journeys above through one server over one connection, median of 3 interleaved rounds): one lane 11.2 s, two lanes 6.2 s (1.8×), four lanes 3.7 s (3.0×); server memory after the runs, with the lanes closed again, 147 MB. The gain comes from overlapping the waits of independent missions; it depends on the site, the machine and on the client sending calls at the same time.
-- "Browser-side time" is the time spent inside tool calls. It is measured. A single run varies by a few tenths of a second; compare builds with the 30-sample row.
-- "End-to-end" adds an **assumed** 3 seconds per model turn. No live model was timed. Most of the difference comes from needing fewer turns, so real results depend on your model, client and site.
-- The observation layer added in 1.0 changed the median and p95 browser-side time on this fixture by less than 1% and adds one line of text per clean result (`open` +11%, `act` +3% in characters). The tool definitions grew by about 420 tokens (+30%) because `evidence`, `act` and `flow` gained optional parameters. Server memory after the run was 124 MB against 115 MB.
-- 1.0.2 was measured against 1.0.1 interleaved on the same machine (two rounds, 30 warm runs per build per round; the 1.0.2 column shows its two-round average). The page probe behind the fact lines and the new rules adds about 3 ms per click, check or select: the journey's median rose by 16 to 18 ms (about 1%) and its p95 by about 1%; `act` by 11 ms; `open` stayed within the run-to-run noise (about ±20 ms). Replay rose by 32 to 57 ms (2 to 4%), because every replay starts a new browser context with the probe. Results grew by one fact line per action that did something (`act` +79 characters, `open` +49, together about 30 tokens); the tool definitions by 36 tokens (the `upload` step). Memory was the same within 1%.
-- 1.0.3 was measured against 1.0.2 (`main` at `4eeec6b`) interleaved on the same machine: main, branch, branch, main, 30 warm runs each (its column shows the branch's average; 1.0.2 was 1,518 ms / 1,570 ms in these rounds). Journey median +7 ms (+0.4%), p95 +12 ms (+0.8%), `act` +14 ms (+1.1%), `open` and replay within noise (−8 ms, −4 ms), memory the same. No new browser call on the ordinary path: the probe returns a few more fields from the same read. Results grew by 39 characters on `open` (the test-idea count of a page with a form) and 24 on `act` (the assertion note), about 16 tokens; a result with a finding also carries its explanation, 20 to 60 tokens more than the old generic line (the demo's hidden 500: 330 characters instead of 101). Tool definitions grew by 143 tokens (+7.5%). The QA analysis of one batch takes about 0.02 to 0.03 ms of CPU, and no longer grows with the session's history (it scanned every request before: 0.08 ms with 2,500 earlier requests).
+- The 1.0.10 column and the @playwright/mcp column were measured on 2026-12-04 on one machine (Windows 11, Node 24.11.1, AMD Ryzen 7 7800X3D, 32 GB); the older columns come from their releases, 1.0.5 on the same machine. A single run varies by a few tenths of a second and includes the start of the browser: compare builds with the 30-run row. One small local fixture with one journey is not a universal number: large SPAs, virtualized grids, frames, polling pages and slow backends are not covered, and the call and token counts compare one scripted journey, not a live model's work. For that, see the benchmark above. Reproduce with `npm run bench` and `npm run perf`.
+- "Browser-side time" is the time spent inside tool calls, measured. "End-to-end" adds an **assumed** 3 seconds per model turn; no live model was timed. Most of the difference comes from needing fewer turns.
+- Since 1.0.5 the results carry more for the agent to read (what each action did, what the page says, layout leads), and the tool definitions grew with `keep_going`, `swipe`, `back`, `motion`, `cpu` and the titles and annotations of 1.0.10. Folding the lines a page repeats (1.0.8) cut the `act` result of the journey from 1,103 to 672 characters. The warm journey is as fast as in 1.0.5.
+- Start (`node bench/perf-startup.mjs --samples=10`, 1.0.10): server start 265 ms, the first `open` 1,987 ms including the browser launch, the first `act` 2,197 ms.
+- Long batches (`node bench/perf-scale.mjs`, 1.0.5: one `act` of 10, 25 and 50 clicks, each changing the page and sending a request; median of 5): 1,241 / 3,015 / 6,026 ms, about 120 ms per click and linear.
+- Lanes (`node bench/perf-lanes.mjs --rounds=3`, 1.0.8: 8 of the journeys above through one server over one connection): two lanes 1.82× and four lanes 3.01× as fast as one. The gain comes from overlapping the waits of independent missions; it depends on the site, the machine and on the client sending calls at the same time.
+- What each release changed in these numbers, and why, is in the "Measured" part of its [changelog](../CHANGELOG.md) entry.
 
 ## Why it's faster
 
@@ -45,6 +62,8 @@ How to read this:
 9. **Secrets stay out of the model.** `{{password}}` in a value is read from `FASTQA_VAR_password`.
 10. **Settle waits for the action, not the page's background (1.0.5).** After a click only the requests that started since the click hold the next step (a long poll or a stream that was already running does not), the wait ends as soon as the last response arrives (a request sent from the handler of that response is waited for too), and a batch that ends with assertions after a settled action skips its final settle. A request the action started is still waited for, bounded as before.
 11. **Parallel lanes (1.0.5).** Subagents run their missions at the same time through one server, each in its own browser context.
+12. **The result says what happened (1.0.2, 1.0.8).** `↳` lines under each step give the calls it made, a message that came and went, the text now on the page and why a step failed, so the agent does not need a screenshot or another snapshot to find out. See [Facts for the agent](#facts-for-the-agent).
+13. **Several checks in one call (1.0.8).** With `keep_going` a failed check does not stop the batch, so one call answers several questions. See [Several checks in one call](#several-checks-in-one-call).
 
 ## Install
 
@@ -52,17 +71,23 @@ Requires Node 20+. You need a browser, either one of:
 - `npx playwright install chromium`, or
 - an installed Google Chrome or Edge, which is picked up automatically.
 
-fastqa is published on npm as `fastqa-mcp`, so MCP clients start it with `npx -y fastqa-mcp`. There is no separate install step.
+fastqa is published on npm as `fastqa-mcp`, so MCP clients start it with `npx -y fastqa-mcp@latest`. There is no separate install step. `@latest` picks up new releases; pin a version (`fastqa-mcp@1.0.10`) for teams and CI. Check that it starts with `npx -y fastqa-mcp@latest --version`.
 
 The [README](../README.md#quick-start) walks through the setup step by step, with every option explained. The short forms:
 
-### Claude Code
-```bash
-claude mcp add fastqa -- npx -y fastqa-mcp
+### Claude Code: the plugin
+```text
+/plugin install fastqa --marketplace VnKk8/FastQA-MCP
 ```
-Options go between the name and `--`: `--scope local|project|user` (default `local`; `project` writes a `.mcp.json` you can commit) and `--env NAME=value` for each [setting](#configuration-env). The same thing as a project-level `.mcp.json`:
+The plugin (1.0.10) adds the server at the version of its release and a `/fastqa:qa` command that starts a QA session. It works in Claude Code and in Cowork on your computer, not in chat on the web or a phone. It is published from this repository's `plugin/` folder; see [Releasing](#releasing) for how a version reaches it.
+
+### Claude Code: the server only
+```bash
+claude mcp add fastqa -- npx -y fastqa-mcp@latest
+```
+Adding the server yourself also lets you pass settings. Options go between the name and `--`: `--scope local|project|user` (default `local`; `project` writes a `.mcp.json` you can commit) and `--env NAME=value` for each [setting](#configuration-env). The same thing as a project-level `.mcp.json`:
 ```json
-{ "mcpServers": { "fastqa": { "command": "npx", "args": ["-y", "fastqa-mcp"], "env": { "FASTQA_HEADED": "false" } } } }
+{ "mcpServers": { "fastqa": { "command": "npx", "args": ["-y", "fastqa-mcp@latest"], "env": { "FASTQA_HEADED": "false" } } } }
 ```
 Keep secrets such as `FASTQA_VAR_password` out of committed files. Set them in your shell or CI and refer to them as `"${FASTQA_VAR_password}"`.
 
@@ -74,7 +99,7 @@ Keep secrets such as `FASTQA_VAR_password` out of committed files. Set them in y
     "servers": {
       "fastqa": {
         "type": "local",
-        "command": ["npx", "-y", "fastqa-mcp"],
+        "command": ["npx", "-y", "fastqa-mcp@latest"],
         "environment": { "FASTQA_HEADED": "false" }
       }
     }
@@ -84,7 +109,7 @@ Keep secrets such as `FASTQA_VAR_password` out of committed files. Set them in y
 Older OpenCode versions put the entry directly under `"mcp"`, without `"servers"`, and use `"enabled": true`. OpenCode 1.19 accepts both layouts. A secret is referred to as `"{env:FASTQA_VAR_password}"`.
 
 ### Any other MCP client
-Use stdio with the command `npx -y fastqa-mcp`. Most clients take the `mcpServers` block shown for Claude Code; the README lists where Claude Desktop, Cursor and VS Code keep it.
+Use stdio with the command `npx -y fastqa-mcp@latest`. Most clients take the `mcpServers` block shown for Claude Code; the README lists where Claude Desktop, Cursor and VS Code keep it.
 
 ### From source
 ```bash
@@ -95,18 +120,28 @@ claude mcp add fastqa -- node /abs/path/FastQA-MCP/dist/index.js
 
 ## Tools
 
-Eight tools, the same set as in 0.3. Version 1.0 added optional parameters only: `strict` and `scope` on `act`, `mode` on `flow`, and the views of `evidence`. Version 1.0.1 added the optional `cookies` parameter of `open` and the `cookies` step of `act`. Version 1.0.2 added the `upload` step of `act`. Version 1.0.3 added, all optional: `within` on a step ([Safe targeting](#safe-targeting)), the `expect_permission` step ([Role permissions](#role-permissions)), the `forms` and `visual` views of `evidence`, and `workers` and `role` on `flow run`. Version 1.0.4 added the `dialog` step and `scope` on `expect_request`. Version 1.0.5 added the optional `lane` parameter on every tool ([Lanes](#lanes-parallel-qa-sessions)). Version 1.0.8 added the optional `keep_going` parameter of `act` ([Several checks in one call](#several-checks-in-one-call)). Version 1.0.9 added the optional `motion` and `cpu` parameters of `open` and the `swipe` and `back` steps of `act` ([Pages that move](#pages-that-move)).
+Eight tools, the same set as in 0.3. Version 1.0 added optional parameters only: `strict` and `scope` on `act`, `mode` on `flow`, and the views of `evidence`. Version 1.0.1 added the optional `cookies` parameter of `open` and the `cookies` step of `act`. Version 1.0.2 added the `upload` step of `act`. Version 1.0.3 added, all optional: `within` on a step ([Safe targeting](#safe-targeting)), the `expect_permission` step ([Role permissions](#role-permissions)), the `forms` and `visual` views of `evidence`, and `workers` and `role` on `flow run`. Version 1.0.4 added the `dialog` step and `scope` on `expect_request`. Version 1.0.5 added the optional `lane` parameter on every tool ([Lanes](#lanes-parallel-qa-sessions)). Version 1.0.8 added the optional `keep_going` parameter of `act` ([Several checks in one call](#several-checks-in-one-call)). Version 1.0.9 added the optional `motion` and `cpu` parameters of `open` and the `swipe` and `back` steps of `act` ([Pages that move](#pages-that-move)). Version 1.0.10 gave every tool a title and says what it may change (below); names, descriptions and parameters stayed the same.
 
 | Tool | What it does |
 |---|---|
 | `open` | Opens a URL and returns a compact snapshot. Starts a new recording. `fresh: true` gives a new isolated context. `device: "iPhone 13"` emulates a phone. `motion: "reduce"` (1.0.9) emulates prefers-reduced-motion, kept for the session like `device`. `cpu: 4` (1.0.9) runs the page on a CPU four times slower and makes each action report its frames, kept likewise until `cpu: 0`. `cookies: "accept"` or `"reject"` answers the cookie banner after loading, see [Cookie banners](#cookie-banners). |
-| `act` | Runs a batch of steps and returns pass/fail per step plus the page diff. `strict: true` rejects ambiguous targets; `scope` labels the batch for expected-error policies. `keep_going: true` (1.0.8) runs every step even when an `expect_*` fails and reports each failed check, see [Several checks in one call](#several-checks-in-one-call). |
+| `act` | Runs a batch of 1 to 50 steps and returns pass/fail per step plus the page diff. `snapshot` chooses what comes back after the steps: `"diff"` (default), `"full"` (the page, with lines shown before folded) or `"none"`. `strict: true` rejects ambiguous targets; `scope` labels the batch for expected-error policies. `keep_going: true` (1.0.8) runs every step even when an `expect_*` fails and reports each failed check, see [Several checks in one call](#several-checks-in-one-call). |
 | `snapshot` | `interactive` (default) or `full` (adds visible text), optionally scoped with `root=<css>`. A `root` that matches nothing, or is not a CSS selector, is said and nothing is listed (until 1.0.7 the whole page was listed in its place). |
 | `screenshot` | JPEG of the page or an element. Password fields that hold a value and `privacy.maskSelectors` are covered by a grey box, and the result says so in words: `privacy: 1 filled password field is covered by a grey box in screenshots; the box is FastQA's, not part of the page`. An empty password field is shown as the page draws it. (Until 1.0.7 every password field was covered in Playwright's default magenta, without a word, and read as a styling defect of the page.) Since 1.0.8 an image of the page is scaled down to a pixel budget (600,000 pixels for the viewport, 900,000 for `full_page`; an image costs a model about one token per 750 pixels) and the result says so: `shown at 77% of 1280×800 px: screenshot {target} gives a part at full size`. An element (`target`) is never scaled. `FASTQA_SCREENSHOT_SCALE=off` returns the full size. |
 | `audit` | Accessibility check (axe-core, WCAG 2.1 A/AA) on the page and its iframes. |
 | `evidence` | No arguments: JS errors, console errors and failed requests since the last call (0.3 behaviour). With `view`: read-only drill-down, see [Evidence views](#evidence-views). |
-| `flow` | `start`, `save`, `run` (name or `*`, optional `dataset` CSV), `list`, `show`, `export`. `run` also takes `mode: "strict"`. |
+| `flow` | `start`, `save`, `run` (name or `*`), `list`, `show`, `export`. `run` also takes `vars` (values for `{{placeholders}}`), `dataset` (a CSV: one run per row), `workers` (1 to 8 flows or rows at a time, see [Sessions, isolation and concurrency](#sessions-isolation-and-concurrency)), `role` (a label for [Role permissions](#role-permissions)) and `mode: "strict"`; `export` with `mode: "strict"` refuses steps it cannot export faithfully. |
 | `close` | Closes the browser and answers once it has exited. The session's evidence stays readable until the next `open`. With `lane`: closes only that lane's context (the browser stays open while other lanes run). |
+
+**What a tool may change** (1.0.10). Every tool carries MCP annotations, which a client can use to decide what needs the user's approval:
+
+| Tool | Annotation | Why |
+|---|---|---|
+| `snapshot`, `screenshot`, `audit` | read-only | They read the current page. |
+| `open` | not read-only, not destructive, reaches the site | It loads a page in the browser. |
+| `act`, `flow` | destructive, reaches the site | A click, a submit or a replayed flow can change data on the site under test. |
+| `evidence` | not read-only, not destructive, stays local | It reads the session; with `report: true` it writes a bug draft or a session bundle into `.fastqa/`. |
+| `close` | idempotent, stays local | It closes the browser or a lane; closing again changes nothing. |
 
 Step kinds: `goto back click dblclick hover swipe fill type press select check uncheck wait cookies upload dialog expect_text expect_no_text expect_url expect_title expect_value expect_visible expect_hidden expect_enabled expect_disabled expect_count expect_request expect_no_errors expect_accessible expect_permission`.
 
@@ -499,6 +534,8 @@ Optional: `.fastqa/config.json` (inside `FASTQA_DIR`). A full example is in [con
 | `quality.failOnSeverity` | `high` | Strict mode: lowest severity that fails. |
 | `quality.finalizeTimeoutMs` | `3000` | Strict replay: longest wait for pending requests. |
 | `quality.onIncomplete` | `fail` | Strict replay: what an incomplete observation means. |
+| `quality.postActionWindowMs` | `1500` | How long after an action a request that starts is still attributed to it (`inferred`), 0 to 10,000. See [Continuous QA](#continuous-qa). |
+| `quality.inlineFindings` | `3` | How many findings a result lists inline, 0 to 10; the rest are in `evidence`. |
 | `quality.performance` | off | `slowMs`, `endpoints[{path, maxMs}]`, `maxCalls[{path, max, per}]`, `baseline{factor, minDeltaMs, minSamples}`. |
 | `quality.stateRules` | `[]` | `{id, after:{method, path, status}, expectText / expectNoText, withinMs}`. |
 | `quality.contracts` | `[]` | `{origin, spec, basePath}`: local OpenAPI 3.x or Swagger 2.0 files, JSON or YAML. |
@@ -518,6 +555,7 @@ Optional: `.fastqa/config.json` (inside `FASTQA_DIR`). A full example is in [con
 | `quality.envelopeErrors` | `true` | 1.0.4: the `ENVELOPE-ERROR` rule on captured 2xx JSON bodies. |
 | `permissions.deniedStatuses` | `[403]` | 1.0.4: the statuses that prove a denial for `expect_permission`. Add `401`, `404` or `405` only when this backend answers role denials that way. |
 | `mcp.structuredContent` | `false` | Also return `structuredContent` with `execution`, `assertions` and `quality`. |
+| `schemaVersion` | – | Optional; only `1` is accepted. |
 
 Precedence: defaults, then the config file, then explicit run options (`--mode`, `mode`, `FASTQA_QUALITY`). Hard caps and the deny rule `FASTQA_CAPTURE=off` always win. The page under test can never supply configuration, and nothing in the file is executed.
 
@@ -783,7 +821,7 @@ With `quality.mode: "discovery"` fastqa keeps a bounded graph of what it observe
 | `FASTQA_DIR` | `./.fastqa` | Where flows, reports, config and artifacts live. |
 | `FASTQA_VAR_<name>` | – | Value for `{{name}}` placeholders. |
 | `FASTQA_QUALITY` | – | `observe`, `strict`, `discovery`, `debug` or `off`. Overrides `quality.mode`. |
-| `FASTQA_CAPTURE` | – | `off` forbids payload capture whatever the config says. |
+| `FASTQA_CAPTURE` | – | `off` forbids payload capture whatever the config says. `FASTQA_CAPTURE_OFF=1` does the same. |
 | `FASTQA_IGNORE_HTTPS_ERRORS` | – | `true` / `false`. Overrides the TLS default and the config. |
 | `FASTQA_STRUCTURED` | `false` | Also return `structuredContent`. |
 
@@ -884,30 +922,40 @@ For exploratory testing, give the agent scope and limits yourself, for example: 
 - Lanes (1.0.5) run at the same time only when the client sends calls at the same time; they are not an access control between callers on one connection, and not available over `FASTQA_CDP_URL`. Up to 8 browser sessions per server.
 - A prompt answer of fewer than 6 characters is hidden in labels, recordings and exports, but not masked where the page itself shows it (masking such short strings everywhere would shred ordinary text).
 - A recording made in one of several rows that have no stable attribute (`data-testid`, `data-id`, a non-generated `id`, …) is refused on replay while several rows hold the control; add `within` with the row's text to make it replayable.
-- The demo benchmark is a small page. Real sites differ.
+- The journey timings come from a small demo page, and the QA benchmark from one practice shop with three runs per setup. Real sites differ.
 
 ## Develop
 ```bash
-npm test          # build, unit tests, then every end-to-end suite over real MCP stdio
-npm run test:unit # unit tests only (after npm run build)
-npm run test:core     # one part of npm test (after npm run build): unit tests, core tools, flows, compatibility
-npm run test:reports  # the second part: what a result reports (observation, evidence, facts, verdicts, pages that move)
-npm run test:safety   # the third part: privacy, policy, safety and the regressions of the technical reviews
-npm run bench     # one comparison run against @playwright/mcp
-npm run perf      # 30 warm samples: median, p95, response sizes, schema size, replay, memory
+npm test              # build, unit tests, then every end-to-end suite over real MCP stdio
+npm run test:unit     # unit tests only (after npm run build)
+npm run test:core     # part 1 of npm test (after npm run build): unit tests, core tools, flows, export, compatibility, lanes, cookie banners, uploads
+npm run test:reports  # part 2: what a result reports (observation, bundles, facts, leads, verdicts, page text, pages that move)
+npm run test:safety   # part 3: privacy, policy, safety and the regressions of the technical reviews
+npm run bench         # one comparison run against @playwright/mcp
+npm run perf          # 30 warm journeys: median, p95, response sizes, schema size, replay, memory
+npm run perf:scale    # long batches: one act of 10, 25 and 50 clicks
+npm run perf:lanes    # the same 8 journeys through 1, 2 and 4 lanes of one server
 npm run test:package  # pack the tarball, install it into an empty project, run the installed server and CLI
 npm run test:env      # attach over CDP to a running Chromium; TLS defaults with a throwaway certificate (needs openssl)
-npm run demo      # demo shop on http://127.0.0.1:4321 (fault scenarios: /orders?notify=500 and others, see bench/demo-server.mjs)
+npm run test:soak     # endurance: several lanes for a set time, with cancelled calls and a changing contract
+npm run demo          # demo shop on http://127.0.0.1:4321 (fault scenarios: /orders?notify=500 and others, see bench/demo-server.mjs)
 ```
 
-Test suites in `bench/`: `unit*.mjs` (pure modules), `e2e`, `export-check`, `qa-features` (0.3 suites, unchanged), `compat` (comparison with the recorded output of the previous release, 1.0.7), `page-text` (what the page says, folded listings), `observe`, `privacy`, `policy`, `safety`, `artifacts`, `review` and `unit-review` (regressions for the findings of two independent reviews).
+Test suites in `bench/`:
+- `unit*.mjs`: pure modules, plus checks of the docs (valid JSON examples, the agent guide word for word), the MCP Registry entry, the Claude plugin and the website.
+- `e2e`, `export-check`, `qa-features`: the 0.3 suites, unchanged. `compat`: byte-for-byte comparison with the recorded output of 1.0.7, with what later releases changed on purpose listed in the test.
+- `lanes`, `cookies`, `upload`: lanes, cookie banners and file uploads end to end.
+- `observe`, `artifacts`, `facts`, `intelligence`, `qa-verdicts`, `page-text`, `motion`: what a result reports, from findings and bundles to the `↳` lines, folded listings and pages that move.
+- `privacy`, `policy`, `safety`, and `review`, `review-findings`, `review-105` with `unit-review`: privacy and policy, and regressions for the findings of the technical reviews.
 
-CI (`.github/workflows/ci.yml`) runs on every pull request: the three parts of `npm test` side by side, each on Node.js 20, 22 and 24 (nine jobs, such as "Core tools · Node.js 20"). It also fails if the committed `dist/` doesn't match the source, so run `npm run build` and commit `dist/` with source changes. A merge to `main` runs the release workflow, whose release job runs the whole `npm test` before it publishes.
+`package.json` says which part of `npm test` runs each suite.
+
+CI (`.github/workflows/ci.yml`) runs on every pull request: the three parts of `npm test` side by side, each on Node.js 20, 22 and 24 (nine jobs, such as "Core tools · Node.js 20"). It also fails if the committed `dist/` doesn't match the source, so run `npm run build` and commit `dist/` with source changes. A merge to `main` starts the release workflow, which publishes only for a pull request with a release label (see [Releasing](#releasing)); its release job runs the whole `npm test` first.
 
 ## Releasing
 Releases are automated by `.github/workflows/publish.yml`. Don't run `npm publish` by hand.
 
-- **Manually:** Actions → **Release** → **Run workflow**, then pick `patch`, `minor` or `major`, or type an exact version.
+- **Manually:** Actions → **Release** → **Run workflow**, then pick `patch`, `minor` or `major`, or type an exact version. `none` publishes nothing to npm: use it with the Claude directory box to send the current version there.
 - **On merge:** label a pull request `release:patch`, `release:minor` or `release:major` before merging it into `main`. Merged pull requests without one of these labels publish nothing.
 - **To the Claude directory as well:** add the label `anthropic` (or tick "Also send this version to the Claude directory" in a manual run). Without it a release goes to npm only.
 
