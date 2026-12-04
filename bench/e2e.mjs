@@ -53,6 +53,13 @@ for (const t of tools.tools) {
 }
 if (tools.tools.length !== Object.keys(HINTS).length) { fails++; console.log(`FAIL ${tools.tools.length} tools, the hints list names ${Object.keys(HINTS).length}`); }
 
+// FastQA is QA for the agent, not a browser: the text the model reads says so too (as bench/unit-plugin.mjs checks for the listings).
+const NOT_A_BROWSER = /QA browser|browser tools|a browser for|browser execution/i;
+for (const [where, text] of [['server instructions', client.getInstructions() ?? ''], ...tools.tools.map((t) => [`${t.name} tool`, `${t.title}\n${t.description}`])]) {
+  const m = NOT_A_BROWSER.exec(text);
+  if (m) { fails++; console.log(`FAIL ${where} describes FastQA as a browser: "${m[0]}"`); }
+}
+
 await call('open', { url: base + '/login' }, ['textbox "Email"', 'button "Log in"', 'h1 "Sign in"']);
 
 // wrong password -> error alert shows up in the diff

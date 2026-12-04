@@ -38,6 +38,8 @@ for (const [key, expected] of want) {
 
 // ---- 2. tool schemas: same eight tools; every 1.0.7 input still accepted with the same type; nothing new is required
 const tools = now.tools;
+// Changed on purpose: open no longer calls FastQA "the QA browser" (1.0.11); FastQA is QA for the agent, not a browser.
+const REWORDED = { open: (d) => d.replace('in the QA browser', 'in a browser') };
 check('the same eight tools in the same order', tools.map((t) => t.name).join(',') === legacyTools.map((t) => t.name).join(','), tools.map((t) => t.name).join(','));
 for (const old of legacyTools) {
   const cur = tools.find((t) => t.name === old.name);
@@ -61,7 +63,7 @@ for (const old of legacyTools) {
   const changed = Object.keys(oldProps).filter((k) => !curProps[k] || !same(oldProps[k], curProps[k]));
   check(`${old.name}: every 1.0.7 parameter keeps its name and type`, changed.length === 0, `changed or removed: ${changed.join(', ')}`);
   check(`${old.name}: no new required parameter`, JSON.stringify(cur?.inputSchema.required ?? []) === JSON.stringify(old.inputSchema.required ?? []), JSON.stringify(cur?.inputSchema.required));
-  check(`${old.name}: the 1.0.7 description is still the start of the description`, (cur?.description ?? '').startsWith(old.description.slice(0, 60)), cur?.description);
+  check(`${old.name}: the 1.0.7 description is still the start of the description`, (cur?.description ?? '').startsWith((REWORDED[old.name] ?? String)(old.description).slice(0, 60)), cur?.description);
 }
 
 // ---- 3. flow files saved by 0.3.2 and by 1.0.7 replay unchanged (MCP and CLI), with the 0.3.2 report files
