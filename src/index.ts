@@ -169,7 +169,7 @@ server.registerTool('open', {
   title: 'Open a page',
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   description:
-    'Open a URL in the QA browser and return a compact snapshot: one line per element, e.g. `e4 textbox "Email" [required]`. Shadow DOM content is inlined; iframes appear as indented `frame "…"` blocks. ' +
+    'Open a URL in a browser and return a compact snapshot: one line per element, e.g. `e4 textbox "Email" [required]`. Shadow DOM content is inlined; iframes appear as indented `frame "…"` blocks. ' +
     'Refs (eN) can be used as targets in act. Starts recording a new tape for flow save.',
   inputSchema: {
     url: z.string().describe('URL to open'),

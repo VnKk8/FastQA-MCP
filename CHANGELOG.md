@@ -11,6 +11,7 @@ All notable changes to `fastqa-mcp`. Versions follow [semantic versioning](https
 
 ### Changed
 
+- **The `open` tool no longer calls FastQA a browser.** Its description, which the model reads, said "Open a URL in the QA browser"; it now says "in a browser", like the README, the plugin and the registry text since 1.0.10. Names, parameters and the rest of every description are unchanged. `bench/e2e.mjs` now fails when the server instructions or a tool's title or description describe FastQA as a browser.
 - **The benchmark report loads nothing from other sites.** Its font, Libre Franklin, was loaded from Google Fonts, which told Google about every reader. It is now inside the report itself (the 29 KB Latin subset, with its copyright and SIL Open Font License note), so the report also keeps its font through the README's preview link and when opened from disk. `bench/unit-site.mjs` checks that.
 - **Text that lines up on a phone, 1080p and 4K.** On fastqa-mcp.com the four benchmark figures share one label column, the rule codes sit in one place when their line wraps, and the JSON for other clients is printed the standard way, so it no longer wraps on a phone. In the report the headline no longer breaks inside "28–42%", the test case table's text columns line up under their headers, and on a phone each test case fits the screen, with what the shop does under its name.
 
