@@ -13,7 +13,7 @@ import { connect, suite } from './lib.mjs';
 import { FULL_QUIET } from '../dist/session.js';
 
 const ZONES = ['North ridge', 'Lake loop', 'Pine forest', 'Old quarry', 'River bend', 'South meadow'];
-const page = (css, card = () => '') => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Trail zones</title>
+const page = (css, card = () => '', script = '') => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Trail zones</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>body { margin: 0; font: 16px sans-serif; } .card { box-sizing: border-box; border: 1px solid #888; padding: 16px; } ${css}</style></head><body>
 <div id="track" role="region" aria-label="Zones">
@@ -21,6 +21,7 @@ ${ZONES.map((n, i) => `  <div class="card" style="${card(i)}">Zone ${i + 1}: ${n
 </div>
 <button id="read">Read position</button>
 <script>
+  ${script}
   // where the track rests, and where it may rest: the snap position of every card, from the layout
   document.getElementById('read').onclick = () => {
     const t = document.getElementById('track');
@@ -40,6 +41,7 @@ ${ZONES.map((n, i) => `  <div class="card" style="${card(i)}">Zone ${i + 1}: ${n
 </script></body></html>`;
 const ROW = '#track { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; } .card { height: 260px; }';
 const WIDTHS = [220, 330, 260, 370, 240, 300];
+const WIDE = `${ROW} #track { touch-action: pan-x; } .card { flex: 0 0 100%; scroll-snap-align: center; scroll-snap-stop: always; }`;
 const PAGES = {
   // a card almost as wide as the phone: one card per screen
   '/row': page(`${ROW} .card { flex: 0 0 360px; scroll-snap-align: start; }`),
@@ -47,6 +49,12 @@ const PAGES = {
   '/mixed': page(`${ROW} .card { scroll-snap-align: center; }`, (i) => `flex: 0 0 ${WIDTHS[i]}px`),
   // a column of panels, one above the other
   '/column': page('#track { height: 420px; overflow-y: auto; scroll-snap-type: y mandatory; } .card { height: 380px; scroll-snap-align: start; }'),
+  // a card carousel: one card per screen, and no swipe passes two of them
+  '/wide': page(WIDE),
+  // the same on a busy page: a script holds the page 45 ms of every frame, so it answers every touch move late
+  '/busy': page(WIDE, undefined, 'const burn = () => { const t = performance.now(); while (performance.now() - t < 45) {} requestAnimationFrame(burn); }; requestAnimationFrame(burn);'),
+  // the same on a page that keeps its own clock, an hour ahead (as a page does that shows a server's time, or a test that sets the time)
+  '/clock': page(WIDE, undefined, 'const real = Date.now.bind(Date); Date.now = () => real() + 3600000;'),
 };
 
 let reported;
@@ -129,6 +137,21 @@ const FULL = true; const SHELL = false;
   has('…and the last session closes both browsers', await s.call('close'), /^closed$/);
   const reopened = await rest(s, '/row', 'left 150');
   check('a touch session opened after that starts the full Chromium again', reopened.pdf === FULL && reopened.off <= 1, `${JSON.stringify(reopened)}\n${reopened.out}`);
+
+  // ---------------------------------------------------------------- 2b. a swipe is the finger's, however busy the page
+  // A page answers every touch move, and a busy page answers late. Waiting for each answer before the next move made the
+  // moves arrive 60 ms and more apart, which a browser reads as a finger that stopped before it lifted: no fling, and a
+  // card carousel sprang back after a swipe that moves it for a person (found testing a real mobile site: 30 of 30).
+  // A finger does not wait for the page: the moves go out at its own pace, each with the finger's time.
+  const next = (r) => Math.abs(r.pos - r.snaps[1]) <= 1;
+  for (const [p, value, ms] of [['/busy', 'left 130', 160], ['/busy', 'left 130 in 150ms', 150], ['/wide', 'left 130 in 150ms', 150], ['/wide', 'left 130', 160]]) {
+    const r = await rest(s, p, value);
+    check(`${p} swipe ${value}: the carousel goes to the next card`, next(r), `rests at ${r.pos}, cards at ${JSON.stringify(r.snaps)}\n${r.out}`);
+    has(`${p} swipe ${value}: the step says the finger's time, not how long the page took to answer`, r.out, `↳ swiped 130px left by touch in ${ms}ms, x 195 → 65\n`);
+  }
+  const own = await rest(s, '/clock', 'left 130 in 150ms');
+  check('a page that keeps its own clock: the swipe goes to the next card there too', next(own), `rests at ${own.pos}, cards at ${JSON.stringify(own.snaps)}\n${own.out}`);
+  has('…sent at the pace of the finger, with the time that took', own.out, /↳ swiped 130px left by touch in \d+ms, x 195 → 65\n/);
   await s.close();
 }
 

@@ -12,7 +12,9 @@
  *   the element that is on the screen. Without it: the middle, or, when the distance does not fit from the middle, as
  *   near the middle as lets it fit, out to the element's edge (the result says so), so that a swipe is cut short only
  *   when its element has no room for it.
- * - in: how long the move takes ("in 80ms" is a flick, "in 600ms" a slow drag; 20ms to 5s). Default: 10 moves 16 ms apart.
+ * - in: how long the move takes ("in 80ms" is a flick, "in 600ms" a slow drag; 20ms to 5s). Default: 160 ms. A touch
+ *   swipe takes that time however busy the page is: its moves go out at the finger's pace, at an even speed until it
+ *   lifts, and do not wait for the page.
  *
  * Self-contained on purpose: exported specs carry this function's source verbatim (fq.swipe), so a spec swipes exactly
  * as fastqa replay does. No imports, no outside helpers. `ready` runs once the element is on the screen, just before the
@@ -61,9 +63,9 @@ export async function swipeGesture(page: any, target: any, value: string, ready?
   const distance = Math.round(Math.abs(to - from));
   if (distance < 10) throw new Error(`no room to swipe ${dir} from this element: it sits at the edge of the screen`);
   const at = (f: number) => (across ? { x: Math.round(from + (to - from) * f), y: Math.round(cross) } : { x: Math.round(cross), y: Math.round(from + (to - from) * f) });
-  // the default: 10 moves 16 ms apart. With "in": at most one move a frame, each to where the finger is at that moment
-  // of the swipe, the last one at the asked time (a browser that takes each move more slowly gets fewer moves). The
-  // time said is from putting the finger down until the browser has taken the last move.
+  // The mouse (a touch swipe has its own pace, below). The default: 10 moves 16 ms apart. With "in": at most one move a
+  // frame, each to where the pointer is at that moment of the swipe, the last one at the asked time (a browser that takes
+  // each move more slowly gets fewer moves). The time said is from pressing until the browser has taken the last move.
   let t0 = 0; let ms = 0;
   const sleep = (n: number) => new Promise((r) => setTimeout(r, Math.max(0, n)));
   const glide = async (send: (p: { x: number; y: number }) => Promise<unknown>) => {
@@ -83,17 +85,35 @@ export async function swipeGesture(page: any, target: any, value: string, ready?
     axis: across ? 'x' : 'y', from: Math.round(from), to: Math.round(to), clamped: distance < Math.round(want), partly, place,
     shift: place === undefined ? Math.round(Math.abs(from - mid)) : 0, span: Math.round(span),
   });
-  const touch = await page.evaluate(() => navigator.maxTouchPoints > 0).catch(() => false);
+  // One question to the page: has it a touch screen, and what time is it there. It is this computer's time when the
+  // browser runs here; not in a browser on another computer whose clock differs, nor on a page that keeps its own clock.
+  const asked = Date.now();
+  const seen: { touch: boolean; now: number } | undefined = await page.evaluate(() => ({ touch: navigator.maxTouchPoints > 0, now: Date.now() })).catch(() => undefined);
+  const oneClock = !!seen && seen.now >= asked - 2 && seen.now <= Date.now() + 2;
   if (ready) await ready();
-  if (touch) {
+  if (seen?.touch) {
     // Chromium only: other browsers have no touch input to drive, and are swiped with the mouse below
     const cdp = await page.context().newCDPSession(page).catch(() => undefined);
     if (cdp) {
       try {
+        // A finger does not wait for the page. The moves go out at the finger's own pace, one per 16 ms of its time as a
+        // touch screen reports them, and none waits for the page's answer to the one before: a busy page answers late,
+        // and moves that reach the browser 40 ms apart or more read as a finger that stopped before it lifted, so the
+        // swipe ends with no fling and a snap carousel springs back. Each event also carries the finger's time, so a
+        // late timer on this computer changes nothing; not when the clocks differ, as a time ahead of the browser's
+        // makes the fling start that much later. The time said is the finger's, or without one clock the time measured.
+        const total = wantMs ?? 160; const n = Math.max(1, Math.round(total / 16));
+        const answers: Promise<unknown>[] = [];
         t0 = Date.now();
-        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [at(0)] });
-        await glide((p) => cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [p] }));
-        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        const send = (type: string, touchPoints: unknown[], t: number) => {
+          const a: Promise<unknown> = cdp.send('Input.dispatchTouchEvent', { type, touchPoints, ...(oneClock ? { timestamp: (t0 + t) / 1000 } : {}) });
+          a.catch(() => {}); answers.push(a);
+        };
+        send('touchStart', [at(0)], 0);
+        for (let k = 1; k <= n; k++) { await sleep(t0 + (k * total) / n - Date.now()); send('touchMove', [at(k / n)], (k * total) / n); }
+        ms = oneClock ? total : Date.now() - t0;
+        send('touchEnd', [], total + 1);
+        await Promise.all(answers);
         return result(true);
       } finally { await cdp.detach().catch(() => {}); }
     }
@@ -110,7 +130,7 @@ export async function swipeGesture(page: any, target: any, value: string, ready?
 /** The fact line of a swipe: how far, how, how long, from where to where, and what was asked when it could not be done. */
 export function swipeLine(g: Awaited<ReturnType<typeof swipeGesture>>): string {
   let s = `swiped ${g.distance}px ${g.dir} by ${g.touch ? 'touch' : 'mouse'} in ${g.ms}ms, ${g.axis} ${g.from} → ${g.to}`;
-  if (g.wantMs !== undefined && g.ms > g.wantMs * 1.5 + 20) s += ` (asked ${g.wantMs}ms: the browser took the moves more slowly)`;
+  if (g.wantMs !== undefined && g.ms > g.wantMs * 1.5 + 20) s += ` (asked ${g.wantMs}ms: the moves took longer)`;
   if (g.partly && g.place) s += ' (the element is partly off the screen: "from" is measured on the part on it)';
   // [the side of the middle the finger went down on, the edge it starts from at most, where a longer swipe must start]
   const [side, edge, where] = ({
