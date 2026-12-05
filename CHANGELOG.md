@@ -2,7 +2,36 @@
 
 All notable changes to `fastqa-mcp`. Versions follow [semantic versioning](https://semver.org/).
 
-## 1.0.11 (unreleased)
+## 1.0.12 (unreleased)
+
+Fixes from seven test runs on practice sites and real sites. Each came from one real page and is fixed for its whole class.
+
+### Added
+
+- **A `rightclick` step.** A click with the right mouse button, found, recorded and exported like `click` (`.click({ button: 'right' })`). A headless browser shows no menu, so the step's line says what the page did: `the page handled it itself: its own menu or action, no browser menu`, or `the page did not handle it: a person gets the browser's own menu, not the page's`. `bench/steps-truth.mjs`.
+- **A control without a tag or role of its own is listed.** An element a person can click that is neither a native control nor has a role was missing from every listing: the page numbers of a common pagination component (`<a tabindex="0">`, no `href`) and an icon-only remove button (`<a class="btn">`, no `href`). Now an `<a>` without `href`, an element with `onclick` and a focusable element are listed when they are visible and show a pointer cursor of their own, unless a listed control is inside or around them: `e2 link "2"`, `e6 div "Open details"`. A step acts on them by ref and by name, and the export clicks them by a CSS selector. Listing a shop page of 2,450 elements takes as long as before (8 ms). `bench/listing-truth.mjs`.
+- **A new order is shown.** When the same lines stand in another order after an act (a sort, a drag that reorders, a list that rotates), the result said `(no visible changes)`. It now gives the lines in their new order, from the first that moved to the last, at most 20: `order changed, now:` followed by `~ e37 link "Bowl"` for a line that was there before and `+ e38 link "Fork"` for a new one.
+- **What lies on top of a long page is listed.** A listing stops after 250 lines in document order, and a consent dialog at the end of a long page, or in a frame, was not in it at all. When the listing is cut, an open dialog and a frame over the middle of the screen are now listed after the cut, in at most 40 lines: `… (truncated; the dialog on top is listed; use snapshot with root=<css> to scope)`.
+- **`expect_value` reads a checkbox, a switch and a progress bar.** It states the value a person sees: `"checked"` or `"unchecked"` for a checkbox, a radio button and a switch, the number of a progress bar, `<progress>` or `<meter>`, and the text of an editable element that is not an input. It called `inputValue` on all of them, so a checkbox read `"on"` and a progress bar read `""` until the wait ran out. An element that is no field is refused at once: `"css=.total" is not a field and has no value: expect_text checks its text`. The exported spec asserts the same (`toBeChecked()`, `toHaveAttribute('aria-valuenow', …)`).
+
+### Changed
+
+- **A swipe works on a page that a phone draws smaller than it is laid out.** A page with `initial-scale=0.5`, or with no viewport tag, is laid out wider than the screen. The swipe took the screen in device pixels and the element's box in page pixels, so an element in view was refused: "the element is not on the screen". The screen is now read in the page's own pixels, and the line says so: `swiped 390px left by touch in 160ms, x 590 → 200 (in page pixels: the screen shows this page at 50%)`. A page shown at 100% swipes as before. `bench/motion.mjs`.
+- **A screenshot no longer takes a phone's touch screen away.** After a screenshot of the whole page, or of an element larger than the screen, Chromium left the session without touch: the page read no touch points and a fine pointer, later swipes went by mouse, and a reload did not bring it back. Touch is now given back right after such a screenshot (one message to the browser, no wait). `bench/screenshot-path.mjs`.
+- **A swipe that moved something says so first.** The line of a carousel that moves by a transform, or of a slider, began with "nothing scrolled", which read as a failure. It now begins with what changed: `div.layer (inside the element) changed its box: x 0 → -120; no scroll position changed (checked the page)`. Every such line is shorter than before. A swipe that changed nothing keeps its full sentence.
+- **`from 50% of it` is accepted**, as the swipe grammar in the `act` description writes it.
+- **A dialog's line says what happened to it, once.** An accepted prompt was reported as `prompt "Enter a value (accepted as armed)" was dismissed`. It is now `prompt "Enter a value" was accepted as armed`; the page's message and FastQA's words about it are kept apart.
+- **A selector that cannot be read fails at once and says so.** `css=.a, css=.b` or `css=div[` waited the full time and was then reported as "No visible element matches", which for `expect_visible` is a false "not there". Now: `invalid selector "css=.a, css=.b": the CSS cannot be read at "=" (write css= once: css=.a, .b)`.
+- **`expect_text` reads white space as a person does.** A line break, a tab or a run of spaces is one space, in all three forms of the step. "Shopping cart (1)" was not found in a text with a line break before "(1)", and `expect_no_text` passed on it.
+- **A loose match is named.** A text target that no element matches exactly is still found by a name that contains it, in any letter case. The step now says what it took: `✓ expect_visible "EN" → button "Open chat" (not an exact match)`. An exact match adds nothing to the line.
+- **A value given to a step that reads none is refused.** `click` with the value "right" did a left click and passed. `click`, `dblclick`, `rightclick`, `hover`, `check` and `uncheck` now refuse a value: `"click" takes no value: a right-click is the step "rightclick"; nothing was done`. A saved flow still replays as it was recorded.
+- **`goto` to the address that is already open loads the page again, also with a `#`.** Chromium takes such a `goto` as a move within the document when the address has a `#`, so an app that routes by the part after `#` kept its state (a filter, a later page of a list) while the step said `✓ goto`. It is now loaded again, as an address without `#` always was. A `goto` that changes only the part after `#` says: `only the part after # changed: a move within the page, not loaded again`. A page that came from a form submission is not loaded again.
+- **The `act` description gives the forms of the `dialog` value** (`"accept"`, `"dismiss"` or `"accept:<answer>"`): 50 characters.
+- **A line that came back is listed.** The folded listing hid every line the session had shown before. After a sort or a filter, items shown some calls earlier came back and were folded into "lines as listed before", so the agent could not see what was on the page. On the same page a line is now folded only when it was also in the previous listing of that page. A new page still folds what the session showed (a site's header and footer).
+- **A short repeated line keeps its place in the full-text listing.** `snapshot {mode:"full"}` listed a text once, so three products at the same price showed one price. A text of up to 40 characters is now listed every time it occurs; a longer repeated text is still listed once. A category page of 24 products grows from 113 to 203 lines in this mode.
+- **The first clean `QA:` line of a session says what it covers:** `QA: clean (no failed request to the site, no JS or console error) · 12 requests observed`. Later clean lines are as before.
+
+## 1.0.11 (2026-12-05)
 
 ### Added
 
