@@ -4,6 +4,7 @@
 // one per case; a second server on another port serves the cross-origin stylesheet.
 import http from 'node:http';
 import { connect, suite } from './lib.mjs';
+import { motionLine } from '../dist/motion.js';
 
 const shell = (title, body, { style = '', head = '', script = '' } = {}) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title>
 ${style ? `<style>${style}</style>` : ''}${head}</head><body><h1>${title}</h1>
@@ -172,6 +173,12 @@ out = await open('/raf');
 expectLine('a script that moves a dot on every frame: the settle saw it', out,
   `${NONE} 1 stylesheet and matchMedia calls); ${MOVING} 1 element a script keeps changing (div.dot)`);
 has('…and the busy line names the element', out, /↳ busy page: .*div\.dot/);
+// many movers of one kind (the paths of a drawn map): the name is given once with its count, not three times over
+{
+  const audit = { rules: 0, sheets: 1, mm: { queries: 0, early: true }, moving: [{ kind: 'css', n: 4, names: ['span.dot', 'span.dot', 'i.ring'] }] };
+  const got = motionLine(audit, { n: 75, names: ['path', 'path', 'path'] });
+  check('equal names are given once with their count', got === `${NONE} 1 stylesheet and matchMedia calls); ${MOVING} 4 endless CSS animations (span.dot ×2, i.ring and 1 more), 75 elements a script keeps changing (path ×3 and 72 more)`, got);
+}
 expectLine('a muted video that plays by itself and loops', await open('/video'),
   `${NONE} 0 stylesheets and matchMedia calls); ${MOVING} 1 playing video (video.promo)`);
 expectLine('a canvas and a GIF cannot be seen: said as not checked', await open('/canvas'),

@@ -210,7 +210,16 @@ export function motionAuditInPage(a) {
     };
 }
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-const named = (names, n) => (names.length ? ` (${names.join(', ')}${n > names.length ? ` and ${n - names.length} more` : ''})` : '');
+/** " (a, b ×2 and 4 more)": the names given, equal ones as one with their count, then how many of the n have no name here */
+const named = (names, n) => {
+    if (!names.length)
+        return '';
+    const count = new Map();
+    for (const x of names)
+        count.set(x, (count.get(x) ?? 0) + 1);
+    const shown = [...count].map(([x, k]) => (k > 1 ? `${x} ×${k}` : x)).join(', ');
+    return ` (${shown}${n > names.length ? ` and ${n - names.length} more` : ''})`;
+};
 const KIND = {
     css: ['endless CSS animation', 'endless CSS animations'], web: ['endless Web Animation', 'endless Web Animations'],
     svg: ['endless SVG animation', 'endless SVG animations'], video: ['playing video', 'playing videos'], long: ['animation with over 5 s left', 'animations with over 5 s left'],

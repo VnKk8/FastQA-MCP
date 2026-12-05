@@ -274,7 +274,15 @@ has('a pointer-event sheet answers a touch swipe too (distance as a share of the
   // a carousel as wide as the phone's screen (390 px): from its middle there are only 194 px to the left edge
   out = await swipe('/motion/snap', phone, 'Trail 1', 'left 300');
   has('a swipe cut short by the screen edge says what was asked and what was done', out,
-    /↳ swiped 194px left by touch in \d+ms, x 195 → 1: asked 300px, moved 194px: the end point stays on the screen \(start nearer the other edge: "from right"\)/);
+    /↳ swiped 194px left by touch in \d+ms, x 195 → 1: asked 300px, moved 194px: the end point stays on the screen \(all 300px fit from the other edge: "left 300 from right"\)/);
+  // the value it offers is the one to send: with the time that was asked, and no more than fits from that edge
+  out = await swipe('/motion/snap', phone, 'Trail 1', 'left 300 in 200ms');
+  has('…and the value it offers keeps the time that was asked', out, '(all 300px fit from the other edge: "left 300 from right in 200ms")');
+  out = await swipe('/motion/snap', phone, 'Trail 1', 'left 380');
+  has('a swipe longer than the screen has room for is offered what fits', out, 'asked 380px, moved 194px: the end point stays on the screen (350px fit from the other edge: "left 350 from right")');
+  out = await swipe('/motion/snap', phone, 'Trail 1', 'left 350 from right');
+  has('…and that value swipes all of it', out, /↳ swiped 350px left by touch in \d+ms, x 351 → 1\n/);
+  lacks('…with nothing left to ask for', out, 'asked 350px');
   out = await swipe('/motion/snap', phone, 'Trail 1', 'left 300 from right');
   has('"from right": the finger goes down near the right edge and the whole 300 px are swiped', out, /↳ swiped 300px left by touch in \d+ms, x 351 → 51\n/);
   has('…and the carousel that scrolled is named, with its offsets', out, /↳ scrolled: "Trail cards" scrollLeft 0 → [1-9]\d*\n/);

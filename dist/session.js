@@ -618,6 +618,8 @@ export class Session {
     /** what was said busy in this browser session: the page (URL without hash) with each element named, kept apart by a space */
     busySaid = new Set();
     busySaidIn;
+    /** which of the two cost sentences of the busy line this session has given in full: true = left out of waits, false = holds every wait */
+    busyExplained = new Set();
     /**
      * A page a script keeps changing (an animation that sets a style on every frame) never pauses, so a wait on it runs
      * to its cap until the mover is known and left out (see domSettleInPage); on a slow phone that work also runs during
@@ -661,10 +663,15 @@ export class Session {
             ? `a script keeps changing ${who[lead]} (${top.n}×)${more > 0 ? ` and ${n(more, 'more element')}` : ''}`
             : `${n(d.els ?? 0, 'element')} changed ${n(d.changes ?? 0, 'time')} in all${d.most ? ` (${d.most.els < (d.els ?? 0) ? 'mostly ' : ''}${who[0]})` : ''}`;
         // steady attributes only (an animation): later waits leave them out. Text or content that keeps changing still holds every wait
-        const cost = d.apart && d.apart === d.movers
-            ? 'Once they have gone on for a second with no action, waits here leave these changes out and last the full settle only when nothing else changes;'
-            : 'Every action here waits the full settle, and';
-        return `\n↳ busy page: the page changed for ${d.ms}ms without an 80 ms pause: ${what}. ${cost} on a slow device this work competes with scrolling and transitions`;
+        const left = !!d.apart && d.apart === d.movers;
+        // what it costs is explained once for each of the two cases; an app with a mover in every view gets the line many
+        // times, and from the second time on it only says which case this is
+        const first = !this.busyExplained.has(left);
+        this.busyExplained.add(left);
+        const cost = left
+            ? (first ? 'Once they have gone on for a second with no action, waits here leave these changes out and last the full settle only when nothing else changes;' : 'Waits leave these changes out, as before')
+            : (first ? 'Every action here waits the full settle, and' : 'Every action here waits the full settle');
+        return `\n↳ busy page: the page changed for ${d.ms}ms without an 80 ms pause: ${what}. ${cost}${first ? ' on a slow device this work competes with scrolling and transitions' : ''}`;
     }
     async snapshot(mode = 'interactive', root, max = Number(env.FASTQA_MAX_LINES || 250)) {
         const page = this.page;

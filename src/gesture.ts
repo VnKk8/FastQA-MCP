@@ -17,7 +17,7 @@
  * finger goes down (fastqa reads what may move then; specs pass nothing).
  */
 export async function swipeGesture(page: any, target: any, value: string, ready?: () => Promise<void>): Promise<{
-  dir: string; distance: number; asked: number; half: boolean; touch: boolean; ms: number; wantMs?: number;
+  dir: string; distance: number; asked: number; room: number; half: boolean; touch: boolean; ms: number; wantMs?: number;
   axis: string; from: number; to: number; clamped: boolean; partly: boolean; place?: string;
 }> {
   const m = /^\s*(up|down|left|right)(?:\s+(\d+(?:\.\d+)?)\s*(px|%)?)?(?:\s+from\s+(left|right|top|bottom|middle|\d+(?:\.\d+)?\s*%))?(?:\s+in\s+(\d+(?:\.\d+)?)\s*(ms|s)?)?\s*$/i.exec(value || '');
@@ -67,8 +67,12 @@ export async function swipeGesture(page: any, target: any, value: string, ready?
       if (f >= 1) { ms = Date.now() - t0; break; }
     }
   };
+  // how far the same swipe could go with the finger put down near the edge it moves away from ("from right" for a
+  // swipe left): what the result offers when the end point cut this one short
+  const far = Math.max(lo + 1, Math.min(hi - 1, lo + (hi - lo) * (sign < 0 ? 0.9 : 0.1)));
+  const room = Math.round(sign < 0 ? far - 1 : span - 1 - far);
   const result = (touch: boolean) => ({
-    dir, distance, asked: Math.round(want), half: m[2] === undefined, touch, ms, wantMs,
+    dir, distance, asked: Math.round(want), room, half: m[2] === undefined, touch, ms, wantMs,
     axis: across ? 'x' : 'y', from: Math.round(from), to: Math.round(to), clamped: distance < Math.round(want), partly, place,
   });
   const touch = await page.evaluate(() => navigator.maxTouchPoints > 0).catch(() => false);
@@ -103,7 +107,13 @@ export function swipeLine(g: Awaited<ReturnType<typeof swipeGesture>>): string {
   if (g.clamped) {
     const other = ({ left: 'right', right: 'left', up: 'bottom', down: 'top' } as Record<string, string>)[g.dir];
     s += `: asked ${g.half ? 'half the screen, ' : ''}${g.asked}px, moved ${g.distance}px: the end point stays on the screen`;
-    if (!g.place) s += ` (start nearer the other edge: "from ${other}")`;
+    // the value to send next, ready to copy: a hint that only names the option was read and not acted on
+    if (!g.place) {
+      const again = (px: number) => `"${g.dir} ${px} from ${other}${g.wantMs !== undefined ? ` in ${g.wantMs}ms` : ''}"`;
+      s += g.room >= g.asked ? ` (all ${g.asked}px fit from the other edge: ${again(g.asked)})`
+        : g.room > g.distance ? ` (${g.room}px fit from the other edge: ${again(g.room)})`
+        : ' (no more fits from the other edge of this element either)';
+    }
   }
   return s;
 }

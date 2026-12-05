@@ -246,9 +246,14 @@ const click = (target) => ({ do: 'click', target });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const SLOW = 'on a slow device this work competes with scrolling and transitions';
 /** text or content that keeps changing, or nobody steady: every wait is held up */
-const FULL = `Every action here waits the full settle, and ${SLOW}`;
+const FULL_FIRST = `Every action here waits the full settle, and ${SLOW}`;
+const FULL_AGAIN = 'Every action here waits the full settle';
+const FULL = `(${FULL_FIRST}|${FULL_AGAIN})`;
 /** an attribute that keeps changing (an animation): later waits leave it out */
-const LEFT = `Once they have gone on for a second with no action, waits here leave these changes out and last the full settle only when nothing else changes; ${SLOW}`;
+const LEFT_FIRST = `Once they have gone on for a second with no action, waits here leave these changes out and last the full settle only when nothing else changes; ${SLOW}`;
+const LEFT_AGAIN = 'Waits leave these changes out, as before';
+// what it costs is explained the first time a session meets each case; later lines only name the case
+const LEFT = `(${LEFT_FIRST}|${LEFT_AGAIN})`;
 /** the whole line, with who keeps changing as a pattern */
 const line = (who) => new RegExp(`^↳ busy page: the page changed for \\d+ms without an 80 ms pause: ${who}$`);
 const named = (what, more = '', cost = FULL) => `a script keeps changing ${what} \\(\\d+×\\)${more}\\. ${cost}`;
@@ -274,11 +279,14 @@ async function saidOnOpen(name, p, who) {
 
 // ---------------------------------------------------------------- 1. the forms a page that never pauses takes
 await saidOnOpen('80 map markers moved on every frame', '/map', moved('transform of g\\.hiker', ' and 79 more elements'));
+check('the first line about movers that waits leave out says in full what that means', (lines[0] ?? '').endsWith(`. ${LEFT_FIRST}`), lines[0]);
 await saidOnOpen('the same map when every frame takes 150 ms', '/map?work=150', either('transform of g\\.hiker'));
 await saidOnOpen('100 dots that each move once in two seconds: nobody to name, so the count', '/dots', counted('cx of circle\\.parcel'));
 await saidOnOpen('a stopwatch whose text changes', '/stopwatch', named('text of span#elapsed'));
 await saidOnOpen('a live feed that gets a row every 30 ms', '/feed', named('content of ul#feed'));
+check('a later line about changes that hold every wait only names the case', (lines[0] ?? '').endsWith(`). ${FULL_AGAIN}`), lines[0]);
 await saidOnOpen('a spinner drawn by changing an attribute', '/spinner', moved('stroke-dashoffset of circle\\.spin'));
+check('…and so does a later line about movers that waits leave out', (lines[0] ?? '').endsWith(`). ${LEFT_AGAIN}`), lines[0]);
 
 // ---------------------------------------------------------------- 2. the same map on a CPU four times slower
 {
