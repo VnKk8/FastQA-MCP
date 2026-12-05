@@ -30,6 +30,12 @@ export function explain(f, describe) {
             return write
                 ? { relation, impact: `${call} got no response (network, CORS or blocked request); whether the server received it is unknown`, next: `read the error in ${ev()}; do not send it again to find out, check the resulting state instead` }
                 : { relation, impact: `${call} got no response (network, CORS or blocked request); the page may lack its data`, next: `read the error in ${ev()}` };
+        case 'NET-UNPARSED':
+            // the fact is in the finding: the status said success and the page could not read the answer. Why, and what the
+            // person sees, are not known. A parse error the page catches leaves the console clean (see explainFinding).
+            return write
+                ? { relation, impact: `the page got no usable answer from ${call} although its status says success: often an error page, a sign-in page or a bot check in place of the data; whether the server did the work is unknown`, next: `check the resulting state (what it should have saved or sent) ${noResubmit}` }
+                : { relation, impact: `the page got no data from ${call} although its status says success: often an error page, a sign-in page or a bot check in place of the data (not verified)`, next: 'check in a snapshot whether the part of the page that needs this data shows it (a snapshot reads the page, not the server)' };
         case 'JS-EXCEPTION':
             return { relation, impact: 'an uncaught error can stop a handler half way; the feature may not have completed (not verified)', next: `check that the feature still did what it should, and read the stack in ${ev()}` };
         case 'CONSOLE-ERROR':

@@ -5,15 +5,22 @@ import { dismissCookies, describeOutcome, COOKIE_CHOICES, COOKIE_WAIT_MS, COOKIE
 import { prepareUpload, accepts, sendAsBytes, asBytes } from './upload.js';
 import { judgeBackend, judgeUi, permissionText, operationOf } from './permissions.js';
 import { looksLikeSelector } from './util/selector.js';
-import { swipeGesture } from './gesture.js';
+import { swipeGesture, swipeLine, movedBefore, movedAfter, movedLine } from './gesture.js';
+import { pointerAct } from './moving.js';
 /** How long an upload step waits for the file picker once its click on an element that is not a file input has landed. */
 const CHOOSER_WAIT_MS = 2000;
+/** The longest a plain wait (no target) lasts. */
+const WAIT_CAP_MS = 10000;
+/** What a step of the click family did, for the fact that it was done on a moving control. */
+const ACTED = { click: 'clicked', dblclick: 'double-clicked', hover: 'hovered', check: 'checked', uncheck: 'unchecked' };
 export const STEP_KINDS = [
     'goto', 'click', 'dblclick', 'hover', 'fill', 'type', 'press', 'select', 'check', 'uncheck', 'wait', 'cookies', 'upload', 'dialog', 'swipe', 'back',
     'expect_text', 'expect_no_text', 'expect_url', 'expect_title', 'expect_value',
     'expect_visible', 'expect_hidden', 'expect_enabled', 'expect_disabled', 'expect_count',
     'expect_request', 'expect_no_errors', 'expect_accessible', 'expect_permission',
 ];
+/** How long a swipe's effect (a snap, a transition) is waited for once the step settled, before it is read anyway. */
+const MOVED_CAP_MS = 1000;
 const q = JSON.stringify;
 /** Steps that search their target (or, for expect_text, the text) inside a `within` container. */
 const WITHIN_STEPS = /^(click|dblclick|hover|swipe|check|uncheck|fill|type|select|press|wait|expect_text|expect_no_text|expect_value|expect_visible|expect_hidden|expect_enabled|expect_disabled)$/;
@@ -95,6 +102,7 @@ export async function runStep(session, s, tmpl) {
     let recorded = { ...s };
     let note = '';
     const facts = [];
+    let after;
     let target; // the element the step acted on, to explain a failure
     // the container limit and the recorded identity go with every target lookup, and back into the recording
     const opt = { within: s.within, identity: s.id };
@@ -153,24 +161,37 @@ export async function runStep(session, s, tmpl) {
             case 'uncheck': {
                 const r = await session.resolve(need(s, 'target'), 'click', timeout, s.frame, opt);
                 target = r.loc;
-                if (s.do === 'click')
-                    await r.loc.click({ timeout });
-                if (s.do === 'dblclick')
-                    await r.loc.dblclick({ timeout });
-                if (s.do === 'hover')
-                    await r.loc.hover({ timeout });
-                if (s.do === 'check')
-                    await r.loc.check({ timeout });
-                if (s.do === 'uncheck')
-                    await r.loc.uncheck({ timeout });
-                recorded = { ...s, target: r.record, frame: r.frame, ...keep(r), code: `await ${r.code}.${s.do}();` };
+                // Playwright's own act, unless the control never holds still and stays over one spot: then it is acted on while it
+                // moves, and the step says so (see moving.ts). A recording of that keeps the same code, for replay and export alike.
+                const moving = (await pointerAct(r.loc, s.do, timeout)).moving;
+                if (moving) {
+                    facts.push(`${ACTED[s.do]} while it was moving (${moving.endless ? `an animation that never ends moves it about ${moving.px}px`
+                        : `it moves about ${moving.px}px and did not hold still in the ${timeout} ms the ${s.do} waited`})`);
+                }
+                recorded = { ...s, target: r.record, frame: r.frame, ...keep(r), code: moving ? `await fq.act(${r.code}, ${q(s.do)}${s.timeout !== undefined ? `, ${timeout}` : ''});` : `await ${r.code}.${s.do}();` };
                 break;
             }
             case 'swipe': {
                 const r = await session.resolve(need(s, 'target'), 'click', timeout, s.frame, opt);
                 target = r.loc;
-                const g = await swipeGesture(page, r.loc, s.value ?? '');
-                facts.push(`swiped ${g.distance}px ${g.dir} by ${g.touch ? 'touch' : 'mouse'}`);
+                // what the swipe may move is read in the page just before the finger goes down, and again once the step settled
+                let st;
+                const ready = async () => { st = await r.loc.evaluateHandle(movedBefore).catch(() => undefined); };
+                const g = await swipeGesture(page, r.loc, s.value ?? '', ready).catch((e) => { st?.dispose().catch(() => { }); throw e; });
+                facts.push(swipeLine(g));
+                after = async (want) => {
+                    if (!st)
+                        return want ? 'what the swipe moved was not checked: the page could not be read before it' : undefined;
+                    try {
+                        return want ? movedLine(await st.evaluate(movedAfter, MOVED_CAP_MS), MOVED_CAP_MS) : undefined;
+                    }
+                    catch (e) {
+                        return `what the swipe moved was not checked: ${String(e?.message || e).split('\n')[0]}`;
+                    }
+                    finally {
+                        st.dispose().catch(() => { });
+                    }
+                };
                 recorded = { ...s, target: r.record, frame: r.frame, ...keep(r), code: `await fq.swipe(${r.code}, ${V(s.value ?? '')});` };
                 break;
             }
@@ -276,8 +297,12 @@ export async function runStep(session, s, tmpl) {
                     recorded = { ...s, target: r.record, frame: r.frame, ...keep(r), code: `await ${r.code}.waitFor();` };
                 }
                 else {
-                    const ms = Math.min(Number(s.value || 500), 10000);
+                    const asked = Number(s.value || 500);
+                    const ms = Math.min(asked, WAIT_CAP_MS);
                     await sleep(ms);
+                    // a longer wait is cut short: said, so that the time that was not waited is not taken for waited
+                    if (asked > WAIT_CAP_MS)
+                        facts.push(`waited ${ms} ms: a wait is capped at ${WAIT_CAP_MS / 1000} s (asked ${asked})`);
                     recorded.code = `await page.waitForTimeout(${ms});`;
                 }
                 break;
@@ -628,7 +653,7 @@ export async function runStep(session, s, tmpl) {
         }
         if (recorded && tmpl?.value !== undefined && s.do !== 'dialog')
             recorded.value = tmpl.value;
-        return { ok: true, ms: Date.now() - t0, line: `✓ ${label}${note ? ' — ' + note : ''} (${Date.now() - t0}ms)`, recorded, facts };
+        return { ok: true, ms: Date.now() - t0, line: `✓ ${label}${note ? ' — ' + note : ''} (${Date.now() - t0}ms)`, recorded, facts, after };
     }
     catch (e) {
         const full = String(e?.message || e);
@@ -663,7 +688,8 @@ async function explain(full, s, target) {
     const cover = /(<[a-z][^>]{0,200}>)[^\n]*?intercepts pointer events/i.exec(full);
     if (cover)
         return [`${who} is covered by ${cover[1].replace(/<\/[a-z]+>$/i, '')}`];
-    // a control an animation keeps moving (a bobbing call-to-action): Playwright waits for two still frames, which never come
+    // a control that keeps moving and does not stay over one spot (a slider, a marquee tape): Playwright waits for two
+    // still frames, which never come. One that stays over one spot is acted on while it moves (moving.ts).
     if (/element is not stable/.test(full)) {
         // a press finds a control by its ref (by name it looks for fields): the ref the snapshot gave it, when it has one
         const ref = /^e\d+$/.test(s.target ?? '') ? s.target : await target?.getAttribute('data-fq', { timeout: 300 }).catch(() => null);

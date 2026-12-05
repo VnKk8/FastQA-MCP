@@ -96,6 +96,11 @@ export async function runBatch(session, steps, o) {
                 }
                 else if (r.ok && INTERACTIVE.test(step.do))
                     unsettled = true; // fill, type, hover…: the page may still react (a debounced save)
+                if (r.after) {
+                    const m = await r.after(!!o.facts);
+                    if (m)
+                        facts[i].push(FACT + m);
+                } // swipe: what it moved
                 if (framedPage && r.ok && framedPage === session.page && session.cpu) {
                     const left = executedAt + FRAMES_MIN_MS - Date.now();
                     const f = await framedPage.evaluate(framesRead, { minMs: left, capMs: Math.max(left, FRAMES_CAP_MS - (Date.now() - executedAt)) }).catch(() => undefined);

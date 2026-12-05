@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { Session, type RecordedStep } from './session.js';
+import { Session, DEFAULT_TIMEOUT, type RecordedStep } from './session.js';
 import { runBatch, finalize } from './exec.js';
 import { FLOW_DIR, safe, rel, writeAtomic, writeNew, pruneScreenshots } from './dirs.js';
 import { redactor, Redactor } from './privacy/redact.js';
@@ -8,6 +8,7 @@ import { exportBundle } from './services.js';
 import { findConsentButton, COOKIE_WAIT_MS } from './cookies.js';
 import { uploadFiles, UPLOAD_MAX_BYTES } from './upload.js';
 import { swipeGesture } from './gesture.js';
+import { pointerAct } from './moving.js';
 import type { Mode } from './config.js';
 import type { Observer } from './observation/observer.js';
 import type { Finding } from './observation/types.js';
@@ -258,12 +259,26 @@ const uploadHelper = () => `    /** file upload: a file input gets the files; an
  * fastqa replay does (touch input on a touch screen in Chromium, the mouse otherwise). Only added to specs of flows that
  * use the step.
  */
-const swipeHelper = () => `    /** swipe from the middle of an element: "up", "down 300", "left 40%" */
+const swipeHelper = () => `    /** swipe on an element: "up", "down 300", "left 40%", "left 300 from right", "up 200 in 600ms" */
     async swipe(target: import('@playwright/test').Locator, value: string) {
       const gesture: any = ${swipeGesture.toString()};
       await gesture(page, target, value);
     },
 `;
+
+/**
+ * The click family for exported specs, for a step recorded on a control that never holds still: the source of
+ * pointerAct, verbatim, so a spec acts on it exactly as fastqa replay does (a plain Playwright click would wait until it
+ * holds still, and time out). Only added to specs of flows that have such a step.
+ */
+const actHelper = () => `    /** click, dblclick, hover, check or uncheck on a control that never holds still */
+    async act(target: import('@playwright/test').Locator, kind: string, timeout = ${DEFAULT_TIMEOUT}) {
+      const act: any = ${pointerAct.toString()};
+      await act(target, kind, timeout);
+    },
+`;
+/** A step recorded on a moving control: its code calls the helper above. */
+const usesAct = (s: RecordedStep) => /^await fq\.act\(/.test(s.code ?? '');
 
 const HELPER = `
 // ---- fastqa helpers: the same checks fastqa replay runs, over everything since the test started -----------------
@@ -358,10 +373,12 @@ export async function exportFlow(name: string, strict = false, r: Redactor = red
   if (strict && parity.unsupported.length) {
     throw new Error(`Export refused (strict): ${parity.unsupported.length} step(s) cannot be exported faithfully — ` + parity.unsupported.map((u) => `step ${u.step} ${u.do} (${u.reason})`).join('; '));
   }
-  const needsHelper = flow.steps.some((s) => HELPER_STEPS.has(s.do));
+  const acts = flow.steps.some(usesAct);
+  const needsHelper = acts || flow.steps.some((s) => HELPER_STEPS.has(s.do));
   // the cookies, upload and swipe methods go in as the last members of the helper object, only when the flow uses them
   const extra = (flow.steps.some((s) => s.do === 'cookies') ? cookiesHelper() : '') + (flow.steps.some((s) => s.do === 'upload') ? uploadHelper() : '')
-    + (flow.steps.some((s) => s.do === 'swipe') ? swipeHelper() : '');
+    + (flow.steps.some((s) => s.do === 'swipe') ? swipeHelper() : '')
+    + (acts ? actHelper() : '');
   const helper = extra ? HELPER.replace(/\n  \};\n\}\n$/, () => `\n${extra}  };\n}\n`) : HELPER;
   const code = r.knownOnly(`import { test, expect } from '@playwright/test';
 

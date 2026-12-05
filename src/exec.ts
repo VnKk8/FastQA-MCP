@@ -127,6 +127,7 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
         // the settle belongs to the action: requests it triggers are attributed while it runs
         if (r.ok && SETTLE_AFTER.test(step.do)) { await session.settle(o.settleMs ?? 1500, stepStart); unsettled = false; }
         else if (r.ok && INTERACTIVE.test(step.do)) unsettled = true; // fill, type, hover…: the page may still react (a debounced save)
+        if (r.after) { const m = await r.after(!!o.facts); if (m) facts[i].push(FACT + m); } // swipe: what it moved
         if (framedPage && r.ok && framedPage === session.page && session.cpu) {
           const left = executedAt + FRAMES_MIN_MS - Date.now();
           const f = await framedPage.evaluate(framesRead, { minMs: left, capMs: Math.max(left, FRAMES_CAP_MS - (Date.now() - executedAt)) }).catch(() => undefined);

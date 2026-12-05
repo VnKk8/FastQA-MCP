@@ -21,21 +21,172 @@ const act = (steps, extra = {}) => s.call('act', { steps, ...extra });
 let out;
 
 // ---------------------------------------------------------------- 1. a control that never holds still
+// (a plain wait over its cap takes 10 s: it runs beside this section, in its own session, and is checked at its end)
+const capped = (async () => {
+  const c = await connect({ prefix: 'fq-motion-wait-' });
+  await c.call('open', { url: `${base}/motion/calm` });
+  const long = await c.call('act', { steps: [{ do: 'wait', value: '15000' }] });
+  const short = await c.call('act', { steps: [{ do: 'wait', value: '50' }] });
+  await c.close();
+  return { long, short };
+})();
+const MOVING = 'while it was moving \\(an animation that never ends moves it about';
+const stepMs = (o, label) => Number(new RegExp(`✓ ${label}[^\\n]*\\((\\d+)ms\\)`).exec(o)?.[1] ?? NaN);
+// a click that must not land: the click (a failed action ends its batch), then that nothing on the page says it was clicked
+const refused = async (target, said, run = act) => [await run([{ do: 'click', target, timeout: 1500 }]), await run([{ do: 'expect_no_text', value: said, timeout: 300 }])].join('\n');
+
+// a bob (a CSS animation that repeats for ever): clicked while it moves, and said
 await open('/motion/wobble');
-out = await act([{ do: 'click', target: 'Pick a zone', timeout: 1500 }]);
-has('a click on a control that keeps moving fails, and says why', out,
-  /✗ click "Pick a zone" — Timeout 1500ms exceeded/, /↳ "Pick a zone" kept moving \(an animation\): a click waits until it holds still, which it never did\. press "Enter" on e\d+ clicks it by keyboard/);
-lacks('…it is not called covered', out, 'is covered by');
-const ref = /press "Enter" on (e\d+)/.exec(out)?.[1];
-check('…the ref it names is the moving button', !!ref && new RegExp(`${ref} button "Pick a zone"`).test(out), out);
-out = await act([{ do: 'press', target: ref ?? 'e0', value: 'Enter' }, { do: 'expect_text', value: 'Zones open' }]);
-has('…and the keyboard way the fact points to works', out, 'PASSED 2/2');
-out = await act([{ do: 'hover', target: 'Pick a zone', timeout: 1000 }]);
-has('a hover on it says why too, without the keyboard hint', out, /↳ "Pick a zone" kept moving \(an animation\): a hover waits until it holds still, which it never did\n/);
-lacks('…a hover has no keyboard way', out, 'press "Enter"');
+out = await act([{ do: 'click', target: 'Pick a zone' }, { do: 'expect_text', value: 'Zones open' }]);
+has('a click on a control that bobs for ever lands, and says it was moving', out,
+  'PASSED 2/2', new RegExp(`✓ click "Pick a zone" \\(\\d+ms\\)\\n  ↳ clicked ${MOVING} 1[0-2]px\\)`));
+check('…promptly: one turn of its animation is watched, not the whole 5 s a click waits', stepMs(out, 'click "Pick a zone"') < 2500, out);
+lacks('…it is not called covered, and it did not fail', out, 'is covered by', 'kept moving');
+out = await act([{ do: 'hover', target: 'Pick a zone' }]);
+has('a hover on it lands too', out, new RegExp(`✓ hover "Pick a zone" \\(\\d+ms\\)\\n  ↳ hovered ${MOVING}`));
 out = await act([{ do: 'click', target: 'Still button' }, { do: 'expect_text', value: 'Still clicked' }]);
 has('a control that stands still is clicked as before', out, 'PASSED 2/2');
-lacks('…without a word about moving', out, 'kept moving');
+lacks('…without a word about moving', out, 'moving');
+
+// other movement that never ends and stays over one spot
+await open('/motion/moves');
+for (const [name, how] of [['Pulse button', 'its box grows and shrinks'], ['Turn button', 'it turns'], ['Shake button', 'it shakes'], ['Carried button', 'its parent carries the animation']]) {
+  out = await act([{ do: 'click', target: name }, { do: 'expect_text', value: `${name} clicked` }]);
+  has(`${how}: clicked while it moves`, out, 'PASSED 2/2', new RegExp(`✓ click "${name}" \\(\\d+ms\\)\\n  ↳ clicked ${MOVING} \\d+px\\)`));
+}
+out = await act([{ do: 'click', target: 'Shimmer button' }, { do: 'expect_text', value: 'Shimmer button clicked' }]);
+has('a shimmer on its parent moves nothing: clicked as a still control', out, 'PASSED 2/2');
+lacks('…without a word about moving', out, 'moving');
+check('…and without watching it first (a watch of its 1 s animation would take over a second)', stepMs(out, 'click "Shimmer button"') < 800, out);
+
+// movement that travels is not clicked this way: the failure and its explanation are as before
+out = await open('/motion/far');
+out += await act([{ do: 'click', target: 'Slide button', timeout: 1500 }]);
+has('a control that slides far back and forth is not clicked: the click fails, and says why', out,
+  /✗ click "Slide button" — Timeout 1500ms exceeded/, /↳ "Slide button" kept moving \(an animation\): a click waits until it holds still, which it never did\. press "Enter" on e\d+ clicks it by keyboard/);
+lacks('…it is not called covered, and nothing was clicked', out, 'is covered by', 'Slide button clicked');
+const ref = /press "Enter" on (e\d+)/.exec(out)?.[1];
+check('…the ref it names is the moving button', !!ref && new RegExp(`${ref} button "Slide button"`).test(out), out);
+out = await act([{ do: 'press', target: ref ?? 'e0', value: 'Enter' }, { do: 'expect_text', value: 'Slide button clicked' }]);
+has('…and the keyboard way the fact points to works', out, 'PASSED 2/2');
+out = await act([{ do: 'hover', target: 'Slide button', timeout: 1000 }]);
+has('a hover on it says why too, without the keyboard hint', out, /↳ "Slide button" kept moving \(an animation\): a hover waits until it holds still, which it never did\n/);
+lacks('…a hover has no keyboard way', out, 'press "Enter"');
+out = await refused('Marquee button', 'Marquee button clicked');
+has('a control on a marquee tape is not clicked', out, /✗ click "Marquee button" — Timeout 1500ms exceeded/, '"Marquee button" kept moving', '✓ expect_no_text "Marquee button clicked"');
+// the rule is the control's own size: the same 14 px of travel leaves a 16 px icon no spot it always covers, a 200 px button plenty
+out = await refused('Far icon', 'Far icon clicked');
+has('a 16 px icon that moves 14 px is not clicked', out, /✗ click "Far icon" — Timeout 1500ms exceeded/, '"Far icon" kept moving', '✓ expect_no_text "Far icon clicked"');
+out = await act([{ do: 'click', target: 'Wide button' }, { do: 'expect_text', value: 'Wide button clicked' }]);
+has('a 200 px button that moves the same 14 px is clicked', out, 'PASSED 2/2', new RegExp(`clicked ${MOVING} 14px\\)`));
+out = await act([{ do: 'click', target: 'Near icon' }, { do: 'expect_text', value: 'Near icon clicked' }]);
+has('a 16 px icon that moves 10 px still covers one spot: clicked', out, 'PASSED 2/2', new RegExp(`clicked ${MOVING} 10px\\)`));
+
+// the other checks of a click still hold for a moving control
+await open('/motion/guarded');
+out = await refused('Covered button', 'clicked');
+has('a bobbing control under another element is not clicked, and is called covered', out,
+  /✗ click "Covered button" — Timeout 1500ms exceeded/, '↳ "Covered button" is covered by <div id="veil" class="veil">');
+has('…the click was not forced through: neither the button nor the veil got it', out, '✓ expect_no_text "clicked"');
+lacks('…and it is not said to have been clicked', out, 'while it was moving');
+out = await refused('Disabled button', 'clicked');
+has('a bobbing control that is disabled fails as a disabled control does', out, /✗ click "Disabled button" — Timeout 1500ms exceeded/, '↳ "Disabled button" stayed disabled', '✓ expect_no_text "clicked"');
+
+await open('/motion/swallowed');
+out = [await act([{ do: 'click', target: 'Deaf button', timeout: 3000 }]), await act([{ do: 'expect_text', value: 'Swallowed 1' }, { do: 'expect_no_text', value: 'clicked', timeout: 300 }])].join('\n');
+has('a click that was sent and not seen to land (the page swallows it) is not called done, and is not sent again', out,
+  '✗ click "Deaf button" — the click was sent to the moving control, but no pointer event of it was seen there: not known where it went, and not tried again',
+  '✓ expect_text "Swallowed 1"', '✓ expect_no_text "clicked"');
+
+// moved by a script on every frame: nothing says it never ends, so the click waits as before, and lands when the wait is over
+await open('/motion/scripted');
+out = await act([{ do: 'click', target: 'Script button', timeout: 1500 }, { do: 'expect_text', value: 'Script button clicked' }]);
+has('a control a script moves a little on every frame is clicked once the wait is over, and says so', out,
+  'PASSED 2/2', /✓ click "Script button" \(\d+ms\)\n  ↳ clicked while it was moving \(it moves about 1[0-2]px and did not hold still in the 1500 ms the click waited\)/);
+check('…after the wait, not before', stepMs(out, 'click "Script button"') >= 1500, out);
+out = await refused('Script slide button', 'Script slide button clicked');
+has('a control a script slides far is not clicked', out, /✗ click "Script slide button" — Timeout 1500ms exceeded/, '"Script slide button" kept moving', '✓ expect_no_text "Script slide button clicked"');
+
+// movement that ends is waited for, as a person waits
+await open('/motion/enter', { fresh: true });
+out = await act([{ do: 'click', target: 'Open menu' }, { do: 'click', target: 'Menu item' }, { do: 'expect_text', value: 'Menu item clicked' }]);
+has('a menu that is sliding in (a transition) is waited for, then clicked', out, 'PASSED 3/3');
+lacks('…without a word about moving', out, 'moving');
+out = await act([{ do: 'click', target: 'Open dialog' }, { do: 'click', target: 'Dialog button' }, { do: 'expect_text', value: 'Dialog button clicked' }]);
+has('a dialog that is dropping in (an animation that runs once) is waited for, then clicked', out, 'PASSED 3/3');
+lacks('…without a word about moving', out, 'moving');
+out = await act([{ do: 'click', target: 'Open offer' }, { do: 'click', target: 'Offer button' }, { do: 'expect_text', value: 'Offer button clicked' }]);
+has('a pulsing button in a dialog that is dropping in: the entrance is waited for, the pulse is clicked through', out,
+  'PASSED 3/3', new RegExp(`✓ click "Offer button" \\(\\d+ms\\)\\n  ↳ clicked ${MOVING} \\d+px\\)`));
+check('…the pulse is not counted as travelling 200 px with the dialog', Number(/"Offer button"[^\n]*\n[^\n]*about (\d+)px/.exec(out)?.[1]) < 40 && stepMs(out, 'click "Offer button"') < 4000, out);
+
+// the rest of the click family
+await open('/motion/family');
+out = await act([{ do: 'check', target: 'css=#news' }, { do: 'expect_text', value: 'Newsletter on' }]);
+has('check on a bobbing checkbox', out, 'PASSED 2/2', new RegExp(`✓ check "css=#news" \\(\\d+ms\\)\\n  ↳ checked ${MOVING}`));
+out = await act([{ do: 'check', target: 'css=#news' }]);
+has('…a box that is already checked is left alone', out, 'PASSED 1/1');
+lacks('…and nothing is said to have been done to it', out, 'while it was moving', 'Newsletter off');
+out = await act([{ do: 'uncheck', target: 'css=#news' }, { do: 'expect_text', value: 'Newsletter off' }]);
+has('uncheck on it', out, 'PASSED 2/2', new RegExp(`↳ unchecked ${MOVING}`));
+out = await act([{ do: 'dblclick', target: 'Twice button' }, { do: 'expect_text', value: 'Clicked twice' }]);
+has('dblclick on a bobbing button', out, 'PASSED 2/2', new RegExp(`↳ double-clicked ${MOVING}`));
+out = await act([{ do: 'hover', target: 'Over button' }, { do: 'expect_text', value: 'Pointer over' }]);
+has('hover on a bobbing button', out, 'PASSED 2/2', new RegExp(`↳ hovered ${MOVING}`));
+out = await act([{ do: 'click', target: 'Moving link' }, { do: 'expect_text', value: 'Second page' }, { do: 'expect_url', value: '/motion/back2' }]);
+has('a bobbing link is followed, and the click that left the page is still known to have landed', out, 'PASSED 3/3', new RegExp(`↳ clicked ${MOVING}`));
+
+// inside an iframe, inside an open shadow root, and on a phone
+await open('/motion/framed');
+out = await act([{ do: 'click', target: 'Pick a zone' }, { do: 'expect_text', value: 'Zones open' }]);
+has('a bobbing control inside an iframe', out, 'PASSED 2/2', new RegExp(`↳ clicked ${MOVING}`));
+await open('/motion/veiled');
+out = [await act([{ do: 'click', target: 'Pick a zone', timeout: 1500 }]), await act([{ do: 'expect_no_text', value: 'Veil clicked', timeout: 300 }, { do: 'expect_no_text', value: 'Zones open', timeout: 300 }])].join('\n');
+has('…under a veil of the page around the iframe: not clicked, and called covered', out, /✗ click "Pick a zone" — Timeout 1500ms exceeded/, '↳ "Pick a zone" is covered by <div id="veil" class="veil">');
+has('…neither the button in the frame nor the veil over it got the click', out, '✓ expect_no_text "Veil clicked"', '✓ expect_no_text "Zones open"');
+await open('/motion/shadow');
+out = await act([{ do: 'click', target: 'Shadow button' }, { do: 'expect_text', value: 'Shadow button clicked' }]);
+has('a bobbing control inside an open shadow root', out, 'PASSED 2/2', new RegExp(`↳ clicked ${MOVING}`));
+{
+  const c = await connect({ prefix: 'fq-motion-phone-' });
+  await c.call('open', { url: `${base}/motion/wobble`, device: 'iPhone 13' });
+  out = await c.call('act', { steps: [{ do: 'click', target: 'Pick a zone' }, { do: 'expect_text', value: 'Zones open' }] });
+  has('a bobbing control on a phone (a touch screen)', out, 'PASSED 2/2', new RegExp(`↳ clicked ${MOVING}`));
+  await c.call('open', { url: `${base}/motion/guarded` });
+  out = await refused('Covered button', 'clicked', (steps) => c.call('act', { steps }));
+  has('…and a covered one is not clicked there either', out, '↳ "Covered button" is covered by <div id="veil" class="veil">', '✓ expect_no_text "clicked"');
+  await c.close();
+}
+
+// recorded, replayed without the model, exported as a spec that clicks the same way
+{
+  const c = await connect({ prefix: 'fq-motion-rec-' });
+  await c.call('open', { url: `${base}/motion/wobble` });
+  out = await c.call('act', { steps: [{ do: 'click', target: 'Pick a zone' }, { do: 'expect_text', value: 'Zones open' }, { do: 'click', target: 'Still button' }, { do: 'expect_text', value: 'Still clicked' }] });
+  has('a click on a moving control: the recorded run passes', out, 'PASSED 4/4');
+  has('…saved', await c.call('flow', { action: 'save', name: 'moving-click' }), 'Saved 5 steps');
+  has('…replayed without the model: the replay clicks it the same way', await c.call('flow', { action: 'run', name: 'moving-click' }), '1/1 flows passed');
+  out = await c.call('flow', { action: 'export', name: 'moving-click', mode: 'strict' });
+  has('…exported in strict mode: the moving click as the same code, the still one as a plain click', out,
+    'await fq.act(page.getByRole(\'button\', { name: "Pick a zone", exact: true }).first(), "click");', 'async act(',
+    'await page.getByRole(\'button\', { name: "Still button", exact: true }).first().click();');
+  lacks('…nothing left out', out, 'fastqa:unsupported');
+  writeFileSync(path.join(c.dir, 'playwright.config.mjs'), `export default { testDir: './tests', reporter: 'line', use: { launchOptions: { executablePath: ${JSON.stringify(process.env.FASTQA_CHROME || '')} || undefined } } };`);
+  let spec = '';
+  try {
+    spec = (await promisify(exec)(`node "${path.resolve('node_modules/@playwright/test/cli.js')}" test -c "${c.dir}/playwright.config.mjs"`, { cwd: c.dir, env: { ...process.env, NODE_PATH: path.resolve('node_modules') } })).stdout;
+  } catch (e) { spec = `FAILED\n${e.stdout}${e.stderr}`; }
+  has('…and the exported spec passes under @playwright/test', spec, '1 passed');
+  await c.close();
+}
+
+// a plain wait is capped at 10 s, and says so
+{
+  const { long, short } = await capped;
+  has('a wait of 15000 runs 10 s and says it was capped', long, /✓ wait "15000" \(100\d\dms\)\n  ↳ waited 10000 ms: a wait is capped at 10 s \(asked 15000\)/);
+  has('a wait under the cap passes', short, 'PASSED 1/1');
+  lacks('…without a word about a cap', short, 'capped');
+}
 
 // ---------------------------------------------------------------- 2. a control listed by its title
 out = await open('/motion/titled');
@@ -58,7 +209,7 @@ has('…its visible text still finds it as well', out, 'PASSED 1/1');
   const lines = all.split('\n').filter((l) => l.startsWith('↳ busy page'));
   check('a busy page is said once per page, not on every result', lines.length === 1, all);
   has('…with what keeps changing, and what it costs', lines[0] ?? '',
-    /^↳ busy page: the page changed for \d+ms without an 80 ms pause: a script keeps changing style of div\.dot \(\d+×\)\. Every action here waits the full settle, and on a slow device this work competes with scrolling and transitions$/);
+    /^↳ busy page: the page changed for \d+ms without an 80 ms pause: a script keeps changing style of div\.dot \(\d+×\)\. Once they have gone on for a second with no action, waits here leave these changes out and last the full settle only when nothing else changes; on a slow device this work competes with scrolling and transitions$/);
   out = await c.call('open', { url: `${base}/motion/calm` });
   const t0 = Date.now();
   out += await c.call('act', { steps: [{ do: 'click', target: 'Show message' }] });
@@ -110,6 +261,106 @@ has('a carousel that only listens to touch events moves on a phone', out, 'PASSE
 out = await act([{ do: 'swipe', target: 'Drag handle', value: 'up 40%' }, { do: 'expect_text', value: 'Sheet expanded' }]);
 has('a pointer-event sheet answers a touch swipe too (distance as a share of the screen)', out, 'PASSED 2/2', /↳ swiped \d+px up by touch/);
 
+// ---------------------------------------------------------------- 5b. swipe: where the finger goes down, how fast, what moved
+// Only checks that hold in both browsers fastqa runs: the headless shell (the default) leaves a scroll-snap carousel
+// where the finger let go, full Chrome (FASTQA_CHROME) snaps it, so no check here depends on snapping.
+{
+  const phone = 'iPhone 13'; const desk = '';
+  const swipe = async (p, device, target, value, more = []) => {
+    await open(p, { device, fresh: true });
+    return act([{ do: 'swipe', target, value }, ...more]);
+  };
+  // a carousel as wide as the phone's screen (390 px): from its middle there are only 194 px to the left edge
+  out = await swipe('/motion/snap', phone, 'Trail 1', 'left 300');
+  has('a swipe cut short by the screen edge says what was asked and what was done', out,
+    /↳ swiped 194px left by touch in \d+ms, x 195 → 1: asked 300px, moved 194px: the end point stays on the screen \(start nearer the other edge: "from right"\)/);
+  out = await swipe('/motion/snap', phone, 'Trail 1', 'left 300 from right');
+  has('"from right": the finger goes down near the right edge and the whole 300 px are swiped', out, /↳ swiped 300px left by touch in \d+ms, x 351 → 51\n/);
+  has('…and the carousel that scrolled is named, with its offsets', out, /↳ scrolled: "Trail cards" scrollLeft 0 → [1-9]\d*\n/);
+  lacks('…nothing about a request it could not meet', out, 'asked 300px');
+  out = await swipe('/motion/snap', desk, 'Trail 1', 'left 300');
+  has('a mouse drag does not scroll a carousel, and the result says nothing scrolled and what was checked', out,
+    '↳ nothing scrolled: the scroll positions are as before the swipe (checked "Trail cards", the page); the element and its 1 parent element kept their place and size; nothing else on the page was checked');
+  out = await swipe('/motion/snap', phone, 'Trail 1', 'up 200');
+  has('a vertical swipe on a horizontal carousel scrolls the page', out, /↳ scrolled: the page scrollTop 0 → [1-9]\d*\n/);
+  out = await swipe('/motion/list', phone, 'Stop 3', 'up 200');
+  has('a vertical list scrolls, and is named', out, /↳ scrolled: "Stop list" scrollTop 0 → [1-9]\d*\n/);
+  out = await swipe('/motion/list', phone, 'Photo 1', 'left 150');
+  has('a strip nested in the list scrolls across', out, /↳ scrolled: "Photo strip" scrollLeft 0 → [1-9]\d*\n/);
+  out = await swipe('/motion/list', phone, 'Photo 1', 'up 150');
+  has('…and a vertical swipe on it scrolls the list around it', out, /↳ scrolled: "Stop list" scrollTop 0 → [1-9]\d*\n/);
+  lacks('…not the strip', out, '"Photo strip" scrollLeft');
+  // past half a card, so that the carousel ends away from 0 whether the browser snaps it or not
+  out = await swipe('/motion/rtl', phone, 'Trail 1', 'right 300 from left');
+  has('right to left: scrollLeft goes negative, and the line says so', out,
+    /↳ scrolled: "Trail cards" scrollLeft 0 → -[1-9]\d* \(right to left: scrollLeft is 0 at the start and goes negative\)/);
+  for (const [device, how] of [[phone, 'touch'], [desk, 'mouse']]) {
+    out = await swipe('/motion/sheet', device, 'Drag handle', 'up 300', [{ do: 'expect_text', value: 'Sheet expanded' }]);
+    has(`a bottom sheet pulled up (${how}): nothing scrolled, the sheet's box changed`, out, 'PASSED 2/2',
+      /↳ nothing scrolled: the scroll positions are as before the swipe \(checked the page\); div\.sheet changed its box: y \d+ → \d+, height 160 → \d+/);
+    out = await act([{ do: 'swipe', target: 'Drag handle', value: 'down 300' }, { do: 'expect_text', value: 'Sheet collapsed' }]);
+    has(`…and pushed down again (${how})`, out, 'PASSED 2/2', /div\.sheet changed its box: y \d+ → \d+, height \d+ → 160/);
+    out = await swipe('/motion/gestures', device, 'Price limit', 'right 100');
+    has(`a range slider (${how}): its value`, out, /↳ nothing scrolled: the scroll positions are as before the swipe \(checked the page\); value 50 → (5[1-9]|[6-9]\d|100)\n/);
+    out = await swipe('/motion/gestures', device, 'Trail map', 'left 120');
+    has(`a map that pans (${how}): the layer inside it moved`, out, '; div.layer (inside the element) changed its box: x 0 → -120');
+    // the carousel decides by the speed of the swipe (more than 0.5 px/ms moves on), the same in every browser
+    out = await swipe('/motion/gestures', device, 'Offers', 'left 120 in 80ms', [{ do: 'expect_text', value: 'Offer 2 shown (fast swipe)' }]);
+    has(`a fast swipe ("in 80ms", ${how}) moves the carousel on`, out, 'PASSED 2/2', /↳ swiped 120px left by \w+ in \d+ms/, 'div.track (inside the element) changed its box: x 0 → -300');
+    out = await swipe('/motion/gestures', device, 'Offers', 'left 120 in 1500ms', [{ do: 'expect_text', value: 'Offer 1 shown (sprang back)' }]);
+    const took = Number(/swiped 120px left by \w+ in (\d+)ms/.exec(out)?.[1]);
+    check(`…a slow one ("in 1500ms", ${how}) of the same length springs back, and takes the time asked`, /PASSED 2\/2/.test(out) && took >= 1500 && took < 2500, out);
+    has(`…what was checked is said (${how})`, out, 'the element and 3 elements inside it kept their place and size; nothing else on the page was checked');
+    out = await swipe('/motion/gestures', device, 'Tag', 'right 100 from right');
+    has(`"from right" on a small element (44 px, ${how})`, out, /↳ swiped 100px right by \w+ in \d+ms, x 40 → 140\n/);
+    out = await swipe('/motion/gestures', device, 'Peek box', 'right 100 from left');
+    has(`"from left" on an element partly off the screen is measured on the part on it, and says so (${how})`, out,
+      /↳ swiped 100px right by \w+ in \d+ms, x 15 → 115 \(the element is partly off the screen: "from" is measured on the part on it\)/);
+  }
+  out = await swipe('/motion/gestures', phone, 'Invoice row', 'left 90', [{ do: 'expect_text', value: 'Delete shown' }]);
+  has('a row swiped aside by touch shows its action, and the row\'s own box moved', out, 'PASSED 2/2', '; "Invoice row" (the element) changed its box: x 0 → -80');
+  out = await swipe('/motion/gestures', desk, 'Invoice row', 'left 90');
+  has('…a row that only listens to touch events does not move under the mouse, and the result says so', out,
+    '↳ nothing scrolled: the scroll positions are as before the swipe (checked the page); the element and its 1 parent element kept their place and size; nothing else on the page was checked');
+  out = await swipe('/motion/frame', phone, 'Trail 1', 'left 300 from right');
+  has('in a frame: "from right" and the full distance', out, /↳ swiped 300px left by touch in \d+ms, x 351 → 51\n/);
+  has('…and the carousel in the frame is the one that scrolled', out, /↳ scrolled: "Trail cards" scrollLeft 0 → [1-9]\d*\n/);
+  out = await swipe('/motion/frame', phone, 'Trail 1', 'left 300');
+  has('…a request cut short in a frame says so too', out, 'asked 300px, moved 194px: the end point stays on the screen');
+  out = await swipe('/motion/frame', phone, 'Trail 1', 'up 100');
+  has('…a vertical swipe scrolls the page in the frame', out, /↳ scrolled: the page in the frame scrollTop 0 → [1-9]\d*\n/);
+  out = await swipe('/motion/frame', desk, 'Trail 1', 'up 100');
+  has('…what is checked from a frame: its scrollers, its page and the page around it', out, 'nothing scrolled: the scroll positions are as before the swipe (checked "Trail cards", the page in the frame, the page)');
+  out = await swipe('/motion/frame?cross', desk, 'Trail 1', 'up 100');
+  has('…a frame of another origin: the page around it is said as not checked', out, '; the page around the frame was not checked (another origin)');
+  // the value's grammar
+  await open('/motion/snap', { device: phone, fresh: true });
+  out = await act([{ do: 'swipe', target: 'Trail 1', value: 'left 300 from top' }]);
+  has('"from" must fit the direction', out, 'FAILED at step 1/1', '"from top" does not fit a swipe left: use left, right, middle or a share of the element such as 80%');
+  out = await act([{ do: 'swipe', target: 'Trail 1', value: 'left in 5ms' }]);
+  has('"in" has a range', out, 'FAILED at step 1/1', '"in 5ms": a swipe takes from 20ms to 5000ms');
+  out = await act([{ do: 'swipe', target: 'Trail 1', value: 'left in 1s from right' }]);
+  has('…and the parts come in one order, which the refusal names', out, 'FAILED at step 1/1', '("in 600ms"), in that order');
+
+  // recorded with "from" and "in", replayed and exported: the spec swipes the same way (the page decides by speed)
+  await open('/motion/gestures', { device: desk, fresh: true });
+  out = await act([
+    { do: 'swipe', target: 'Offers', value: 'left 120 from 60% in 1500ms' }, { do: 'expect_text', value: 'Offer 1 shown (sprang back)' },
+    { do: 'swipe', target: 'Offers', value: 'left 120 from 60% in 80ms' }, { do: 'expect_text', value: 'Offer 2 shown (fast swipe)' },
+  ]);
+  has('a slow then a fast swipe, recorded', out, 'PASSED 4/4');
+  has('…saved', await s.call('flow', { action: 'save', name: 'swipe-speed' }), 'Saved 5 steps');
+  has('…replayed without the model', await s.call('flow', { action: 'run', name: 'swipe-speed' }), '1/1 flows passed');
+  out = await s.call('flow', { action: 'export', name: 'swipe-speed', mode: 'strict' });
+  has('…exported with the same values', out, '"left 120 from 60% in 1500ms");', '"left 120 from 60% in 80ms");');
+  writeFileSync(path.join(s.dir, 'playwright.config.mjs'), `export default { testDir: './tests', reporter: 'line', use: { launchOptions: { executablePath: ${JSON.stringify(process.env.FASTQA_CHROME || '')} || undefined } } };`);
+  let spec = '';
+  try {
+    spec = (await promisify(exec)(`node "${path.resolve('node_modules/@playwright/test/cli.js')}" test -c "${s.dir}/playwright.config.mjs" swipe-speed`, { cwd: s.dir, env: { ...process.env, NODE_PATH: path.resolve('node_modules') } })).stdout;
+  } catch (e) { spec = `FAILED\n${e.stdout}${e.stderr}`; }
+  has('…and the exported spec passes under @playwright/test', spec, '1 passed');
+}
+
 // ---------------------------------------------------------------- 6. prefers-reduced-motion
 out = await open('/motion/prefers', { device: '', motion: 'reduce' });
 has('open with motion "reduce": the page reads prefers-reduced-motion: reduce', out, 'Motion: reduce');
@@ -153,11 +404,12 @@ has('…and exported as page.goBack()', out, 'await page.goBack();');
   // the menu's work per frame: about 24 ms on this machine's full CPU (2e7 square roots took `fast` ms)
   await c.call('open', { url: `${base}/motion/jank?n=${Math.round((2e7 * 24) / Math.max(fast, 1))}` });
   out = await c.call('act', { steps: [{ do: 'click', target: 'Open menu' }, { do: 'expect_text', value: 'Menu open' }] });
-  const m =/↳ frames: (\d+) fps over (\d+)ms at CPU ×4, (\d+) frames over 50 ms \(longest (\d+) ms(; script ([^ ]+) (\d+) ms)?\)/.exec(out);
+  const m =/↳ frames: (\d+) fps over (\d+)ms at CPU ×4, (\d+) frames over 50 ms \(longest (\d+) ms(; (.+?) (\d+) ms)?\)/.exec(out);
   // about 100 ms a frame: some ten frames over 50 ms in the second of sliding
   check('a menu that drops frames on a slow CPU: the fps, the slow frames and the longest', !!m && Number(m[1]) < 30 && Number(m[3]) >= 5 && Number(m[4]) >= 50, out);
   check('…the whole slide is inside the measured window (it lasts a second)', !!m && Number(m[2]) >= 900, out);
-  check('…and the script that made them, when the browser can tell', !!m && /\/motion\/jank$/.test(m[6] ?? ''), out);
+  // the jank page's script is written in the page itself: named as an inline script with its function, not by the page's address
+  check('…and the script that made them, when the browser can tell', !!m && /^inline script frame\(\) /.test(m[6] ?? ''), out);
   out = await c.call('open', { url: `${base}/motion/calm`, cpu: 0 });
   out += await c.call('act', { steps: [{ do: 'click', target: 'Show message' }] });
   lacks('cpu: 0 turns it off: no frames line', out, '↳ frames');

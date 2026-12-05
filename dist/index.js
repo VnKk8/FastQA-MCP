@@ -2,14 +2,14 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { Session, CLOSE_MAX_MS, launch, closeBrowser, within, playwright } from './session.js';
+import { Session, CLOSE_MAX_MS, launch, closeBrowser, within, playwright, shellReason, wantsFull } from './session.js';
 import { inArrivalOrder, LANE_NAME, DEFAULT_LANE } from './ordering.js';
 import { STEP_KINDS, labelOf } from './runner.js';
 import { runBatch, qualityOf, structured } from './exec.js';
 import { saveFlow, loadFlow, listFlows, runSuite, exportFlow, recentRuns, FLOW_DIR, MAX_WORKERS } from './flows.js';
 import { renderMatrix } from './permissions.js';
 import { recordBehaviour } from './quality/baseline.js';
-import { pruneScreenshots, FileExistsError, safe } from './dirs.js';
+import { pruneScreenshots, saveShot, FileExistsError, safe } from './dirs.js';
 import { auditA11y, renderA11y } from './a11y.js';
 import { ConfigError, loadConfig, describeConfig } from './config.js';
 import { redactor, Redactor } from './privacy/redact.js';
@@ -22,7 +22,8 @@ import { COOKIE_CHOICES } from './cookies.js';
 import { closest, pageLine, eventText, FACT } from './facts.js';
 import { AGENT_GUIDE } from './guide.js';
 import { formIdeas, renderFormIdeas } from './forms.js';
-import { visualAuditInPage, renderVisual, sanitizeVisual, mergeVisual } from './visual.js';
+import { visualAuditInPage, renderVisual, sanitizeVisual, sanitizeCover, mergeVisual } from './visual.js';
+import { reducedMotionLine } from './motion.js';
 installServices();
 // ---- lanes: isolated sessions that parallel agents drive through one server ----------------------------------------
 // A call without `lane` uses the default session, exactly as before lanes existed. `open` with a lane name starts an
@@ -44,22 +45,31 @@ const remember = (m, k, v, max = 50) => { m.delete(k); m.set(k, v); if (m.size >
 /** flow name -> lane that saved it in this process (FQA-21): a lane never silently replaces another lane's flow */
 const savedBy = new Map();
 let gate;
-/** The one browser process every lane and replay worker of this server uses (each with contexts of its own). */
+/**
+ * The browser process every lane and replay worker of this server uses (each with contexts of its own), and a second
+ * one, started when the first session with a touch device opens: the full Chromium (see launch in session.ts).
+ */
 const host = {
-    browser: undefined,
-    launching: undefined,
-    async get() {
-        if (this.browser?.isConnected())
-            return this.browser;
+    browsers: [undefined, undefined],
+    launchings: [undefined, undefined],
+    async get(full = false) {
+        const i = full ? 1 : 0;
+        const b = this.browsers[i];
+        if (b?.isConnected())
+            return b;
         // concurrent opens of several lanes start one browser, not one each
-        this.launching ??= launch().then((b) => { this.browser = b; this.launching = undefined; return b; }, (e) => { this.launching = undefined; throw e; });
-        return this.launching;
+        this.launchings[i] ??= launch(full).then((b) => { this.browsers[i] = b; this.launchings[i] = undefined; return b; }, (e) => { this.launchings[i] = undefined; throw e; });
+        return this.launchings[i];
     },
-    take() { const b = this.browser; this.browser = undefined; return b; },
+    get launching() { return this.launchings[0] ?? this.launchings[1]; },
+    take() { const all = this.browsers.filter((b) => !!b); this.browsers = [undefined, undefined]; return all; },
 };
-/** Gives a session the shared browser; a context of a browser that went away (crash) goes with it. */
-async function useBrowser(s) {
-    const b = await host.get();
+/**
+ * Gives a session the shared browser for its device; a context in another browser goes with it (the browser went away
+ * in a crash, or the session changed between a touch device and a desktop).
+ */
+async function useBrowser(s, device = s.device) {
+    const b = await host.get(await wantsFull(device));
     if (s.browser && s.browser !== b)
         await s.closeContext();
     s.browser = b;
@@ -179,7 +189,7 @@ server.registerTool('open', {
 }, tool(async ({ url, fresh, device, cookies, motion, cpu }, lane) => {
     const session = lane.session;
     try {
-        await useBrowser(session);
+        await useBrowser(session, device ?? session.device);
         session.firstOpenAt ??= Date.now();
         await session.ensure(!!fresh, device, motion, cpu);
     }
@@ -206,7 +216,12 @@ server.registerTool('open', {
     // a page with a form: how many test ideas its declared constraints give (CPU only: read from the snapshot lines)
     const ideas = snap.page?.forms ? formIdeas(session.lastLines) : undefined;
     const layout = await layoutLine(session);
-    return text(session, `${page}${pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0)}${layout}${busyLine(session)}${said}${happened}${banner}\n(${Date.now() - t0}ms)${tag(lane)}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
+    const busy = busyLine(session);
+    const motionFact = await reducedMotionLine(session);
+    // only when a touch session could not get the full Chromium (see launch): a carousel left between two cards is the browser's doing
+    const why = shellReason(session.browser);
+    const shell = why ? `\n↳ browser: headless shell (${why}): a touch swipe can end without momentum or scroll snap, unlike in Chrome` : '';
+    return text(session, `${page}${pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0)}${layout}${busy}${motionFact}${shell}${said}${happened}${banner}\n(${Date.now() - t0}ms)${tag(lane)}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
 }, { opens: true }));
 /** " · session time 4m36s" at the end of an act result's QA line: the time since the session's first open. The agent cannot read a clock, and guesses badly without one. */
 function sessionClock(session) {
@@ -225,11 +240,19 @@ async function layoutLine(session) {
     if (!session.obs?.quality.enabled || !session.page || session.page.isClosed())
         return '';
     const r = await session.page.evaluate(visualAuditInPage, { max: 100, scan: 3000 }).catch(() => undefined);
-    // the report comes from the page: only its count and the known kinds are used
+    // the report comes from the page: only its count, the known kinds and the bounded one-line cover fields are used
     const kinds = [...new Set((r?.issues ?? []).map((i) => String(i.kind)))].filter((k) => VISUAL_KINDS.includes(k));
     const n = (r?.issues ?? []).filter((i) => VISUAL_KINDS.includes(String(i.kind))).length;
-    return n ? `\n↳ layout: ${n} possible issue${n === 1 ? '' : 's'} (${kinds.join(', ')}): evidence {view:"visual"}` : '';
+    const covers = (r?.issues ?? []).filter((i) => i.kind === 'obstructed' && i.cover).map((i) => sanitizeCover(i.cover));
+    if (r)
+        openCovers.set(session, { url: String(r.url), covers });
+    // one element over several controls, or one that was animating then, is said here: what covered them, at that moment
+    const c = covers.find((x) => x.n > 1 || x.moving);
+    const said = c ? `${c.n} control${c.n === 1 ? '' : 's'} covered by ${c.by}${c.facts ? ` (${c.facts})` : ''}: ` : '';
+    return n ? `\n↳ layout: ${n} possible issue${n === 1 ? '' : 's'} (${kinds.join(', ')}): ${said}evidence {view:"visual"}` : '';
 }
+/** the covers the layout check saw when a page opened, per session: the visual view says which of them are gone since */
+const openCovers = new WeakMap();
 /** "↳ busy page: …" when a settle of this result never paused, once per page (see Session.takeBusy); not with quality off. */
 function busyLine(session) {
     const line = session.takeBusy();
@@ -274,7 +297,7 @@ function textLine(f, tail) {
 const StepSchema = z.object({
     do: z.enum(STEP_KINDS),
     target: z.string().optional().describe('ref "e5", visible text/label like "Log in" or "Email", or a selector: "#id", "css=..", "testid=..". expect_request: "POST /api/orders" or "/regex/". expect_no_errors: optional text to ignore.'),
-    value: z.string().optional().describe('text to fill, key to press, option to select, url, expected text/url (use /regex/ for regex). {{name}} reads env FASTQA_VAR_name so secrets never pass through the model. expect_request: status "200"/"2xx"/"<400". expect_no_errors: "strict" also fails on 4xx. expect_accessible: lowest failing impact, default "serious". cookies: "accept" or "reject". swipe: "up", "down 300", "left 40%". upload: files made from a name "photo.png", "big.jpg:6MB", "a.png|b.pdf", or "files/x.pdf" from .fastqa/files; "" clears. expect_permission: "allowed"/"denied" for target "POST /api/x" or a control.'),
+    value: z.string().optional().describe('text to fill, key to press, option to select, url, expected text/url (use /regex/ for regex). {{name}} reads env FASTQA_VAR_name so secrets never pass through the model. expect_request: status "200"/"2xx"/"<400". expect_no_errors: "strict" also fails on 4xx. expect_accessible: lowest failing impact, default "serious". cookies: "accept" or "reject". swipe: "<dir> [px|%] [from left|right|top|bottom|N%] [in ms]": "up", "down 300", "left 40%", "left 300 from right", "left 150 in 80ms". upload: files made from a name "photo.png", "big.jpg:6MB", "a.png|b.pdf", or "files/x.pdf" from .fastqa/files; "" clears. expect_permission: "allowed"/"denied" for target "POST /api/x" or a control.'),
     timeout: z.number().optional().describe('ms, default 5000'),
     frame: z.string().optional().describe('only search inside this iframe (title, name, id or src fragment). Usually not needed: targets are searched in the page, shadow DOM and all iframes.'),
     within: z.string().optional().describe('only inside this container: ref, selector or text of its row/card ("Invoice 1001"). Never widened.'),
@@ -375,12 +398,16 @@ server.registerTool('act', {
     const q = qualityOf(session.obs, b.requestsBefore, b.assertions, sessionClock(session));
     const said = textLine(session.textFacts(snap.url, snap.texts), tail);
     // a page the batch arrived at: its facts as open gives them (forms and test ideas, a bot check) and its layout leads
+    // and, with motion "reduce", how it answers the setting (after the busy line: both come from the same wait)
     let arrived = '';
+    let motionFact = '';
+    const busy = busyLine(session);
     if (stripHash(snap.url) !== stripHash(urlBefore)) {
         const ideas = snap.page?.forms ? formIdeas(lines) : undefined;
         arrived = pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0) + await layoutLine(session);
+        motionFact = await reducedMotionLine(session);
     }
-    return text(session, `${head}${tag(lane)}\n${shown.join('\n')}${arrived}${busyLine(session)}${said}${tail}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
+    return text(session, `${head}${tag(lane)}\n${shown.join('\n')}${arrived}${busy}${motionFact}${said}${tail}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
 }));
 server.registerTool('snapshot', {
     title: 'Page snapshot',
@@ -475,11 +502,15 @@ server.registerTool('screenshot', {
     const taken = target
         ? await (await session.resolve(target, 'any')).loc.screenshot({ type: 'jpeg', quality: 60, mask, maskColor })
         : await session.page.screenshot({ type: 'jpeg', quality: 60, fullPage: !!full_page, mask, maskColor });
+    // kept in artifacts/ as failure screenshots are (same switch, bound and lane name), so a bug report can name the file. The file is the
+    // image as taken, masks included, at full size: scaling only spares the model tokens. It is written while the image is scaled
+    const saving = session.cfg.artifacts.screenshots ? saveShot(taken, lane.key, session.cfg.artifacts.maxScreenshots) : undefined;
     // an element is what the caller wants to look at closely: full size. A page image is scaled to its budget
     const { buf, note: scaled } = target ? { buf: taken, note: '' } : await scaleDown(session, taken, full_page ? SHOT_PIXELS.full : SHOT_PIXELS.view);
+    const file = await saving;
     const image = { type: 'image', data: buf.toString('base64'), mimeType: 'image/jpeg' };
     // what fastqa did to the image is said in words: a cover looks like the page's own styling, a smaller image like small text
-    const note = [scaled, covered].filter(Boolean).join('\n');
+    const note = [scaled, covered, file ? `screenshot saved: ${file}` : ''].filter(Boolean).join('\n');
     return { content: note ? [image, { type: 'text', text: note }] : [image] };
 }));
 server.registerTool('audit', {
@@ -580,6 +611,14 @@ async function pageView(session, view) {
     ]);
     const merged = frames.length || thirdParty ? mergeVisual(raw, frames.map((f, i) => ({ label: f.label, report: inFrames[i] })), { thirdParty, over }) : raw;
     const r = sanitizeVisual({ ...merged, url: session.redactor.pageUrl(raw.url) });
+    // covers open saw on this page that cover nothing now (a splash that left): said, so the two answers agree
+    const seen = openCovers.get(session);
+    if (seen && seen.url === raw.url) {
+        const now = new Set(r.issues.map((i) => i.cover?.by).filter(Boolean));
+        const gone = seen.covers.filter((c) => !now.has(c.by)).map((c) => ({ by: c.by, n: c.n }));
+        if (gone.length)
+            r.earlier = gone;
+    }
     return text(session, renderVisual(r), { visual: r });
 }
 function flowReport(r) {
@@ -704,7 +743,8 @@ async function closeHostIfIdle(maxMs) {
         return 'kept';
     for (const l of lanes.values())
         l.session.browser = undefined;
-    return closeBrowser(host.take(), { maxMs });
+    const closed = await Promise.all(host.take().map((b) => closeBrowser(b, { maxMs })));
+    return closed.includes('pending') ? 'pending' : 'closed';
 }
 server.registerTool('close', {
     title: 'Close the browser',
@@ -894,7 +934,7 @@ else {
         gate?.stop(); // no new call starts; the ones waiting are dropped
         // every lane's evidence is finalized and its context closed, then the browser: bounded, exactly once
         await within(Promise.all([...lanes.values()].map((l) => l.session.closeContext(CLOSE_MAX_MS / 2).catch(() => { }))), CLOSE_MAX_MS / 2);
-        await closeBrowser(host.take(), { maxMs: CLOSE_MAX_MS / 2 });
+        await Promise.all(host.take().map((b) => closeBrowser(b, { maxMs: CLOSE_MAX_MS / 2 })));
         process.exit(0);
     };
     process.on('SIGINT', shutdown);

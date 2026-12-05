@@ -4,6 +4,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { ActionTracker, NAVIGATES } from '../correlation/actions.js';
 import { QualityEngine } from '../quality/engine.js';
 import { endpointMatches, normalizePath, shapeOf } from '../util/paths.js';
+import { oneLine } from '../util/text.js';
 import { EventStore } from './store.js';
 const TRACKED = new Set(['fetch', 'xhr', 'document']);
 const TRACE_HEADERS = ['x-request-id', 'x-correlation-id', 'x-trace-id', 'traceparent', 'x-amzn-trace-id', 'request-id'];
@@ -70,6 +71,30 @@ export function sameSite(a, b) {
     const sa = siteOf(ha), sb = siteOf(hb);
     return !!sa && sa === sb;
 }
+// What a fetch / xhr asks for, from its Accept header: undefined when JSON is not named. 'only': JSON is all it accepts
+// at full weight ("application/json", or the jQuery form "application/json, text/javascript, */*; q=0.01"). 'also': it
+// accepts anything or HTML as well (the axios form "application/json, text/plain, */*", which that client sends with
+// every call, also the ones that load HTML).
+export function asksJson(accept) {
+    if (!accept || accept.length > 500 || !/json/i.test(accept))
+        return undefined;
+    const anything = accept.split(',').some((part) => {
+        const [type, ...params] = part.split(';');
+        if (!/^(\*\/\*|text\/\*|text\/html)$/i.test(type.trim()))
+            return false;
+        const q = params.map((p) => /^\s*q\s*=\s*([\d.]+)\s*$/i.exec(p)?.[1]).find((v) => v !== undefined);
+        return q === undefined || Number(q) >= 1;
+    });
+    return anything ? 'also' : 'only';
+}
+/** A call that asked for JSON only and was answered 2xx text/html. A fact from the headers; a server may still send JSON under that label. */
+const jsonGotHtml = (r) => r.asksJson === 'only' && r.contentType === 'text/html' && r.status !== undefined && r.status >= 200 && r.status < 300;
+/** Of an answer the page could not parse: its title, its first heading or its first characters. Sanitized, one line, at most 200 characters. */
+function excerptOf(text, redactor) {
+    const head = text.slice(0, 16384);
+    const m = /<title[^>]*>([^<]{1,300})/i.exec(head) ?? /<h1[^>]*>([^<]{1,300})/i.exec(head);
+    return oneLine(redactor.text(m ? m[1] : head.slice(0, 300)), 200);
+}
 let unknownBodies = 0;
 export function bodyKeyOf(req) {
     const h = createHash('sha1').update(req.method()).update(' ').update(req.url());
@@ -113,8 +138,12 @@ export class Observer {
     capturedBytes = 0;
     firstParty = new Set();
     siblings = true;
-    /** thirdPartyFailed: third-party responses of 400 or more and transport failures (not aborts); no rule judges them */
-    stats = { requests: 0, tracked: 0, firstParty: 0, thirdParty: 0, thirdPartyFailed: 0, bodiesCaptured: 0, bodiesSkipped: 0, consoleErrors: 0, pageErrors: 0 };
+    /**
+     * thirdPartyFailed: third-party responses of 400 or more and transport failures (not aborts); no rule judges them.
+     * jsonGotHtml: calls whose Accept asked for JSON only and that were answered 2xx text/html, without the ones the page was
+     * seen failing to parse (those are findings); the headers alone are not judged.
+     */
+    stats = { requests: 0, tracked: 0, firstParty: 0, thirdParty: 0, thirdPartyFailed: 0, jsonGotHtml: 0, bodiesCaptured: 0, bodiesSkipped: 0, consoleErrors: 0, pageErrors: 0 };
     sinks = [];
     /** a fingerprint of each submission (method, URL, body hash), never the body: kept out of the record and its exports */
     bodyKeys = new WeakMap();
@@ -139,6 +168,8 @@ export class Observer {
     latestFor(url) { return this.byUrl.get(url); }
     /** The record of a browser request, while it is retained (undefined for data:, blob: and untracked origins). */
     recordOf(req) { return this.byReq.get(req); }
+    /** the answers whose body may be read for an excerpt: kept only while payload capture is on */
+    responses = new WeakMap();
     /** True when an action's request index hit its bound: requests of that action beyond it are not in requestsOf. */
     truncatedFor(actionId) { return (this.byAction.get(actionId)?.length ?? 0) >= MAX_PER_ACTION; }
     /** what is known about the environment (fastqa version, browser, device); goes into summaries and bug drafts */
@@ -305,6 +336,12 @@ export class Observer {
                         this.lastSent.delete(this.lastSent.keys().next().value);
                 }
             }
+            // what the call asks for (a header that is already here): judged against the answer's content type
+            if (resourceType !== 'document') {
+                const asks = asksJson(req.headers()['accept']);
+                if (asks)
+                    rec.asksJson = asks;
+            }
             rec.held = this.actions.hold(association);
             if (firstParty)
                 this.pending.add(rec);
@@ -332,6 +369,14 @@ export class Observer {
             this.stats.thirdPartyFailed++;
         const h = res.headers();
         rec.contentType = h['content-type']?.split(';')[0].trim();
+        if (/^\d{1,15}$/.test(h['content-length'] ?? ''))
+            rec.bytes = Number(h['content-length']);
+        if (h['content-encoding'] && !/^identity$/i.test(h['content-encoding']))
+            rec.encoded = true;
+        if (jsonGotHtml(rec))
+            this.stats.jsonGotHtml++;
+        if (this.cfg.capture.payloads === 'json' && rec.tracked && rec.resourceType !== 'document')
+            this.responses.set(rec, res);
         for (const name of TRACE_HEADERS)
             if (h[name]) {
                 rec.traceId = this.redactor.text(h[name]).slice(0, 80);
@@ -379,6 +424,150 @@ export class Observer {
         this.quality.onFailed(rec, ev);
         this.finish(rec);
         return rec;
+    }
+    /**
+     * The page read an answer as JSON and failed: Response.json() rejected with a SyntaxError, or an XMLHttpRequest with
+     * responseType "json" ended with null (told by the page probe, only when it happens). What the page sends is untrusted:
+     * it only points at a request this observer recorded itself, and everything that is said comes from that record.
+     *
+     * A finding only when a body is known to have been there: the parser met a token it could not read, or the answer
+     * declared its size. An empty answer (204, content-length 0) is not a failed call: `res.json().catch(() => null)` on it
+     * is a common, deliberate pattern. An answer that ended early without a declared size may be empty or cut short: it is
+     * marked in the network view and not judged.
+     */
+    onUnparsed(page, frame, d) {
+        if (this.disposed || !d || typeof d !== 'object')
+            return;
+        const { kind, url, status, via, type, spare } = d;
+        if (typeof url !== 'string' || url.length > 8192 || typeof status !== 'number' || status < 200 || status > 299)
+            return;
+        if (typeof type === 'string' ? type.length > 300 : type !== null)
+            return;
+        const media = typeof type === 'string' ? type.split(';')[0].trim().toLowerCase() : '';
+        const how = kind === 'token' ? 'failed' : kind === 'early' ? 'early' : kind === 'null' ? 'null' : undefined;
+        if (!how)
+            return;
+        // the page and its first-party frames only: a third-party frame (an ad, a widget) is not the application under test
+        if (frame !== page.mainFrame()) {
+            try {
+                let f = frame;
+                while (f && !/^https?:/i.test(f.url()))
+                    f = f.parentFrame();
+                if (!f || (f !== page.mainFrame() && !this.isFirstParty(new URL(f.url()).origin)))
+                    return;
+            }
+            catch {
+                return;
+            }
+        }
+        const rec = this.answerFor(this.redactor.networkUrl(url), status, media);
+        if (!rec)
+            return;
+        // nothing was sent to parse: not a failed call (the content-length of a HEAD answer is the size of a body it does not have)
+        // (checked here whatever the page said about the error)
+        if (rec.status === 204 || rec.status === 205 || rec.bytes === 0 || rec.method === 'HEAD')
+            return;
+        // a body is there: the parser read some of it, or the declared size leaves no doubt (a compressed empty body still
+        // has a few bytes, and "null" is valid JSON of four)
+        const body = how === 'failed' || (rec.bytes !== undefined && rec.bytes > (rec.encoded ? 64 : how === 'null' ? 16 : 0));
+        // ...and the page has no other copy of it left to read: one that tries JSON first and takes the text when that fails
+        // (res.clone().json(), then res.text()) may well get its data. Marked, not judged; when the last copy fails to parse
+        // too, that later report is judged
+        const sure = body && spare !== true;
+        if (rec.misread && !sure)
+            return;
+        rec.misread = how;
+        if (sure)
+            rec.misreadSure = true;
+        if (spare === true && !sure)
+            rec.misreadSpare = true;
+        else
+            delete rec.misreadSpare;
+        const ev = this.emit('response_unparsed', { requestId: rec.id, method: rec.method, url: rec.url, status: rec.status, contentType: rec.contentType, how, via: via === 'xhr' ? 'xhr' : 'fetch' }, rec.association, rec);
+        rec.eventIds.push(ev.eventId);
+        if (!sure)
+            return;
+        if (jsonGotHtml(rec))
+            this.stats.jsonGotHtml--; // a finding now: no longer counted as a header mismatch that nothing judged
+        let first = rec;
+        for (let n = 0; n < 10 && first.redirectedFrom; n++) {
+            const prev = this.requests.get(first.redirectedFrom);
+            if (!prev)
+                break;
+            first = prev;
+        }
+        this.quality.unparsed(rec, how, ev, first === rec ? undefined : first);
+        this.excerpt(rec);
+    }
+    /**
+     * The answer the page speaks of: the latest fetch / xhr for this (sanitized) URL with this status and content type
+     * that has not been told of before and whose body ended in the last seconds (a parse fails when the body ends). What
+     * the page says only selects among the records made here; when none fits, nothing is said.
+     */
+    answerFor(url, status, type) {
+        const now = this.now();
+        const fits = (r) => !!r && r.url === url && r.tracked && r.resourceType !== 'document' && r.status === status && !r.failure && (!r.misread || !!r.misreadSpare)
+            && (r.contentType ?? '').toLowerCase() === type && (r.endedMs === undefined || now - r.endedMs < 10000);
+        const latest = this.byUrl.get(url);
+        if (fits(latest))
+            return latest;
+        // the latest request for the URL is another one (the page went there itself, or called it again): a bounded look back
+        const all = [...this.requests.values()];
+        for (let i = all.length - 1; i >= 0 && i >= all.length - 300; i--)
+            if (fits(all[i]))
+                return all[i];
+        return undefined;
+    }
+    /**
+     * The body of an answer the page could not parse, as evidence: only under the rules of payload capture (on, this
+     * origin and endpoint allowed, a size within the limit), and then only a short excerpt. Otherwise the record says
+     * why it was not captured. Read after the fact, so it costs nothing unless a finding was made.
+     */
+    excerpt(rec) {
+        const allowed = this.captureAllowed(rec);
+        if (allowed !== true) {
+            if (!rec.body) {
+                rec.body = { state: 'skipped', reason: allowed };
+                this.stats.bodiesSkipped++;
+            }
+            return;
+        }
+        const res = this.responses.get(rec);
+        // captureBody left a body that is not JSON unread ("not-json"); one that claimed to be JSON was read by it
+        if (!res || (rec.body && rec.body.reason !== 'not-json'))
+            return;
+        const c = this.cfg.capture;
+        const len = rec.bytes === undefined || rec.encoded ? NaN : rec.bytes;
+        if (Number.isNaN(len) ? !c.allowUnknownLength : len > c.maxBodyBytes) {
+            rec.body = { state: 'skipped', reason: Number.isNaN(len) ? 'unknown-size' : 'oversized' };
+            return;
+        }
+        if (this.bodyReaders >= c.maxBodyReaders || this.capturedBytes >= c.maxBytes / 2)
+            return;
+        rec.body = { state: 'pending' };
+        this.bodyReaders++;
+        let settled = false;
+        const done = () => {
+            if (settled)
+                return;
+            settled = true;
+            clearTimeout(timer);
+            if (rec.endedMs !== undefined && !rec.done)
+                this.finish(rec);
+        };
+        const timer = setTimeout(() => { rec.body = { state: 'failed', reason: 'read-timeout' }; done(); }, BODY_TIMEOUT_MS);
+        res.body().finally(() => { this.bodyReaders--; }).then((buf) => {
+            if (settled)
+                return;
+            if (buf.length > c.maxBodyBytes) {
+                rec.body = { state: 'skipped', reason: 'oversized', bytes: buf.length };
+                return;
+            }
+            rec.body = { state: 'captured', bytes: buf.length, excerpt: excerptOf(buf.toString('utf8'), this.redactor) };
+            this.capturedBytes += 200;
+            this.stats.bodiesCaptured++;
+        }).catch(() => { if (!settled)
+            rec.body = { state: 'failed', reason: 'read-error' }; }).then(done, done);
     }
     settle(rec) {
         if (rec.held) {

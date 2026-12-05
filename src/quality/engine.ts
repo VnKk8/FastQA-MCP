@@ -1,6 +1,6 @@
 // Deterministic detection: pure rules over normalized observations plus policy. No model, no page-supplied code.
 // Rules emit candidates. A candidate is a lead worth investigating, never a confirmed product defect.
-import type { Association, Finding, Observation, RequestRecord, Severity } from '../observation/types.js';
+import type { Association, Finding, Misread, Observation, RequestRecord, Severity } from '../observation/types.js';
 import { sevRank } from '../observation/types.js';
 import type { Config } from '../config.js';
 import { endpointMatches, jsonPointer } from '../util/paths.js';
@@ -12,6 +12,7 @@ export const RULES = [
   { id: 'NET-5XX', version: 1, description: 'First-party HTTP 5xx response' },
   { id: 'NET-FAIL', version: 1, description: 'First-party request failed at transport level (not an abort)' },
   { id: 'NET-4XX', version: 1, description: 'First-party HTTP 4xx response that no policy or assertion declared as expected' },
+  { id: 'NET-UNPARSED', version: 1, description: 'A 2xx answer (first or third party) that the page read as JSON and could not parse: Response.json() failed, or an XMLHttpRequest with responseType "json" gave null for a body that was there' },
   { id: 'JS-EXCEPTION', version: 1, description: 'Uncaught exception in the page' },
   { id: 'CONSOLE-ERROR', version: 1, description: 'console.error from the page' },
   { id: 'BUSINESS-ERROR', version: 1, description: 'Configured response invariant violated (needs payload capture)' },
@@ -105,6 +106,8 @@ export class QualityEngine {
   private applicableSkips = 0; private notApplicableSkips = 0;
   /** third-party failures (observer stats) a result already said */
   thirdPartyShown = 0;
+  /** calls that asked for JSON and got text/html (observer stats) a result already said */
+  jsonGotHtmlShown = 0;
   /** applicable gaps not recorded because the bound was reached: counted and said, never silent */
   skipsDropped = 0; private skipsDroppedShown = 0;
   private findingsDroppedShown = 0;
@@ -200,6 +203,26 @@ export class QualityEngine {
     this.report({
       ruleId: 'NET-FAIL', severity: rec.tracked ? 'medium' : 'low', rec, ev, association: rec.association, signature: err,
       title: `${rec.method} ${rec.route} failed: ${err}`, actual: `no response (${err})`, expected: 'a response',
+    });
+  }
+
+  /**
+   * A 2xx answer the page read as JSON and could not parse (see Observer.onUnparsed): the status said success, the page
+   * got no data. The one rule that also judges a third-party call, at the lowest severity that is shown: the page asked
+   * for that data itself, and a status of 200 hides the failure from every other rule. `first`: the call that was
+   * redirected to this answer.
+   */
+  unparsed(rec: RequestRecord, how: Misread, ev: Observation, first?: RequestRecord) {
+    if (!this.enabled || rec.status === undefined) return;
+    const name = (r: RequestRecord) => `${r.firstParty ? '' : r.origin.replace(/^https?:\/\//, '')}${r.route}`;
+    const type = (rec.contentType ?? 'no content type').slice(0, 60);
+    const call = first ? `${first.method} ${name(first)} was redirected to ${name(rec)}, which answered` : `${rec.method} ${name(rec)} answered`;
+    const what = how === 'failed' ? 'the page read it as JSON and could not parse it'
+      : how === 'early' ? `the page read it as JSON and it ended before the JSON was complete (${rec.bytes} bytes)`
+      : 'the page asked for JSON (XMLHttpRequest responseType "json") and got null';
+    this.report({
+      ruleId: 'NET-UNPARSED', severity: rec.firstParty ? 'medium' : 'low', rec, ev, association: rec.association, signature: how,
+      title: `${call} ${rec.status} ${type}; ${what}`, actual: `HTTP ${rec.status} ${type}; ${what}`, expected: 'JSON the page can read, or a status that says the call failed',
     });
   }
 

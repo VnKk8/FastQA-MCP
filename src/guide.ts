@@ -8,6 +8,7 @@ export const AGENT_GUIDE = [
   '- After each meaningful batch, say what was verified, the main new lead and what is unknown; never narrate clicks or paste telemetry.',
   '- Read the ↳ lines before asking for more: what each step did, what the page says now, layout leads and form test ideas. Take a screenshot only when the look matters; ask several checks in one act with keep_going.',
   '- QA findings are leads, not confirmed defects: observations are facts, cause and impact are hypotheses. Use the "Next:" check; open evidence only for leads that matter. Never repeat a submission just to confirm a finding.',
+  '- Rate a finding by what you proved: say how often it reproduced, and give no severity to what you could not reproduce. A cause you did not check is a hypothesis. Behaviour that may be intended is a question for the owner, not a defect. What the automation could not do (a click, a gesture) is a limit of the test: report it apart from the findings.',
   '- Keep apart: verified assertions, candidate findings, expected failures (negative tests), checks not evaluated and what was not tested.',
   '- Stop when the scope is verified or blocked; finish with the tested scope, verdict, findings with ids and what was not tested.',
   '- Parallel subagents: give each an independent mission, its own lane (open with lane) and test data, never the same record. Each passes its lane on every call, closes it when done, and reports mission, lane, session id, assertions, findings and what it did not test.',
