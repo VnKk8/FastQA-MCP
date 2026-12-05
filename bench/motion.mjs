@@ -271,15 +271,41 @@ has('a pointer-event sheet answers a touch swipe too (distance as a share of the
     await open(p, { device, fresh: true });
     return act([{ do: 'swipe', target, value }, ...more]);
   };
-  // a carousel as wide as the phone's screen (390 px): from its middle there are only 194 px to the left edge
+  // a carousel as wide as the phone's screen (390 px): from its middle there are only 194 px to the left edge. Without
+  // "from" the finger goes down as near the middle as lets the whole distance fit, and no second call is needed
   out = await swipe('/motion/snap', phone, 'Trail 1', 'left 300');
-  has('a swipe cut short by the screen edge says what was asked and what was done', out,
-    /↳ swiped 194px left by touch in \d+ms, x 195 → 1: asked 300px, moved 194px: the end point stays on the screen \(all 300px fit from the other edge: "left 300 from right"\)/);
-  // the value it offers is the one to send: with the time that was asked, and no more than fits from that edge
-  out = await swipe('/motion/snap', phone, 'Trail 1', 'left 300 in 200ms');
-  has('…and the value it offers keeps the time that was asked', out, '(all 300px fit from the other edge: "left 300 from right in 200ms")');
+  has('a swipe that would be cut short from the middle of its element starts where it fits, and says so', out,
+    /↳ swiped 300px left by touch in \d+ms, x 301 → 1 \(the finger went down right of the element's middle so that the 300px fit\)\n/);
+  lacks('…with nothing cut short', out, 'asked 300px');
+  out = await swipe('/motion/snap', phone, 'Trail 1', 'left 150');
+  has('a swipe that fits from the middle starts there, as before, and says nothing more', out, /↳ swiped 150px left by touch in \d+ms, x 195 → 45\n/);
+  out = await swipe('/motion/snap', phone, 'Trail 1', 'left');
+  has('half the screen on an element as wide as the screen is not reported as cut short for one pixel', out, /↳ swiped 195px left by touch in \d+ms, x 196 → 1\n/);
+  // nearly as long as the screen: the start goes as far out on the element as the distance needs, to its very edge
   out = await swipe('/motion/snap', phone, 'Trail 1', 'left 380');
-  has('a swipe longer than the screen has room for is offered what fits', out, 'asked 380px, moved 194px: the end point stays on the screen (350px fit from the other edge: "left 350 from right")');
+  has('a swipe nearly as long as the screen fits on an element as wide as the screen', out,
+    /↳ swiped 380px left by touch in \d+ms, x 381 → 1 \(the finger went down right of the element's middle so that the 380px fit\)\n/);
+  lacks('…and is not sent to look for an element further right, which the screen does not have', out, 'asked 380px');
+  // longer than the element has room for (a photo 204 px wide at the left of the screen): as far as fits from its own
+  // edge, and where the finger would have to go down for all of it
+  out = await swipe('/motion/list', phone, 'Photo 1', 'left 300');
+  has('a swipe longer than its element has room for goes as far as fits, and says what a longer one needs', out,
+    /↳ swiped 202px left by touch in \d+ms, x 203 → 1: asked 300px, but only 202px fit on this element, from its right edge to the edge of the screen\. For 300px the finger must go down right of x 301: swipe an element further right on the screen\n/);
+  out = await swipe('/motion/snap', phone, 'Trail 1', 'left 500');
+  has('a swipe longer than the screen says how long a swipe can be there', out,
+    'asked 500px, but only 388px fit on this element, from its right edge to the edge of the screen. No swipe left is longer than 388px on this screen');
+  // with "from" the finger goes down where it was told
+  out = await swipe('/motion/snap', phone, 'Trail 1', 'left 300 from 30%');
+  has('with "from", a swipe cut short says that its start is why, and what leaving "from" out does', out,
+    /↳ swiped 116px left by touch in \d+ms, x 117 → 1: asked 300px, but only 116px fit from this start to the edge of the screen\. Without "from", the finger goes down where the most fits \(300px on this element\)\n/);
+  out = await swipe('/motion/snap', phone, 'Trail 1', 'left 380 from right');
+  has('…also from a named place, which is 10% in from its edge', out,
+    'asked 380px, but only 350px fit from this start to the edge of the screen. Without "from", the finger goes down where the most fits (380px on this element)');
+  out = await swipe('/motion/snap', phone, 'Trail 1', 'left 500 from 100%');
+  has('…and when no start on the element fits more, what a longer swipe needs', out,
+    'asked 500px, but only 388px fit from this start to the edge of the screen. No swipe left is longer than 388px on this screen');
+  out = await swipe('/motion/list', phone, 'Stop 3', 'down 650');
+  has('a swipe down is worded for its direction', out, /asked 650px, but only \d+px fit on this element, from its top edge to the edge of the screen\. For 650px the finger must go down above y 13: swipe an element higher on the screen\n/);
   out = await swipe('/motion/snap', phone, 'Trail 1', 'left 350 from right');
   has('…and that value swipes all of it', out, /↳ swiped 350px left by touch in \d+ms, x 351 → 1\n/);
   lacks('…with nothing left to ask for', out, 'asked 350px');
@@ -335,7 +361,7 @@ has('a pointer-event sheet answers a touch swipe too (distance as a share of the
   has('in a frame: "from right" and the full distance', out, /↳ swiped 300px left by touch in \d+ms, x 351 → 51\n/);
   has('…and the carousel in the frame is the one that scrolled', out, /↳ scrolled: "Trail cards" scrollLeft 0 → [1-9]\d*\n/);
   out = await swipe('/motion/frame', phone, 'Trail 1', 'left 300');
-  has('…a request cut short in a frame says so too', out, 'asked 300px, moved 194px: the end point stays on the screen');
+  has('…a swipe that fits only off the middle finds its start in a frame too', out, /↳ swiped 300px left by touch in \d+ms, x 301 → 1 \(the finger went down right of the element's middle so that the 300px fit\)\n/);
   out = await swipe('/motion/frame', phone, 'Trail 1', 'up 100');
   has('…a vertical swipe scrolls the page in the frame', out, /↳ scrolled: the page in the frame scrollTop 0 → [1-9]\d*\n/);
   out = await swipe('/motion/frame', desk, 'Trail 1', 'up 100');

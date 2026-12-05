@@ -8,8 +8,10 @@
  * - distance: pixels ("up 300") or a share of the screen ("left 40%"). Default: half the screen. The end point stays
  *   inside the screen; when that cuts the move short, the result says so.
  * - from: where on the element the finger goes down, along the swipe: "left", "right", "top" or "bottom" (10% in from
- *   that edge), "middle" (the default) or a share of the element ("from 80%", 0% being its left or top edge). Measured on
- *   the part of the element that is on the screen.
+ *   that edge), "middle" or a share of the element ("from 80%", 0% being its left or top edge). Measured on the part of
+ *   the element that is on the screen. Without it: the middle, or, when the distance does not fit from the middle, as
+ *   near the middle as lets it fit, out to the element's edge (the result says so), so that a swipe is cut short only
+ *   when its element has no room for it.
  * - in: how long the move takes ("in 80ms" is a flick, "in 600ms" a slow drag; 20ms to 5s). Default: 10 moves 16 ms apart.
  *
  * Self-contained on purpose: exported specs carry this function's source verbatim (fq.swipe), so a spec swipes exactly
@@ -48,12 +50,18 @@ export async function swipeGesture(page, target, value, ready) {
     const lo = across ? left : top;
     const hi = across ? right : bottom;
     const partly = hi - lo < (across ? box.width : box.height) - 1;
-    // where the finger goes down along the swipe (the middle by default), and the middle across it
-    const from = place === undefined ? (lo + hi) / 2 : Math.max(lo + 1, Math.min(hi - 1, lo + (hi - lo) * share));
     const cross = across ? (top + bottom) / 2 : (left + right) / 2;
     const span = across ? vp.width : vp.height;
     const want = m[2] === undefined ? span / 2 : m[3] === '%' ? (span * Number(m[2])) / 100 : Number(m[2]);
     const sign = dir === 'up' || dir === 'left' ? -1 : 1;
+    // Where the finger goes down along the swipe. With "from": where it was told. Without: the middle of the element, or,
+    // when the distance does not fit from there, as near the middle as lets it fit, as a person who pulls something 300 px
+    // down puts the finger high enough on it; at most at the element's edge that the swipe moves away from (`far`).
+    const mid = (lo + hi) / 2;
+    const far = sign < 0 ? Math.max(mid, hi - 1) : Math.min(mid, lo + 1);
+    const fits = sign < 0 ? 1 + want : span - 1 - want;
+    const from = place !== undefined ? Math.max(lo + 1, Math.min(hi - 1, lo + (hi - lo) * share))
+        : sign < 0 ? Math.min(far, Math.max(mid, fits)) : Math.max(far, Math.min(mid, fits));
     const to = Math.min(span - 1, Math.max(1, from + sign * want));
     const distance = Math.round(Math.abs(to - from));
     if (distance < 10)
@@ -83,13 +91,13 @@ export async function swipeGesture(page, target, value, ready) {
             }
         }
     };
-    // how far the same swipe could go with the finger put down near the edge it moves away from ("from right" for a
-    // swipe left): what the result offers when the end point cut this one short
-    const far = Math.max(lo + 1, Math.min(hi - 1, lo + (hi - lo) * (sign < 0 ? 0.9 : 0.1)));
+    // room: how far the same swipe goes from `far`, the most this element has room for. shift: how far from the middle
+    // the finger went down so that the distance fits. span: the length of the screen along the swipe.
     const room = Math.round(sign < 0 ? far - 1 : span - 1 - far);
     const result = (touch) => ({
         dir, distance, asked: Math.round(want), room, half: m[2] === undefined, touch, ms, wantMs,
         axis: across ? 'x' : 'y', from: Math.round(from), to: Math.round(to), clamped: distance < Math.round(want), partly, place,
+        shift: place === undefined ? Math.round(Math.abs(from - mid)) : 0, span: Math.round(span),
     });
     const touch = await page.evaluate(() => navigator.maxTouchPoints > 0).catch(() => false);
     if (ready)
@@ -125,17 +133,23 @@ export function swipeLine(g) {
         s += ` (asked ${g.wantMs}ms: the browser took the moves more slowly)`;
     if (g.partly && g.place)
         s += ' (the element is partly off the screen: "from" is measured on the part on it)';
+    // [the side of the middle the finger went down on, the edge it starts from at most, where a longer swipe must start]
+    const [side, edge, where] = {
+        left: ['right of', 'right', 'further right on'], right: ['left of', 'left', 'further left on'],
+        up: ['below', 'bottom', 'lower on'], down: ['above', 'top', 'higher on'],
+    }[g.dir];
     if (g.clamped) {
-        const other = { left: 'right', right: 'left', up: 'bottom', down: 'top' }[g.dir];
-        s += `: asked ${g.half ? 'half the screen, ' : ''}${g.asked}px, moved ${g.distance}px: the end point stays on the screen`;
-        // the value to send next, ready to copy: a hint that only names the option was read and not acted on
-        if (!g.place) {
-            const again = (px) => `"${g.dir} ${px} from ${other}${g.wantMs !== undefined ? ` in ${g.wantMs}ms` : ''}"`;
-            s += g.room >= g.asked ? ` (all ${g.asked}px fit from the other edge: ${again(g.asked)})`
-                : g.room > g.distance ? ` (${g.room}px fit from the other edge: ${again(g.room)})`
-                    : ' (no more fits from the other edge of this element either)';
-        }
+        // Cut short at the edge of the screen. The start is the reason, not the distance: a shorter swipe from this start
+        // is cut at the same point. Without "from" the start was already the best this element has.
+        const line = g.dir === 'up' || g.dir === 'left' ? 1 + g.asked : g.span - 1 - g.asked;
+        const longer = g.asked > g.span - 2 ? `No swipe ${g.dir} is longer than ${g.span - 2}px on this screen`
+            : `For ${g.asked}px the finger must go down ${side} ${g.axis} ${line}: swipe an element ${where} the screen`;
+        s += `: asked ${g.half ? 'half the screen, ' : ''}${g.asked}px, but only ${g.distance}px fit `;
+        s += !g.place ? `on this element, from its ${edge} edge to the edge of the screen. ${longer}`
+            : `from this start to the edge of the screen. ${g.room > g.distance ? `Without "from", the finger goes down where the most fits (${Math.min(g.room, g.asked)}px on this element)` : longer}`;
     }
+    else if (g.shift >= 10)
+        s += ` (the finger went down ${side} the element's middle so that the ${g.distance}px fit)`;
     return s;
 }
 /**

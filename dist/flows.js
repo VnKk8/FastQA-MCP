@@ -8,6 +8,7 @@ import { exportBundle } from './services.js';
 import { findConsentButton, COOKIE_WAIT_MS } from './cookies.js';
 import { uploadFiles, UPLOAD_MAX_BYTES } from './upload.js';
 import { swipeGesture } from './gesture.js';
+import { axeDocument } from './a11y.js';
 import { pointerAct } from './moving.js';
 import { signatureOf, scopeKey, scopeOf, compareBehaviour, readBehaviour } from './quality/baseline.js';
 export { FLOW_DIR };
@@ -294,11 +295,13 @@ function fastqa(page: import('@playwright/test').Page) {
       const order = ['critical', 'serious', 'moderate', 'minor'];
       const lim = order.indexOf(level) < 0 ? 1 : order.indexOf(level);
       const issues: string[] = [];
+      // each document is run on its own, a frame as a frame: the source of fastqa's own run, verbatim
+      const inDocument: any = ${axeDocument.toString()};
       for (const f of page.frames()) {
         if (f.isDetached()) continue;
         try {
           if (!(await f.evaluate(() => typeof (window as any).axe !== 'undefined'))) await f.evaluate(source);
-          const res: any[] = await f.evaluate(async () => (await (window as any).axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] }, resultTypes: ['violations'] })).violations.map((v: any) => ({ impact: v.impact || 'minor', id: v.id, count: v.nodes.length })));
+          const res: any[] = await f.evaluate(inDocument, f === page.mainFrame());
           for (const v of res) if (order.indexOf(v.impact) <= lim) issues.push(\`[\${v.impact}] \${v.id} ×\${v.count}\`);
         } catch { /* frame navigated away or blocks script injection */ }
       }
