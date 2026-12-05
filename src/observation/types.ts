@@ -14,6 +14,7 @@ export interface Association {
 
 export type ObservationKind =
   | 'request' | 'response' | 'request_finished' | 'request_failed'
+  | 'response_unparsed'
   | 'console_error' | 'page_error' | 'state_change';
 
 export interface Observation {
@@ -37,7 +38,12 @@ export interface BodyInfo {
   bytes?: number;
   /** sanitized JSON, present only when capture was explicitly allowed for this endpoint */
   json?: unknown;
+  /** of an answer the page could not parse: its title, first heading or first characters; sanitized, one line, at most 200 characters; only when capture was allowed */
+  excerpt?: string;
 }
+
+/** How the page failed to read an answer as JSON: the parse failed on a token, the body ended early, or an XMLHttpRequest with responseType "json" gave null. */
+export type Misread = 'failed' | 'early' | 'null';
 
 /** One network request from start to completion. URLs are sanitized before they are stored here. */
 export interface RequestRecord {
@@ -62,6 +68,17 @@ export interface RequestRecord {
   endedMs?: number;
   status?: number;
   contentType?: string;
+  /** the content-length the answer declared: the size of its body on the wire (the compressed size when `encoded`); absent when it declared none */
+  bytes?: number;
+  /** the answer has a content-encoding (gzip, br, …) */
+  encoded?: true;
+  /** fetch / xhr whose Accept header names JSON: 'only' when JSON is all it accepts at full weight, 'also' when it accepts anything as well */
+  asksJson?: 'only' | 'also';
+  /** the page read this answer as JSON and failed (told by the page probe); `misreadSure`: a body is known to have been there */
+  misread?: Misread;
+  misreadSure?: true;
+  /** not judged: when the parse failed the page still had an unread copy of the answer (a clone), so it may have read it another way */
+  misreadSpare?: true;
   failure?: string;
   aborted?: boolean;
   redirectedFrom?: string;

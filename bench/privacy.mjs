@@ -190,7 +190,7 @@ const rule = { id: 'ORDER-SUCCESS', method: 'POST', path: '/api/orders', status:
     await full.call('open', { url: `${base}/facts/storea`, fresh: true });
     const r = await full.raw('screenshot', {});
     const dim = await size(r.content.find((x) => x.type === 'image').data);
-    check('FASTQA_SCREENSHOT_SCALE=off: the screenshot at full size, as 1.0.7 returned it', dim.w === 1280 && dim.h === 800 && r.content.length === 1, JSON.stringify(dim));
+    check('FASTQA_SCREENSHOT_SCALE=off: the screenshot at full size, as 1.0.7 returned it', dim.w === 1280 && dim.h === 800 && r.content.filter((x) => x.type === 'image').length === 1, JSON.stringify(dim));
     await full.close();
   }
   await browser.close();

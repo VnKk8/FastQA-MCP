@@ -43,8 +43,71 @@ function thirdParty(rec: RequestRecord): string {
 }
 const short = (rec: RequestRecord) => `${rec.method} ${rec.firstParty ? rec.url.replace(rec.origin, '') : thirdParty(rec)}`;
 
+/**
+ * What a row says after its status when the answer is not what the page asked for: the page read it as JSON and failed
+ * (a fact from the page probe), or its Accept header asked for JSON and it got text/html (headers only: not judged).
+ * Other rows stay as short as they were.
+ */
+function answerMark(r: RequestRecord): string {
+  const type = (r.contentType ?? 'no content type').slice(0, 60);
+  if (r.misread) {
+    const how = r.misreadSpare ? 'not parsed, with an unread copy kept (not judged: the page may read that as text)' : r.misread === 'failed' ? 'not parsed' : r.misread === 'early' ? `ended early${r.misreadSure ? '' : ' (empty or cut short)'}` : `null${r.misreadSure ? '' : ' (empty or not JSON)'}`;
+    return ` ${type}, read as JSON: ${how}`;
+  }
+  if (r.asksJson && r.contentType === 'text/html' && r.status !== undefined && r.status >= 200 && r.status < 300) return ` text/html, Accept ${r.asksJson === 'only' ? 'asks for' : 'names'} JSON`;
+  return '';
+}
+/** The body line of a request in a detail view. An answer the page could not parse says why its body is not shown and what would show an excerpt. */
+function bodyLine(r: RequestRecord, withPayload: boolean): string {
+  const b = r.body!;
+  if (r.misread && b.state === 'skipped') return `    body: not captured (${b.reason})${b.reason === 'capture-off' || b.reason === 'origin-not-allowed' ? `; capture.payloads "json" with ${r.origin} in capture.allowedOrigins adds a short excerpt` : ''}`;
+  return `    body: ${b.state}${b.reason ? ` (${b.reason})` : ''}${b.bytes !== undefined ? ` ${b.bytes} bytes` : ''}${withPayload && b.json !== undefined ? ` ${JSON.stringify(b.json).slice(0, 1500)}` : ''}${withPayload && b.excerpt !== undefined ? ` excerpt ${JSON.stringify(b.excerpt)}` : ''}`;
+}
+
+const size = (n: number) => (n < 1000 ? `${n} B` : n < 1e6 ? `${(n / 1000).toFixed(n < 10000 ? 1 : 0)} kB` : `${(n / 1e6).toFixed(1)} MB`);
+/**
+ * What the answers of the session weigh, for "what makes this page slow to load": totals by resource type and the three
+ * largest answers. From the content-length each answer declared, which is read with the other headers and costs nothing
+ * per request; the browser is never asked for sizes. It is the size of the body on the wire (the compressed size of an
+ * encoded answer). An answer that declared none (chunked) is counted as unknown and its type's total says "≥": never a
+ * guess. Computed when the summary is asked, over the requests still retained. Redirects, answers without a body and
+ * failed requests are left out; an answer the browser took from its cache counts with the size it declared.
+ */
+function weightLines(obs: Observer): string[] {
+  const by = new Map<string, { n: number; bytes: number; unknown: number }>();
+  const top: RequestRecord[] = [];
+  let n = 0; let bytes = 0; let unknown = 0;
+  for (const r of obs.requests.values()) {
+    if (r.status === undefined || r.failure || (r.status >= 300 && r.status < 400) || r.status === 204 || r.method === 'HEAD') continue;
+    let t = by.get(r.resourceType);
+    if (!t) by.set(r.resourceType, (t = { n: 0, bytes: 0, unknown: 0 }));
+    t.n++; n++;
+    if (r.bytes === undefined) { t.unknown++; unknown++; continue; }
+    t.bytes += r.bytes; bytes += r.bytes;
+    let i = top.length;
+    while (i > 0 && top[i - 1].bytes! < r.bytes) i--;
+    if (i < 3) { top.splice(i, 0, r); if (top.length > 3) top.pop(); }
+  }
+  if (!n) return [];
+  // "≥" and "unknown": a size nobody declared is never guessed
+  const some = (x: { n: number; bytes: number; unknown: number }) => (x.unknown === x.n ? 'unknown' : `${x.unknown ? '≥' : ''}${size(x.bytes)}${x.unknown ? ` (${x.unknown} unknown)` : ''}`);
+  const types = [...by].sort((a, b) => b[1].bytes - a[1].bytes || b[1].n - a[1].n);
+  const shown = types.slice(0, 6).map(([type, x]) => `${type} ${x.n} ${some(x)}`);
+  if (types.length > 6) shown.push(`+${types.length - 6} more types`);
+  const where = (r: RequestRecord) => { const u = r.firstParty ? r.url.replace(r.origin, '') : thirdParty(r); return u.length > 80 ? u.slice(0, 79) + '…' : u; };
+  return [
+    `weight: ${some({ n, bytes, unknown })} in ${n} answers (content-length as declared: the size on the wire) · ${shown.join(' · ')}`,
+    top.length ? `largest: ${top.map((r) => `${size(r.bytes!)} ${r.resourceType} ${where(r)}`).join(' · ')}` : '',
+  ];
+}
+
+/** The body line of the network view (details): as before, and as in a finding for an answer the page could not parse. */
+const networkBody = (r: RequestRecord) => (r.misread
+  ? bodyLine(r, true)
+  : `    body: ${r.body!.state}${r.body!.reason ? ` (${r.body!.reason})` : ''}${r.body!.json !== undefined ? ` ${JSON.stringify(r.body!.json).slice(0, 1500)}` : ''}`);
+
 export function requestRow(obs: Observer, r: RequestRecord): string {
-  const status = r.failure ? (r.aborted ? 'aborted' : `FAILED ${r.failure.replace(/^net::/, '')}`) : r.status ?? 'pending';
+  const status = r.failure ? (r.aborted ? 'aborted' : `FAILED ${r.failure.replace(/^net::/, '')}`) : `${r.status ?? 'pending'}${answerMark(r)}`;
   const dur = r.endedMs !== undefined ? ms(r.endedMs - r.startedMs) : r.responseMs !== undefined ? `ttfb ${ms(r.responseMs - r.startedMs)}` : 'in flight';
   return `${r.id} ${short(r)} → ${status} · ${r.resourceType}${r.firstParty ? '' : ' · third-party'} · ${dur} · ${r.pageId ?? '-'} · ${obs.actions.describe(r.association)} — ${r.association.reason}${r.traceId ? ` · trace ${r.traceId}` : ''}`;
 }
@@ -54,6 +117,7 @@ function eventLine(e: Observation): string {
   switch (e.kind) {
     case 'request': return `${e.eventId} request ${d.method} ${d.url}${d.redirectedFrom ? ` (redirect of ${d.redirectedFrom})` : ''}`;
     case 'response': return `${e.eventId} response ${d.requestId} status ${d.status} · ttfb ${d.ttfbMs}ms${d.contentType ? ` · ${d.contentType}` : ''}`;
+    case 'response_unparsed': return `${e.eventId} unparsed ${d.requestId} status ${d.status}${d.contentType ? ` · ${String(d.contentType).slice(0, 60)}` : ''} · the page read it as JSON (${d.via}): ${d.how === 'failed' ? 'not parsed' : d.how === 'early' ? 'ended early' : 'null'}`;
     case 'request_finished': return `${e.eventId} finished ${d.requestId} status ${d.status ?? '-'} · ${d.durationMs}ms`;
     case 'request_failed': return `${e.eventId} failed ${d.requestId} ${d.method} ${d.url} — ${d.errorText}${d.aborted ? ` (abort${d.navigationEvidence ? ', page navigated' : ''})` : ''}`;
     case 'console_error': return `${e.eventId} console.error ${JSON.stringify(d.text)}${d.source ? ` @ ${d.source}` : ''}`;
@@ -83,7 +147,7 @@ export function findingDetail(obs: Observer, f: Finding, withPayload: boolean): 
     const r = obs.requests.get(rid);
     if (!r) { out.push(`  request ${rid}: no longer retained`); continue; }
     out.push(`  request ${requestRow(obs, r)}`);
-    if (r.body) out.push(`    body: ${r.body.state}${r.body.reason ? ` (${r.body.reason})` : ''}${r.body.bytes !== undefined ? ` ${r.body.bytes} bytes` : ''}${withPayload && r.body.json !== undefined ? ` ${JSON.stringify(r.body.json).slice(0, 1500)}` : ''}`);
+    if (r.body) out.push(bodyLine(r, withPayload));
     if (withPayload && r.requestShape !== undefined) out.push(`    request fields: ${JSON.stringify(r.requestShape).slice(0, 600)}`);
   }
   return out;
@@ -103,6 +167,7 @@ export function queryEvidence(obs: Observer, q: EvidenceQuery): string {
       const lines = [
         `session ${obs.sessionId} · run ${obs.runId} · mode ${obs.cfg.mode} · started ${obs.startedAt.toISOString()}${obs.endedAt ? ` · ended ${obs.endedAt.toISOString()}` : ''}`,
         `requests: ${obs.stats.tracked} observed (document/fetch/xhr; ${obs.stats.firstParty} first-party and ${obs.stats.thirdParty} third-party requests of any type) · pending ${cov.pending}`,
+        ...weightLines(obs),
         `events: ${obs.store.size} retained, ${cov.dropped} dropped · coverage ${cov.state} (of what the browser showed; backend-only traffic, service workers and WebSockets are not covered)`,
         `findings: ${cand.length} candidate${sev ? ` (${sev})` : ''} · ${by('expected').length} expected · ${by('suppressed').length} suppressed`,
         rules.size ? `by rule: ${[...rules].map(([k, n]) => `${k} ${n}`).join(', ')}` : '',
@@ -131,7 +196,7 @@ export function queryEvidence(obs: Observer, q: EvidenceQuery): string {
         (!q.batch || r.batchId === q.batch) && (!q.action || r.association.actionId === q.action || !!r.association.candidateActionIds?.includes(q.action)) &&
         (!q.finding || !!eng.findings.find((f) => f.id === q.finding)?.requestIds.includes(r.id)));
       const p = page('network', list, q);
-      return `network ${p.footer}\n${p.items.map((r) => requestRow(obs, r) + (q.details && r.body ? `\n    body: ${r.body.state}${r.body.reason ? ` (${r.body.reason})` : ''}${r.body.json !== undefined ? ` ${JSON.stringify(r.body.json).slice(0, 1500)}` : ''}` : '')).join('\n')}`;
+      return `network ${p.footer}\n${p.items.map((r) => requestRow(obs, r) + (q.details && r.body ? `\n${networkBody(r)}` : '')).join('\n')}`;
     }
     case 'timeline': {
       type Row = { t: number; line: string; action?: string; batch?: string };

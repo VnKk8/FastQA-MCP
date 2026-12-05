@@ -330,6 +330,7 @@ Work like an evidence-driven QA engineer with fastqa.
 - After each meaningful batch, say what was verified, the main new lead and what is unknown; never narrate clicks or paste telemetry.
 - Read the ↳ lines before asking for more: what each step did, what the page says now, layout leads and form test ideas. Take a screenshot only when the look matters; ask several checks in one act with keep_going.
 - QA findings are leads, not confirmed defects: observations are facts, cause and impact are hypotheses. Use the "Next:" check; open evidence only for leads that matter. Never repeat a submission just to confirm a finding.
+- Rate a finding by what you proved: say how often it reproduced, and give no severity to what you could not reproduce. A cause you did not check is a hypothesis. Behaviour that may be intended is a question for the owner, not a defect. What the automation could not do (a click, a gesture) is a limit of the test: report it apart from the findings.
 - Keep apart: verified assertions, candidate findings, expected failures (negative tests), checks not evaluated and what was not tested.
 - Stop when the scope is verified or blocked; finish with the tested scope, verdict, findings with ids and what was not tested.
 - Parallel subagents: give each an independent mission, its own lane (open with lane) and test data, never the same record. Each passes its lane on every call, closes it when done, and reports mission, lane, session id, assertions, findings and what it did not test.
@@ -420,7 +421,7 @@ While steps run, FastQA watches the browser and applies deterministic rules (no 
 
 | | Area | Rules |
 | :---: | :--- | :--- |
-| 🌐 | **Network and page errors** | `NET-5XX`, `NET-4XX`, `NET-FAIL`, `JS-EXCEPTION`, `CONSOLE-ERROR` (first party only) |
+| 🌐 | **Network and page errors** | `NET-5XX`, `NET-4XX`, `NET-FAIL`, `JS-EXCEPTION`, `CONSOLE-ERROR` (first party only), `NET-UNPARSED` (a 200 the page could not read as JSON) |
 | 💬 | **What the person was told** | `SILENT-FAILURE` (a save failed and the page said nothing), `FALSE-SUCCESS` ("Saved!" although every save failed), `FALSE-FAILURE` (an error message although every call succeeded), `STUCK-LOADING` (a spinner outlives its calls) |
 | 🖱️ | **Clicks and submits** | `DUPLICATE-SUBMIT` (same body sent twice; idempotency keys respected), `KEYED-RETRY`, `DEAD-CLICK`, `BROKEN-IMAGE` |
 | ⚙️ | **Optional, when configured** | `BUSINESS-ERROR` (e.g. HTTP 200 with `success: false`), `ENVELOPE-ERROR`, `CONTRACT-*` (OpenAPI or Swagger, JSON or YAML; body schemas need payload capture), `PERF-SLOW`, `PERF-CALLS`, `PERF-BASELINE`, `STATE-INVARIANT` |
@@ -431,7 +432,7 @@ While steps run, FastQA watches the browser and applies deterministic rules (no 
 - **Facts instead of extra calls.** `↳` lines say what each action did (calls, navigation, messages that came and went, a blocked form, a field that kept a different value) and why a step failed (closest names, a covering element, empty required fields). Field lines show the rules the browser enforces (`maxlength:10 pattern:\d{10}`).
 - **Privacy first.** Metadata only by default; query values, credentials and recognised secrets are removed from every output; page text is kept on one line so it can never forge a result line.
 
-**Safe targeting.** `"Delete" within "Invoice 1001"` acts in that row only; `within` is never widened (a match in another row is refused) and works in frames. A destructive label (Delete, Remove, Pay, Place order, Submit, Confirm…) that matches several elements is **not clicked**: the step lists the candidates with their rows. A click on a ref in one of several rows is recorded with that row's stable id, so a replay never changes another record; without one, the replay refuses.
+**Safe targeting.** `"Delete" within "Invoice 1001"` acts in that row only; `within` is never widened (a match in another row is refused) and works in frames. A destructive label (Delete, Remove, Pay, Place order, Submit, Confirm…) that matches several elements is **not clicked**: the step lists the candidates with their rows. Of several other matches, the one in view is taken when the first is out of view (another slide of a carousel), and the step says so. A click on a ref in one of several rows is recorded with that row's stable id, so a replay never changes another record; without one, the replay refuses.
 
 **Role permissions.** Label a flow with a role (`"role": "viewer"` or `--role=viewer`), perform the operation, then assert `{ "do": "expect_permission", "target": "POST /api/projects", "value": "denied" }`, or a control (`"Delete user"`). The backend's answer, UI-only evidence (a hidden button never proves an endpoint is protected) and "not tested" stay apart; runs end with a permission matrix. FastQA never sends, retries or probes operations by itself.
 

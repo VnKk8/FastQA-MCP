@@ -5,6 +5,7 @@ import { redactor as sharedRedactor } from './privacy/redact.js';
 import { FLOW_DIR } from './dirs.js';
 import { madeDir, removeMadeDirs } from './upload.js';
 import { probeInit, mergeProbes } from './probe.js';
+import { watchMotion } from './motion.js';
 import { oneLine } from './util/text.js';
 /** Containers that hold one record each: a table row, a list item, an article, a card. */
 const ROWS = 'tr,[role=row],li,[role=listitem],article,[role=article],[class*=card],[class*=Card]';
@@ -30,6 +31,13 @@ export function identityOf(line) {
 }
 /** Thrown in strict locator mode when a target matches more than one element. */
 export class AmbiguousTargetError extends Error {
+}
+/** The line a step gets when its target matched several elements and the one in view was taken, not the first. */
+export function inViewLine(target, n, s) {
+    const q = (x) => JSON.stringify(oneLine(x, 40));
+    const named = !!s.name && !!s.first && s.name !== s.first;
+    return `${JSON.stringify(target)} matches ${n} elements: took ${named ? `${q(s.name)}, ` : ''}the ${s.inView === 1 ? 'only one' : `first of the ${s.inView}`} in view ` +
+        `(the first${named ? `, ${q(s.first)},` : ' in the page'} is out of view)`;
 }
 /**
  * FQA-10: a target that cannot be looked up, as opposed to one that is not there. An invalid selector, an unknown ref, a
@@ -179,7 +187,7 @@ export class Session {
                 console.error(`fastqa: config: ${w}`);
         }
         if (!this.browser)
-            this.browser = await launch();
+            this.browser = await launch(await wantsFull(this.device));
         if (!this.context) {
             const [w, h] = (env.FASTQA_VIEWPORT || '1280x800').split('x').map(Number);
             const tls = { ignoreHTTPSErrors: this.cfg.browser.ignoreHTTPSErrors };
@@ -188,13 +196,22 @@ export class Session {
                 : await this.browser.newContext({ ...(this.device ? deviceProfile((await playwright()).devices, this.device) : { viewport: { width: w, height: h } }), ...tls, ...(this.motion ? { reducedMotion: this.motion } : {}) });
             this.context.setDefaultTimeout(DEFAULT_TIMEOUT);
             this.obs = new Observer(this.cfg, this.redactor);
-            this.obs.environment.browser = `chromium ${this.browser.version()}`;
+            this.obs.environment.browser = `chromium ${this.browser.version()}${shellReason(this.browser) ? ' (headless shell)' : ''}`;
             if (this.device)
                 this.obs.environment.device = this.device;
             for (const h of sessionHooks.created)
                 h(this);
             this.attachContext(this.context);
             await this.guardOrigins(this.context);
+            // how the page probe says that the page read an answer as JSON and failed (see probe.ts): called only then, never
+            // per request. Registered before the probe, so the probe finds it in every document.
+            await this.context.exposeBinding('__fqNet', (src, d) => {
+                try {
+                    if (!env.FASTQA_CDP_URL || this.attachedPages.has(src.page))
+                        this.obs.onUnparsed(src.page, src.frame, d);
+                }
+                catch { /* observation never breaks a page call */ }
+            }).catch(() => { });
             // the page probe: what an action did that the final snapshot cannot show (see probe.ts)
             await this.context.addInitScript(probeInit).catch(() => { });
         }
@@ -207,6 +224,9 @@ export class Session {
         if (motionChanged)
             for (const p of this.context.pages())
                 await p.emulateMedia({ reducedMotion: this.motion }).catch(() => { });
+        // with "reduce" only: notes matchMedia queries about the setting from the next page load on (see motion.ts)
+        if (this.motion === 'reduce')
+            await watchMotion(this.context);
         // before the page loads anything, so its own start-up runs at that speed too (new pages and popups: attachPage)
         if (cpuChanged || this.cpu)
             for (const p of this.context.pages())
@@ -582,7 +602,11 @@ export class Session {
             // to the action too: wait for it as well, within the same bound
             const before = this.starts;
             const left = Math.max(50, maxMs - (Date.now() - start));
-            const dom = await page.evaluate(domSettleInPage, { quietMs: 80, maxMs: left }).catch(() => undefined);
+            // ago: how long since the action started. On a page with known steady movers the wait leaves their changes out
+            // and ends early only after another change since then (see domSettleInPage)
+            // keep: with reduced motion asked for, the page remembers the steady elements of this wait for one later look (motion.ts)
+            const dom = await page.evaluate(domSettleInPage, { quietMs: 80, maxMs: left, ago: since === undefined ? 0 : Date.now() - since, keep: this.motion === 'reduce' }).catch(() => undefined);
+            this.settled = dom && { url: page.url(), dom, page, gen: this.docGen };
             if (dom)
                 this.noteBusy(page.url(), dom);
             if (this.starts === before || !busy() || Date.now() - start >= maxMs)
@@ -591,34 +615,71 @@ export class Session {
     }
     /** requests started in this context so far (settle: did a new one start while the DOM settled?) */
     starts = 0;
+    settled;
+    /** The latest DOM settle of the page as it is now: quiet or not, and who kept changing. Unset once the page navigated or closed. */
+    get lastSettle() {
+        const s = this.settled;
+        return s && s.page === this.page && s.gen === this.docGen ? { url: s.url, dom: s.dom } : undefined;
+    }
     /** a settle that never paused, for the result being built (see takeBusy) */
     busyNow;
-    /** pages (URL without hash) whose busy line was given in this session */
+    /** what was said busy in this browser session: the page (URL without hash) with each element named, kept apart by a space */
     busySaid = new Set();
+    busySaidIn;
+    /** which of the two cost sentences of the busy line this session has given in full: true = left out of waits, false = holds every wait */
+    busyExplained = new Set();
     /**
-     * A page a script keeps changing (an animation that sets a style on every frame) never pauses, so every action on it
-     * waits the whole settle; on a slow phone that work also runs during every scroll and transition. Only a wait of a
-     * second or more that never paused, with an element that changed at least 20 times in it: a page that is still
-     * rendering pauses, and a short window proves nothing.
+     * A page a script keeps changing (an animation that sets a style on every frame) never pauses, so a wait on it runs
+     * to its cap until the mover is known and left out (see domSettleInPage); on a slow phone that work also runs during
+     * every scroll and transition. Only a wait of a second or more that never paused: a page that is still rendering
+     * pauses, and a short window proves nothing.
      */
     noteBusy(url, d) {
-        const top = d.top?.[0];
-        if (d.quiet || d.ms < 1000 || !top)
-            return;
-        const more = (d.movers ?? 1) - 1;
-        this.busyNow = { url, line: `busy page: the page changed for ${d.ms}ms without an 80 ms pause: a script keeps changing ${top.what.join(', ')} of ${top.el} (${top.n}×)${more > 0 ? ` and ${more} more element${more === 1 ? '' : 's'}` : ''}. Every action here waits the full settle, and on a slow device this work competes with scrolling and transitions` };
+        if (!d.quiet && d.ms >= 1000)
+            this.busyNow = { url, d };
     }
-    /** "\n↳ busy page: …" after a settle that never paused, once per page in a session; '' otherwise. Always clears it. */
+    /**
+     * "\n↳ busy page: …" after a settle that never paused; '' otherwise. Always clears it. Said once per situation in a
+     * browser session: the page and who keeps changing. An app that shows every view under one URL has a different
+     * situation in each view, so the URL alone is not the key; the same elements in a later wait are not news.
+     */
     takeBusy() {
         const b = this.busyNow;
         this.busyNow = undefined;
-        const key = b?.url.split('#')[0];
-        if (!b || !key || !this.page || this.page.isClosed() || this.page.url().split('#')[0] !== key || this.busySaid.has(key))
+        if (this.busySaidIn !== this.context) {
+            this.busySaid.clear();
+            this.busySaidIn = this.context;
+        }
+        const at = b?.url.split('#')[0];
+        if (!b || !at || !this.page || this.page.isClosed() || this.page.url().split('#')[0] !== at)
+            return '';
+        const d = b.d;
+        const name = (m) => `${m.what.join(', ')} of ${m.el}`;
+        // who: the steady elements, or the kind most of the changed ones are, or nobody that can be named
+        const who = d.top?.length ? d.top.map(name) : [d.most ? name(d.most) : ''];
+        const lead = who.findIndex((w) => !this.busySaid.has(`${at} ${w}`));
+        if (lead < 0)
             return '';
         if (this.busySaid.size >= 500)
             this.busySaid.clear();
-        this.busySaid.add(key);
-        return `\n↳ ${b.line}`;
+        for (const w of who)
+            this.busySaid.add(`${at} ${w}`);
+        const top = d.top?.[lead];
+        const more = (d.movers ?? 1) - 1;
+        const n = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+        const what = top
+            ? `a script keeps changing ${who[lead]} (${top.n}×)${more > 0 ? ` and ${n(more, 'more element')}` : ''}`
+            : `${n(d.els ?? 0, 'element')} changed ${n(d.changes ?? 0, 'time')} in all${d.most ? ` (${d.most.els < (d.els ?? 0) ? 'mostly ' : ''}${who[0]})` : ''}`;
+        // steady attributes only (an animation): later waits leave them out. Text or content that keeps changing still holds every wait
+        const left = !!d.apart && d.apart === d.movers;
+        // what it costs is explained once for each of the two cases; an app with a mover in every view gets the line many
+        // times, and from the second time on it only says which case this is
+        const first = !this.busyExplained.has(left);
+        this.busyExplained.add(left);
+        const cost = left
+            ? (first ? 'Once they have gone on for a second with no action, waits here leave these changes out and last the full settle only when nothing else changes;' : 'Waits leave these changes out, as before')
+            : (first ? 'Every action here waits the full settle, and' : 'Every action here waits the full settle');
+        return `\n↳ busy page: the page changed for ${d.ms}ms without an 80 ms pause: ${what}. ${cost}${first ? ' on a slow device this work competes with scrolling and transitions' : ''}`;
     }
     async snapshot(mode = 'interactive', root, max = Number(env.FASTQA_MAX_LINES || 250)) {
         const page = this.page;
@@ -1010,6 +1071,18 @@ export class Session {
                                 throw new Error(`Not executed: ${JSON.stringify(t)} now finds an element that is not ${o.identity.role} ${JSON.stringify(o.identity.name)} (the page changed since this step was recorded)`);
                             }
                         }
+                        // Several matches that nothing above refused: a person acts on the one they see. When the first is out of view
+                        // (another slide of a carousel, an item far up a list, a field in a closed drawer) and another is in view, that
+                        // one is the target, and the step says so. A selector, or a step that carries a recorded identity, keeps the
+                        // first match. One evaluation, only when there are several matches.
+                        const seen = n > 1 && !raw && !o.identity ? await this.firstInView(v) : undefined;
+                        if (seen) {
+                            const loc = v.nth(seen.i);
+                            // the exported code counts all matches of the strategy, hidden ones too
+                            const at = (await found.loc.count().catch(() => n)) === n ? seen.i
+                                : await loc.evaluate((el, all) => all.indexOf(el), await found.loc.elementHandles()).catch(() => seen.i);
+                            return { loc, record: t, code: `${found.code}.nth(${at})`, frame: fr(chain), ...(found.record ? { within: found.record } : {}), warn: inViewLine(t, n, seen) };
+                        }
                         const code = !raw ? `${found.code}.first()` : found.code;
                         return { loc: v.first(), record: t, code, frame: fr(chain), ...(found.record ? { within: found.record } : {}), ...(o.identity ? { identity: o.identity } : {}) };
                     }
@@ -1235,6 +1308,52 @@ export class Session {
      * Stamps refs on the first matches and describes them compactly, so the caller can retry with an exact ref.
      * mode: strict (strict mode), guard (a destructive label without strict mode), within (still several inside the container).
      */
+    /**
+     * Among several visible matches, the first one a person has in view, when the first match is out of view. Undefined
+     * when the first match is in view or none is: then the first match stays the target.
+     * In view: the centre of the element is inside the viewport and inside every parent that cuts its content off (a
+     * scroller, a clipping box), or the element is what is painted at its centre. The second test keeps an element that a
+     * clipping parent does not cut off at all (an absolutely placed menu) from being taken for hidden.
+     */
+    async firstInView(v) {
+        return v.evaluateAll((els) => {
+            const vw = window.innerWidth;
+            const vh = window.innerHeight;
+            const inView = (el) => {
+                const r = el.getBoundingClientRect();
+                const x = r.left + r.width / 2;
+                const y = r.top + r.height / 2;
+                if (!r.width || !r.height || x < 0 || y < 0 || x >= vw || y >= vh)
+                    return false;
+                let cut = false;
+                // parents across shadow roots too: a carousel may hold its slides in one
+                const up = (e) => e.parentElement ?? (e.getRootNode().host ?? null);
+                for (let p = up(el); p && !cut; p = up(p)) {
+                    const cs = getComputedStyle(p);
+                    const cx = cs.overflowX !== 'visible';
+                    const cy = cs.overflowY !== 'visible';
+                    if (!cx && !cy)
+                        continue;
+                    const b = p.getBoundingClientRect();
+                    cut = (cx && (x < b.left || x >= b.right)) || (cy && (y < b.top || y >= b.bottom));
+                }
+                if (!cut)
+                    return true;
+                const root = el.getRootNode();
+                const hit = (typeof root.elementFromPoint === 'function' ? root : document).elementFromPoint(x, y);
+                return !!hit && (hit === el || el.contains(hit));
+            };
+            // never a field's value: its label or placeholder
+            const name = (el) => String(el.getAttribute('aria-label')
+                || (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) ? el.labels?.[0]?.textContent || el.getAttribute('placeholder') : el.innerText)
+                || el.getAttribute('title') || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+            const some = els.slice(0, 200);
+            if (!some.length || inView(some[0]))
+                return undefined;
+            const seen = some.map((el, i) => (inView(el) ? i : -1)).filter((i) => i > 0);
+            return seen.length ? { i: seen[0], inView: seen.length, name: name(some[seen[0]]), first: name(some[0]) } : undefined;
+        }).catch(() => undefined);
+    }
     /** How many different record containers (rows, list items, articles, cards) hold the visible matches; 0 or 1 = one place. */
     async distinctContainers(v) {
         return v.evaluateAll((els, sel) => {
@@ -1472,25 +1591,74 @@ let pw;
  * the model is still thinking, so the first open usually finds it loaded. One load per process, shared by every lane.
  */
 export const playwright = () => (pw ??= import('playwright').catch((e) => { pw = undefined; throw e; })); // a failed load is tried again
-export async function launch() {
+/** Browsers launch() started as the headless shell for touch sessions because the full Chromium was not there, with the reason. */
+const shells = new WeakMap();
+/** Why a browser for touch sessions is the headless shell ("full Chromium is not installed"); undefined for every other browser. */
+export const shellReason = (b) => (b ? shells.get(b) : undefined);
+const HEADLESS = !/^(1|true|yes)$/i.test(env.FASTQA_HEADED || '');
+/**
+ * True when a session with this device gets the full Chromium (see launch): the device has a touch screen ("iPhone 13")
+ * and fastqa starts a headless browser of its own choice. Every other session runs in the browser it always ran in.
+ */
+export async function wantsFull(device) {
+    if (!device || !HEADLESS || env.FASTQA_CDP_URL || env.FASTQA_CHROME)
+        return false;
+    const { devices } = await playwright();
+    const key = Object.keys(devices).find((k) => k.toLowerCase() === device.toLowerCase());
+    return !!key && !!devices[key].hasTouch;
+}
+/**
+ * Starts the browser. `full`: for sessions with a touch device (wantsFull), the full Chromium in its headless mode, the
+ * browser code Chrome runs. Without a channel Playwright runs headless in the headless shell, another binary, where a
+ * touch swipe that ends with a fling never ends its scroll: the page stays where the finger left it, with no momentum,
+ * no scroll snap and no scrollend, and a carousel looks stuck between two cards (bench/engine.mjs). Mouse, wheel and
+ * scripted scrolling are the same in both, and the full Chromium costs more (about 100 ms per launch and per close,
+ * 100 MB, and requests of its own to Google when it starts), so the other sessions keep the shell.
+ */
+/**
+ * The full Chromium has services of its own that call Google when it starts: push messaging (a device check-in and a
+ * registration), the list of signed-in accounts and a call to the search site. The headless shell has none of them.
+ * Each has a switch for its address: pointed at a closed local port, they fail at once and nothing leaves the computer.
+ * Pages are not affected (the switches name the browser's own endpoints, not what a page may load).
+ * Measured with a net log (bench/engine.mjs): what is left is one request for the time
+ * (clients2.google.com/time, which carries nothing about the session) and, on a computer whose DNS server is a public
+ * one that offers DNS over HTTPS (8.8.8.8, 1.1.1.1), the lookups it would send to that server anyway, over HTTPS. Those
+ * two can only be turned off with --disable-features, and a second --disable-features replaces Playwright's own list,
+ * which changes how pages behave (third-party storage, for one). So they stay, and PRIVACY.md says so.
+ */
+export const FULL_QUIET = [
+    '--gcm-checkin-url=http://127.0.0.1:9/', '--gcm-registration-url=http://127.0.0.1:9/', '--gcm-mcs-endpoint=127.0.0.1:9',
+    '--gaia-url=http://127.0.0.1:9', '--google-base-url=http://127.0.0.1:9/',
+];
+export async function launch(full = false) {
     const { chromium } = await playwright();
     if (env.FASTQA_CDP_URL)
         return chromium.connectOverCDP(env.FASTQA_CDP_URL);
-    const headless = !/^(1|true|yes)$/i.test(env.FASTQA_HEADED || '');
+    const headless = HEADLESS;
     const args = ['--disable-dev-shm-usage', '--no-first-run', '--disable-extensions'];
     const tries = [];
     if (env.FASTQA_CHROME)
         tries.push({ executablePath: env.FASTQA_CHROME });
-    tries.push({}); // Playwright-bundled chromium
+    const fullChromium = { channel: 'chromium', args: [...args, ...FULL_QUIET] };
+    if (full && headless)
+        tries.push(fullChromium);
+    const bundled = {}; // headless: the shell (all that "playwright install --only-shell" installs); headed: the full Chromium
+    tries.push(bundled);
     tries.push({ channel: 'chrome' }); // installed Google Chrome
     tries.push({ channel: 'msedge' });
     let last;
+    let why = '';
     for (const t of tries) {
         try {
-            return await chromium.launch({ headless, args, ...t });
+            const b = await chromium.launch({ headless, args, ...t });
+            if (full && headless && t === bundled)
+                shells.set(b, why);
+            return b;
         }
         catch (e) {
             last = e;
+            if (t === fullChromium)
+                why = /Executable doesn't exist/.test(String(e)) ? 'full Chromium is not installed' : 'full Chromium did not start';
         }
     }
     throw new Error(`Could not launch a browser. Run "npx playwright install chromium" or set FASTQA_CHROME. Last error: ${String(last).split('\n')[0]}`);

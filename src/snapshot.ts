@@ -333,47 +333,205 @@ export function snapshotInPage(opts: SnapOptions): { items: SnapItem[]; truncate
 
 // Resolves when the DOM has been quiet for `quietMs`, or after `maxMs`.
 /**
- * Resolves when the DOM has not changed for quietMs, or at maxMs. When it never paused, says what kept changing: the
- * elements that changed most often (a script animation changes the same element on every frame), counted while waiting
- * (one map entry per changed node) and described only then. Descriptions come from the page: tag, id and class only.
+ * Resolves when the DOM has not changed for quietMs, or at maxMs. When it never paused, says what is known about who kept
+ * changing: how many elements changed and how often, and the steady ones, which changed in every quarter of the wait (a
+ * script animation changes the same element on every frame, or a few times a second on a slow CPU). When none was
+ * steady, the commonest kind of element among those that changed. Counted while waiting (one map entry per changed
+ * node) and described only then. Descriptions come from the page: tag, id and class only.
+ *
+ * A page with a steady mover never pauses, so the wait would always run to maxMs and prove nothing. So an attribute that
+ * changed steadily through a wait that never paused is remembered in the document (see BusyState), and a watcher stays
+ * to see what else the page changes by itself. Once a second has passed after that wait with no action, the mover's
+ * changes no longer hold up a wait; every other change does, as before. Then the wait ends early only after a change
+ * that can be the action's effect: one since the action started (`ago` ms before this call) that is neither a mover's
+ * nor something the page was seen to change with no action. Without such a change it runs to maxMs, as before. A mover
+ * that stops for a second is forgotten, and a wait in which no known mover changed is the plain one.
  */
-export function domSettleInPage(args: { quietMs: number; maxMs: number }): Promise<DomSettle> {
+export function domSettleInPage(args: { quietMs: number; maxMs: number; ago?: number; keep?: boolean }): Promise<DomSettle> {
   return new Promise((resolve) => {
+    const w = window as any;
     let timer: any;
     let finished = false;
+    let changes = 0;
     const t0 = performance.now();
-    const seen = new Map<Node, { n: number; what: Set<string> }>();
+    const seen = new Map<Node, { n: number; what: Map<string, { q: number; attr: boolean }>; apart?: boolean; since?: number }>();
     const word = (s: string | null) => (s || '').replace(/[^\w-]/g, '').slice(0, 24);
+    const kindOf = (r: MutationRecord) => (r.type === 'attributes' ? word(r.attributeName) : r.type === 'characterData' ? 'text' : 'content');
     const describe = (node: Node) => {
       const el = (node.nodeType === 1 ? node : node.parentElement) as Element | null;
       if (!el) return '';
       const cls = word((el.getAttribute('class') || '').trim().split(/\s+/)[0]);
       return el.tagName.toLowerCase() + (el.id ? '#' + word(el.id) : cls ? '.' + cls : '');
     };
+    const ownOf = (s: BusyState, node: Node) => { let o = s.own.get(node); if (!o) s.own.set(node, o = new Set()); return o; };
+    let st = w.__fqBusy as BusyState | undefined;
+    // more changed by itself than is kept track of: nothing is known for sure, so start again as a plain wait
+    if (st?.flood) st = w.__fqBusy = undefined;
+    /** a change that can be the action's effect was seen */
+    let proof = false;
+    /** a known mover changed during this wait and did not hold it up */
+    let apart = false;
+    /** movers known by then are left out of this wait (none while it is -1) */
+    let okFrom = -1;
+    if (st) {
+      // the action started then, or a little earlier (the time this call took to arrive is not counted)
+      const start = t0 - Math.max(0, args.ago ?? 0);
+      // A second with no action was watched since the last wait: the movers known by then went on by themselves, and
+      // what the page changes every second by itself is known as well
+      if (start - st.end >= 1000) st.sure = st.end;
+      for (const [node, kinds] of st.idle) {
+        for (const [kind, first] of kinds) {
+          if (first < start) ownOf(st, node).add(kind); // changed with no action: never proof of an effect
+          else if (!st.own.get(node)?.has(kind)) proof = true;
+        }
+      }
+      st.idle.clear();
+      if (proof) st.proved = t0;
+      else if (st.proved >= start) proof = true; // seen in an earlier wait of the same action
+      okFrom = st.sure;
+    }
     const done = (quiet: boolean) => {
       if (finished) return;
       finished = true; obs.disconnect(); clearTimeout(timer);
-      const ms = Math.round(performance.now() - t0);
-      if (quiet) { resolve({ quiet, ms }); return; }
-      const movers = [...seen.entries()].filter(([, v]) => v.n >= 20).sort((a, b) => b[1].n - a[1].n);
-      resolve({ quiet, ms, movers: movers.length, top: movers.slice(0, 3).map(([node, v]) => ({ el: describe(node), what: [...v.what].slice(0, 3), n: v.n })) });
-    };
-    const obs = new MutationObserver((list) => {
-      for (const r of list) {
-        const e = seen.get(r.target) ?? { n: 0, what: new Set<string>() };
-        e.n++;
-        e.what.add(r.type === 'attributes' ? word(r.attributeName) : r.type === 'characterData' ? 'text' : 'content');
-        seen.set(r.target, e);
+      const end = performance.now();
+      const ms = Math.round(end - t0);
+      const byCount = (a: [Node, { n: number }], b: [Node, { n: number }]) => b[1].n - a[1].n;
+      let res: DomSettle;
+      /** the steady elements of this wait and since when they were watched, for args.keep */
+      let kept: Node[] = []; let keptSince = t0;
+      if (quiet) {
+        // it paused apart from the known movers: they are named, so that quiet is not read as still
+        const still = [...seen.entries()].filter(([, v]) => v.apart).sort(byCount);
+        // how long all of them are known to have gone on: since the wait that first saw the latest of them began
+        let since = 0;
+        for (const [, v] of still) since = Math.max(since, v.since ?? 0);
+        kept = still.map(([node]) => node); keptSince = since;
+        res = { quiet, ms, ...(still.length ? { movers: still.length, went: Math.round(end - since), top: still.slice(0, 3).map(([node, v]) => ({ el: describe(node), what: [...v.what.keys()].slice(0, 3), n: v.n })) } : {}) };
+      } else {
+        const steady = (v: { what: Map<string, { q: number; attr: boolean }> }) => [...v.what].filter(([, k]) => k.q === 15);
+        const movers = [...seen.entries()].filter(([, v]) => steady(v).length).sort(byCount);
+        // nobody steady (many elements that each change now and then): which kind of element most of them are
+        let most: DomSettle['most'];
+        if (!movers.length) {
+          const groups = new Map<string, { el: string; what: string[]; els: number }>();
+          let i = 0;
+          for (const [node, v] of seen) {
+            if (i++ >= 1000) break;
+            const g = { el: describe(node), what: [...v.what.keys()].slice(0, 3), els: 0 };
+            const key = `${g.what.join(' ')} ${g.el}`;
+            const had = groups.get(key) ?? g;
+            had.els++; groups.set(key, had);
+            if (had.els > (most?.els ?? 0)) most = had;
+          }
+          if (most && (!most.el || most.els * 2 < Math.min(seen.size, 1000))) most = undefined;
+        }
+        // a steady attribute is remembered; a second later, with no action meanwhile, waits leave it out
+        let canLeave = 0;
+        for (const [node, v] of movers) {
+          const kinds = steady(v);
+          if (!kinds.every(([, k]) => k.attr)) continue;
+          canLeave++;
+          if (ms < 1000) continue; // a short wait proves nothing
+          if (!st) {
+            st = w.__fqBusy = { movers: new WeakMap(), own: new WeakMap(), idle: new Map(), end, proved: -1, sure: -1, flood: false, obs: new MutationObserver(watch) };
+            st.obs.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+          }
+          const known = st.movers.get(node) ?? new Map<string, { from: number; at: number; seen: number }>();
+          for (const [kind] of kinds) if (!known.has(kind)) known.set(kind, { from: end, at: end, seen: t0 });
+          st.movers.set(node, known);
+        }
+        res = { quiet, ms, els: seen.size, changes, movers: movers.length, top: movers.slice(0, 3).map(([node, v]) => ({ el: describe(node), what: steady(v).map(([kind]) => kind).slice(0, 3), n: v.n })), ...(most ? { most } : {}), ...(canLeave ? { apart: canLeave } : {}) };
+        if (ms >= 1000) kept = movers.map(([node]) => node); // a short wait proves nothing
       }
-      clearTimeout(timer); timer = setTimeout(() => done(true), args.quietMs);
+      // keep (reduced motion is asked for): the steady elements of the latest wait are remembered, weakly, so that one
+      // later look can say what became of them (followStartInPage in motion.ts). A wait with none clears it.
+      if (args.keep && typeof w.WeakRef === 'function') {
+        w.__fqSteady = kept.length ? { seen: keptSince, end, refs: kept.slice(0, 1000).map((node) => new w.WeakRef(node)) } : undefined;
+      }
+      if (st) { st.end = end; st.idle.clear(); }
+      seen.clear(); // the watcher keeps this scope alive: no node is held through it
+      resolve(res);
+    };
+    // Stays in the document between waits, once a steady mover is known: when each mover last changed (one that stopped
+    // for a second is a mover no more), and what else changed, which the next wait sorts into before and after its action.
+    const watch = (list: MutationRecord[]) => {
+      const s = w.__fqBusy as BusyState | undefined;
+      if (!s) return;
+      const now = performance.now();
+      for (const r of list) {
+        if (r.attributeName === 'data-fq') continue; // the ref a snapshot stamps on an element is not a change of the page
+        const kind = kindOf(r);
+        const known = r.type === 'attributes' ? s.movers.get(r.target) : undefined;
+        const m = known?.get(kind);
+        if (m) {
+          if (now - m.at <= 1000) { m.at = now; continue; }
+          known!.delete(kind); ownOf(s, r.target).add(kind); // it starts again by itself: a change like any other, and no effect
+        }
+        let k = s.idle.get(r.target);
+        if (!k) {
+          if (s.idle.size >= 300) { s.flood = true; s.obs.disconnect(); return; }
+          s.idle.set(r.target, k = new Map());
+        }
+        if (!k.has(kind)) k.set(kind, now);
+      }
+    };
+    // ends the wait quietMs after the last change that holds it up; while known movers go on, only after proof
+    const arm = () => { clearTimeout(timer); timer = setTimeout(() => { if (proof || !apart) done(true); }, args.quietMs); };
+    const obs = new MutationObserver((list) => {
+      // which quarter of the wait this is: a steady element changes in all four
+      const q = 1 << Math.min(3, Math.floor(((performance.now() - t0) * 4) / args.maxMs));
+      let hold = false;
+      for (const r of list) {
+        const attr = r.type === 'attributes';
+        const kind = kindOf(r);
+        const e = seen.get(r.target) ?? { n: 0, what: new Map<string, { q: number; attr: boolean }>() };
+        const k = e.what.get(kind) ?? { q: 0, attr };
+        e.n++; k.q |= q;
+        if (!attr) k.attr = false;
+        e.what.set(kind, k); seen.set(r.target, e);
+        const m = attr && st ? st.movers.get(r.target)?.get(kind) : undefined;
+        if (m && m.from <= okFrom) { e.apart = apart = true; e.since = Math.max(e.since ?? 0, m.seen); continue; }
+        hold = true;
+        if (st && !proof && !m && !st.own.get(r.target)?.has(kind)) { proof = true; st.proved = performance.now(); }
+      }
+      changes += list.length;
+      if (hold) arm();
     });
     obs.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
-    timer = setTimeout(() => done(true), args.quietMs);
+    arm();
     setTimeout(() => done(false), args.maxMs);
   });
 }
-/** quiet: the DOM paused for quietMs. Otherwise movers: elements that changed 20 times or more; top: the first three. */
-export interface DomSettle { quiet: boolean; ms: number; movers?: number; top?: Array<{ el: string; what: string[]; n: number }> }
+/**
+ * What a document knows about its steady movers, kept in the page (window.__fqBusy) so that it goes with the document.
+ * movers: per element, the attributes that changed steadily (seen: when the wait that found it began, from: when that
+ * wait ended, at: the last change; the watcher forgets one that stops for a second, so a known one went on all that
+ * time). own: what the page was seen to change with no action. idle: what changed since the last wait ended, with the
+ * time of the first change.
+ * end: when the last wait ended. proved: when a possible effect was last seen. sure: the end of the last wait that was
+ * followed by a second with no action (-1: none yet); the movers known by then are left out of waits. flood: more
+ * elements changed between two waits than idle keeps.
+ */
+interface BusyState {
+  movers: WeakMap<Node, Map<string, { from: number; at: number; seen: number }>>;
+  own: WeakMap<Node, Set<string>>;
+  idle: Map<Node, Map<string, number>>;
+  end: number; proved: number; sure: number; flood: boolean;
+  obs: MutationObserver;
+}
+/**
+ * quiet: the DOM paused for quietMs; with movers and top when it paused apart from known movers, which went on (went:
+ * for how long they were watched going on, from the start of the wait that found them until now). Otherwise
+ * els: the elements that changed; changes: how often in all; movers: those with a change that came in every quarter of
+ * the wait; top: the three that changed most (n times each, what: their steady changes); most: with no mover, the kind
+ * of element at least half of them are (els of them); apart: the movers that later waits can leave out.
+ */
+export interface DomSettle {
+  quiet: boolean; ms: number; els?: number; changes?: number; movers?: number; went?: number;
+  top?: Array<{ el: string; what: string[]; n: number }>;
+  most?: { el: string; what: string[]; els: number };
+  apart?: number;
+}
 
 // Visible text of the page including open shadow roots (innerText does not cross shadow boundaries).
 export function deepTextInPage(): string {

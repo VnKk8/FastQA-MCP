@@ -6,6 +6,12 @@ FastQA (the `fastqa-mcp` npm package, its MCP server, its command line and the C
 
 Nothing, to the author or to any other service. The FastQA server makes no network requests of its own. The browser it starts visits only the pages your agent or your flows open, and those sites see an ordinary browser visit.
 
+A browser can also make requests of its own, and which browser runs decides that:
+
+- **Playwright's headless shell** runs every session without a touch device. It makes none.
+- **Playwright's full Chromium** runs sessions with a touch device (`device: "iPhone 13"`) since 1.0.11, because touch swipes end properly only there. It has services that call Google when it starts (push messaging, the account list, a search check). FastQA points them at an address on your own computer where nothing listens, so they send nothing. Two things are left, and a test (`bench/engine.mjs`) reads the browser's own network log to check that there is nothing else: one request for the current time (`clients2.google.com/time`), which carries nothing about you or the pages, and, only when your computer's DNS server is a public one that offers DNS over HTTPS (such as 8.8.8.8 or 1.1.1.1), DNS lookups sent to that same server over HTTPS.
+- **Your installed Chrome or Edge** runs when Playwright's Chromium is not installed, or when you set `FASTQA_CHROME` or `FASTQA_CDP_URL`. It does what that browser does on its own; FastQA does not change it.
+
 Two downloads happen outside FastQA, when you choose them: `npx` fetches the package from the npm registry, and `npx playwright install chromium` fetches Playwright's Chromium if you have no Chrome or Edge.
 
 ## What it stores

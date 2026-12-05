@@ -43,6 +43,96 @@ export const EMPTY_SRC = 'empty-src:';
 export function probeInit() {
   const w = window as any;
   if (w.__fqProbe) return;
+  // What the page did with an answer it read as JSON. A status of 200 says nothing when the body is an error page: the
+  // parse fails, the page catches the error, and nothing is logged. Two readers are watched, and fastqa is told only
+  // when one fails (the __fqNet binding; at most 20 times per document): Response.json() that rejects with a
+  // SyntaxError, and an XMLHttpRequest with responseType "json" that loads with null. Nothing is done per healthy call
+  // beyond one handler on the promise, and nothing from the body leaves the page.
+  // Transparent: the page gets the promise of the original json(), so the same value, the same rejection, at the same
+  // time; send() and clone() get the same arguments and return the same (clone() only notes which copies belong together).
+  // Nothing here can throw into the page. Two things a page can tell: the functions are no longer native code
+  // (toString), and a json() promise that nobody handles at all no longer raises "unhandledrejection" (a chain that
+  // awaits it and does not catch still does).
+  // Not seen: JSON.parse of a text the page read itself (res.text(), xhr.responseText). A page may try that on any
+  // answer and keep the text when it fails, so a failed JSON.parse would not show that JSON was needed.
+  try {
+    let told = 0;
+    const then = Promise.prototype.then;
+    // url, status and content type only say which answer it was: fastqa looks it up in what it recorded itself
+    const tell = (via: string, kind: string, url: unknown, status: unknown, type: unknown, spare = false) => {
+      try {
+        if (told >= 20 || typeof w.__fqNet !== 'function' || typeof url !== 'string' || !url) return;
+        told++;
+        const sent = w.__fqNet({ via, kind, url: url.slice(0, 4096), status, type: typeof type === 'string' ? type.slice(0, 200) : null, ...(spare ? { spare } : {}) });
+        // the call's own promise must never become an unhandled rejection of the page (a context that closes meanwhile)
+        try { then.call(sent, undefined, () => {}); } catch { if (sent && typeof sent.then === 'function') sent.then(undefined, () => {}); }
+      } catch { /* never the page's problem */ }
+    };
+    const R = w.Response?.prototype;
+    // A Response and its clones (weakly held). A page that tries JSON first and reads the text when that fails
+    // (`try { await res.clone().json() } catch { await res.text() }`) keeps a copy of the body for it: a failed parse
+    // while another copy is still unread is told as "spare" and not judged, because the page may well get its data.
+    const kin = new WeakMap<object, any[]>();
+    const clone = R && Object.getOwnPropertyDescriptor(R, 'clone');
+    if (clone && typeof clone.value === 'function' && typeof w.WeakRef === 'function') {
+      const original = clone.value;
+      Object.defineProperty(R, 'clone', { ...clone, value: {
+        clone(this: any) {
+          const c = original.apply(this, arguments as any);
+          try {
+            const k = kin.get(this) ?? [new w.WeakRef(this)];
+            if (k.length < 8) { k.push(new w.WeakRef(c)); kin.set(this, k); kin.set(c, k); }
+          } catch { /* not a Response */ }
+          return c;
+        },
+      }.clone });
+    }
+    const spareOf = (res: any): boolean => {
+      try { return !!kin.get(res)?.some((r) => { const o = r.deref(); return !!o && o !== res && o.bodyUsed === false; }); } catch { return false; }
+    };
+    const json = R && Object.getOwnPropertyDescriptor(R, 'json');
+    if (json && typeof json.value === 'function') {
+      const original = json.value;
+      const header = w.Headers.prototype.get;
+      Object.defineProperty(R, 'json', { ...json, value: {
+        json(this: any) {
+          const p = original.apply(this, arguments as any);
+          try {
+            then.call(p, undefined, (e: any) => {
+              try {
+                // an abort, a network error or a body that was read before is not a parse
+                if (!e || e.name !== 'SyntaxError') return;
+                const status = this.status;
+                // "token": the message names a position or quotes the text, so the parser read some of the body. Anything
+                // else ("Unexpected end of JSON input", or a wording this does not know) may be an empty body: "early"
+                if (status >= 200 && status < 300) tell('fetch', / at position \d+| is not valid JSON/.test(String(e.message)) ? 'token' : 'early', this.url, status, header.call(this.headers, 'content-type'), spareOf(this));
+              } catch { /* a Response the page made itself, or one it changed */ }
+            });
+          } catch { /* not a promise: the page replaced json() before this ran */ }
+          return p;
+        },
+      }.json });
+    }
+    const X = w.XMLHttpRequest?.prototype;
+    const send = X && Object.getOwnPropertyDescriptor(X, 'send');
+    if (send && typeof send.value === 'function') {
+      const original = send.value;
+      const listen = EventTarget.prototype.addEventListener;
+      const header = X.getResponseHeader;
+      const loaded = function (this: any) {
+        try {
+          if (this.responseType !== 'json' || this.status < 200 || this.status > 299 || this.response !== null) return;
+          tell('xhr', 'null', this.responseURL, this.status, header.call(this, 'content-type'));
+        } catch { /* a request the page changed */ }
+      };
+      Object.defineProperty(X, 'send', { ...send, value: {
+        send(this: any) {
+          try { if (this.responseType === 'json') listen.call(this, 'load', loaded, { once: true }); } catch { /* not a request */ }
+          return original.apply(this, arguments as any);
+        },
+      }.send });
+    }
+  } catch { /* a page without fetch or XMLHttpRequest */ }
   // messages that are reported ("came and went"); NOTE adds elements that only count as "the person was told"
   const MSG = '[role=alert],[role=status],[role=alertdialog],[role=dialog],dialog,[aria-live=assertive],[aria-live=polite],[class*=toast],[class*=snackbar],[class*=Toast],[class*=Snackbar]';
   const NOTE = `${MSG},[class*=error],[class*=Error],[class*=invalid-feedback],[class*=alert],[class*=notice],[class*=notification],[class*=flash],.help-block`;

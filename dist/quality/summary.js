@@ -50,7 +50,19 @@ export function explainFinding(obs, f) {
     if (mixed && mixed.bad.some((r) => f.requestIds.includes(r.id))) {
         e.impact += `; other calls of the same action succeeded (${mixed.ok.slice(0, 3).map((r) => `${r.method} ${r.route} ${r.status}`).join(', ')}): a partial success`;
     }
+    // a parse error the page catches leaves no trace: said when nothing was logged after it, so that a clean console is
+    // not read as "it worked". An error that was logged (an uncaught one is a JS-EXCEPTION) is a finding of its own.
+    if (f.ruleId === 'NET-UNPARSED' && !errorAfter(obs, f.firstSequence))
+        e.impact = `no error was logged after it (a caught parse error leaves the console clean); ${e.impact}`;
     return e;
+}
+/** True when the page logged an error or threw one after this point of the session (from the retained events, latest first). */
+function errorAfter(obs, sequence) {
+    const all = obs.store.all();
+    for (let i = all.length - 1; i >= 0 && all[i].sequence > sequence; i--)
+        if (all[i].kind === 'console_error' || all[i].kind === 'page_error')
+            return true;
+    return false;
 }
 /**
  * " · 2/2 assertions passed", " · 1 of 3 assertions failed", " · 1/1 assertion passed, 2 not run" or " · no assertions":
@@ -124,6 +136,12 @@ export function summarize(obs, o = {}) {
     q.thirdPartyShown = obs.stats.thirdPartyFailed;
     if (tp > 0)
         tail.push(`${plural(tp, 'third-party request')} failed (not judged)`);
+    // a call whose Accept asked for JSON only and that was answered 2xx text/html, where no failed parse was seen: a fact
+    // no rule judges (a server may send JSON under a text/html label), said when new
+    const odd = (obs.stats.jsonGotHtml ?? 0) - q.jsonGotHtmlShown;
+    q.jsonGotHtmlShown = obs.stats.jsonGotHtml ?? 0;
+    if (odd > 0)
+        tail.push(`${plural(odd, 'call')} asked for JSON and got text/html (not judged; evidence {view:"network"})`);
     // a quiet result is clean only in its own scope: leads shown earlier that are still open are said, never dropped
     const earlier = shown.length ? { count: 0, top: [] } : { count: open.length, top: topTwo(open) };
     if (earlier.count)

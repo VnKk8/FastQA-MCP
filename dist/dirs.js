@@ -67,8 +67,8 @@ export async function writeNew(file, data) {
     await fs.rm(tmp, { force: true });
 }
 /**
- * Failure screenshots are bounded: keeps the newest `max` files that fastqa wrote into artifacts/ (fail-<time>.jpg and
- * <flow>-<run id or time>.jpg). Anything else in that directory is never touched.
+ * Screenshots are bounded: keeps the newest `max` files that fastqa wrote into artifacts/ (fail-<time>.jpg,
+ * shot-<time>.jpg and <flow>-<run id or time>.jpg). Anything else in that directory is never touched.
  */
 export async function pruneScreenshots(max) {
     const dir = path.join(FLOW_DIR(), 'artifacts');
@@ -81,9 +81,35 @@ export async function pruneScreenshots(max) {
         if (st?.isFile())
             files.push({ n, t: st.mtimeMs });
     }
-    files.sort((a, b) => b.t - a.t);
-    for (const f of files.slice(max))
+    // the bound is shared: the oldest go first, and images the agent asked for (shot-…) go before failure screenshots
+    files.sort((a, b) => a.t - b.t);
+    const order = [...files.filter((f) => f.n.startsWith('shot-')), ...files.filter((f) => !f.n.startsWith('shot-'))];
+    for (const f of order.slice(0, Math.max(0, files.length - max)))
         await fs.rm(path.join(dir, f.n), { force: true }).catch(() => { });
+}
+/**
+ * Keeps an image the agent asked for as artifacts/shot[-<lane>]-<ms>.jpg, within the same bound as failure screenshots.
+ * Never replaces a file. The path, or undefined when the image could not be kept (the screenshot itself is still returned).
+ */
+export async function saveShot(buf, lane, max) {
+    try {
+        const dir = path.join(FLOW_DIR(), 'artifacts');
+        for (let t = Date.now(), i = 0; i < 100; i++, t++) {
+            const file = path.join(dir, lane ? `shot-${lane}-${t}.jpg` : `shot-${t}.jpg`);
+            try {
+                await writeNew(file, buf);
+            }
+            catch (e) {
+                if (e instanceof FileExistsError)
+                    continue;
+                throw e;
+            }
+            await pruneScreenshots(max).catch(() => { });
+            return file;
+        }
+    }
+    catch { /* the image is still returned */ }
+    return undefined;
 }
 /** Resolve a user-supplied relative path inside the fastqa dir (or the project dir). Rejects traversal and absolute escapes. */
 export function inside(base, p) {

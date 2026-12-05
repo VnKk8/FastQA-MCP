@@ -10,6 +10,36 @@ export interface A11yIssue { impact: string; id: string; help: string; count: nu
 
 const ORDER: Record<string, number> = { critical: 0, serious: 1, moderate: 2, minor: 3 };
 
+/**
+ * Runs in a document that has axe: the WCAG 2.1 A/AA violations of this document alone, counted as axe counts them
+ * when it runs a page through its frames.
+ * - top: the top document, without its frames. Each frame is run by its own call; left to itself axe waits half a
+ *   second for a frame that has no axe yet, and counts a frame that has it a second time.
+ * - a frame is run as a frame, by axe's own protocol for that (runPartial, finishRun). The rules axe keeps for the top
+ *   document (a title, a language, a way past repeated blocks, the viewport) are not judged in it, and its rule for a
+ *   frame taken out of the tab order is. A frame of another origin cannot read its own element, and is run as focusable.
+ * Self-contained on purpose: exported specs carry this function's source verbatim (fq.expectAccessible).
+ */
+export async function axeDocument(top: boolean): Promise<Array<{ impact: string; id: string; help: string; count: number; examples: string[] }>> {
+  const axe = (window as any).axe;
+  const opts = { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] }, resultTypes: ['violations'] };
+  let r: any;
+  // an axe older than 4.3 has no protocol for one frame: its frames are run as before
+  if (top || typeof axe.runPartial !== 'function') r = await axe.run(document, { ...opts, iframes: false });
+  else {
+    let el: Element | null = null;
+    try { el = window.frameElement; } catch { /* another origin */ }
+    const tab = el ? parseInt(el.getAttribute('tabindex') || '', 10) : NaN;
+    const box = el ? el.getBoundingClientRect() : { width: innerWidth, height: innerHeight };
+    const part = await axe.runPartial({ include: [], exclude: [], initiator: false, focusable: !(tab < 0), size: { width: box.width, height: box.height } }, opts);
+    r = await axe.finishRun([part], opts);
+  }
+  return r.violations.map((v: any) => ({
+    impact: v.impact || 'minor', id: v.id, help: v.help, count: v.nodes.length,
+    examples: v.nodes.slice(0, 3).map((n: any) => String(n.target?.join(' ') ?? '').slice(0, 80)),
+  }));
+}
+
 /** Runs axe-core (WCAG 2.1 A/AA rules) in the page and every iframe. */
 export async function auditA11y(page: Page, frameLabel: (f: Frame) => string): Promise<A11yIssue[]> {
   const issues: A11yIssue[] = [];
@@ -18,16 +48,7 @@ export async function auditA11y(page: Page, frameLabel: (f: Frame) => string): P
     try {
       const has = await f.evaluate(() => typeof (window as any).axe !== 'undefined');
       if (!has) await f.evaluate(axeSource());
-      const res: any = await f.evaluate(async () => {
-        const r = await (window as any).axe.run(document, {
-          runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] },
-          resultTypes: ['violations'],
-        });
-        return r.violations.map((v: any) => ({
-          impact: v.impact || 'minor', id: v.id, help: v.help, count: v.nodes.length,
-          examples: v.nodes.slice(0, 3).map((n: any) => String(n.target?.join(' ') ?? '').slice(0, 80)),
-        }));
-      });
+      const res = await f.evaluate(axeDocument, f === page.mainFrame());
       const label = f === page.mainFrame() ? undefined : frameLabel(f);
       for (const v of res) issues.push({ ...v, frame: label });
     } catch { /* frame navigated away or blocked script injection (CSP) */ }
