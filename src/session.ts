@@ -80,6 +80,17 @@ export interface SessionEvent { kind: 'dialog' | 'download' | 'picker'; type?: s
 /** Thrown in strict locator mode when a target matches more than one element. */
 export class AmbiguousTargetError extends Error {}
 
+/** The match that was taken in place of the first one: its place among the matches, how many are in view, and the names. */
+export interface InView { i: number; inView: number; name: string; first: string }
+
+/** The line a step gets when its target matched several elements and the one in view was taken, not the first. */
+export function inViewLine(target: string, n: number, s: InView): string {
+  const q = (x: string) => JSON.stringify(oneLine(x, 40));
+  const named = !!s.name && !!s.first && s.name !== s.first;
+  return `${JSON.stringify(target)} matches ${n} elements: took ${named ? `${q(s.name)}, ` : ''}the ${s.inView === 1 ? 'only one' : `first of the ${s.inView}`} in view ` +
+    `(the first${named ? `, ${q(s.first)},` : ' in the page'} is out of view)`;
+}
+
 /**
  * FQA-10: a target that cannot be looked up, as opposed to one that is not there. An invalid selector, an unknown ref, a
  * frame or a container that is not on the page proves nothing about absence. `retry`: it may still appear (a container
@@ -913,6 +924,18 @@ export class Session {
               throw new Error(`Not executed: ${JSON.stringify(t)} now finds an element that is not ${o.identity.role} ${JSON.stringify(o.identity.name)} (the page changed since this step was recorded)`);
             }
           }
+          // Several matches that nothing above refused: a person acts on the one they see. When the first is out of view
+          // (another slide of a carousel, an item far up a list, a field in a closed drawer) and another is in view, that
+          // one is the target, and the step says so. A selector, or a step that carries a recorded identity, keeps the
+          // first match. One evaluation, only when there are several matches.
+          const seen = n > 1 && !raw && !o.identity ? await this.firstInView(v) : undefined;
+          if (seen) {
+            const loc = v.nth(seen.i);
+            // the exported code counts all matches of the strategy, hidden ones too
+            const at = (await found.loc.count().catch(() => n)) === n ? seen.i
+              : await loc.evaluate((el, all) => all.indexOf(el), await found.loc.elementHandles()).catch(() => seen.i);
+            return { loc, record: t, code: `${found.code}.nth(${at})`, frame: fr(chain), ...(found.record ? { within: found.record } : {}), warn: inViewLine(t, n, seen) };
+          }
           const code = !raw ? `${found.code}.first()` : found.code;
           return { loc: v.first(), record: t, code, frame: fr(chain), ...(found.record ? { within: found.record } : {}), ...(o.identity ? { identity: o.identity } : {}) };
         }
@@ -1119,6 +1142,46 @@ export class Session {
    * Stamps refs on the first matches and describes them compactly, so the caller can retry with an exact ref.
    * mode: strict (strict mode), guard (a destructive label without strict mode), within (still several inside the container).
    */
+  /**
+   * Among several visible matches, the first one a person has in view, when the first match is out of view. Undefined
+   * when the first match is in view or none is: then the first match stays the target.
+   * In view: the centre of the element is inside the viewport and inside every parent that cuts its content off (a
+   * scroller, a clipping box), or the element is what is painted at its centre. The second test keeps an element that a
+   * clipping parent does not cut off at all (an absolutely placed menu) from being taken for hidden.
+   */
+  private async firstInView(v: Locator): Promise<InView | undefined> {
+    return v.evaluateAll((els) => {
+      const vw = window.innerWidth; const vh = window.innerHeight;
+      const inView = (el: Element): boolean => {
+        const r = el.getBoundingClientRect();
+        const x = r.left + r.width / 2; const y = r.top + r.height / 2;
+        if (!r.width || !r.height || x < 0 || y < 0 || x >= vw || y >= vh) return false;
+        let cut = false;
+        // parents across shadow roots too: a carousel may hold its slides in one
+        const up = (e: Element): Element | null => e.parentElement ?? ((e.getRootNode() as ShadowRoot).host ?? null);
+        for (let p = up(el); p && !cut; p = up(p)) {
+          const cs = getComputedStyle(p);
+          const cx = cs.overflowX !== 'visible'; const cy = cs.overflowY !== 'visible';
+          if (!cx && !cy) continue;
+          const b = p.getBoundingClientRect();
+          cut = (cx && (x < b.left || x >= b.right)) || (cy && (y < b.top || y >= b.bottom));
+        }
+        if (!cut) return true;
+        const root = el.getRootNode() as Document | ShadowRoot;
+        const hit = (typeof root.elementFromPoint === 'function' ? root : document).elementFromPoint(x, y);
+        return !!hit && (hit === el || el.contains(hit));
+      };
+      // never a field's value: its label or placeholder
+      const name = (el: any): string => String(el.getAttribute('aria-label')
+        || (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) ? el.labels?.[0]?.textContent || el.getAttribute('placeholder') : el.innerText)
+        || el.getAttribute('title') || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+      const some = els.slice(0, 200);
+      if (!some.length || inView(some[0])) return undefined;
+      const seen = some.map((el, i) => (inView(el) ? i : -1)).filter((i) => i > 0);
+      return seen.length ? { i: seen[0], inView: seen.length, name: name(some[seen[0]]), first: name(some[0]) } : undefined;
+    }).catch(() => undefined);
+  }
+
   /** How many different record containers (rows, list items, articles, cards) hold the visible matches; 0 or 1 = one place. */
   private async distinctContainers(v: Locator): Promise<number> {
     return v.evaluateAll((els, sel) => {

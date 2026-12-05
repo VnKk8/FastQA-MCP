@@ -586,7 +586,7 @@ What this does not guarantee:
 
 ## Strict locators and refs
 
-By default a target that matches several elements uses the first visible one (0.3 behaviour), except a destructive label, which is never guessed (see [Safe targeting](#safe-targeting)). With `strict: true` on `act`, or `locator.strict` in the config, the step fails instead and lists refs to choose from:
+By default a target that matches several elements uses the first visible one (0.3 behaviour), or the first one in view when the first is out of view (1.0.11). A destructive label and one label in several records are never guessed (see [Safe targeting](#safe-targeting)). With `strict: true` on `act`, or `locator.strict` in the config, the step fails instead and lists refs to choose from:
 
 ```
 ✗ click "Details" — "Details" matches 2 elements and strict mode will not pick one. Use a ref: e12 button "Details" in "Order #1001 Details" | e13 button "Details" in "Order #1002 Details"
@@ -608,6 +608,12 @@ A semantic target (`"Delete"`, `"Email"`) is found by role and name, label, plac
   ```
   The label list is a guard, not a guarantee: a destructive button with another label is protected by strict mode, a ref or `within`.
 - **One label in several records is not guessed either (1.0.4).** A click or fill whose label matches controls in different table rows, list items, articles or cards (an "Edit" or "Open" per customer) changes a different record each time, so it is refused with the same candidate list and needs `within` or a ref. Duplicates inside one record, and copies outside rows (a responsive menu, a header and footer link), keep the first visible match. This costs one evaluation, and only when a target matches several elements. Other ambiguous labels keep the 0.3 behaviour (the first visible match) unless strict mode is on. Raw selectors (`css=`, `#id`) are taken as written.
+- **Of several matches, the one in view (1.0.11).** A person who looks at the screen means the element they see. When a text target matches several elements that nothing above refuses, and the first is out of view while another is in view (the next slide of a carousel, a pane that a clipping box hides, an item far up a long list, a field in a closed drawer), the step acts on the one in view and says so:
+  ```
+  ✓ click "Open" (31ms)
+    ↳ "Open" matches 3 elements: took "Open Beta", the only one in view (the first, "Open Alpha", is out of view)
+  ```
+  The first match would have scrolled the page away from what was on the screen, and the result would read like a defect of the page (the wrong item opened). In view means that the centre of the element is inside the viewport and inside every parent that cuts its content off, or that the element is what is painted at its centre. Names are given when they differ; with several matches in view the line says `took the first of the 2 in view`. This holds for clicks, fills, swipes and assertions with a target. With the first match in view, or with no match in view, the first match is used as before and nothing is said. A recording keeps the target as written, so a replay chooses the same way, and an exported spec gets `.nth(n)` for that step. Raw selectors and steps that carry a recorded identity keep the first match. This costs one more evaluation, and only when a target matches several elements.
 - **Stale refs keep their identity.** A ref whose element was re-rendered is found again only if its recorded selector still finds one element with the same role and name, or exactly one visible element has that role and name. Otherwise the step fails with `Stale ref eN`; it never acts on whatever is in the old place now. A step recorded from a ref whose selector is only a position is saved as `css=div > button:nth-of-type(2)` with that identity in the flow file (`"id": {"role": …, "name": …}`), and a replay refuses an element that is not it.
 
 None of this adds a browser call to a unique ref or a unique target. The extra checks run only for several matches, destructive labels, `within`, strict mode and stale refs.
