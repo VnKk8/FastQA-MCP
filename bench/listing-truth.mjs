@@ -192,6 +192,22 @@ let out;
   has('a quiet line with an open lead is not changed either', out, /\nQA: no new findings · 1 earlier candidate still open/);
   lacks('…and says nothing about what clean covers', out, 'no failed request');
   await d.close();
+
+  // A result whose own step failed is never "clean": what was asked for did not happen, whatever the network says.
+  const e = await connect({ prefix: 'fq-listing-qa3-' });
+  out = await e.call('open', { url: 'not a url' });
+  has('a failed open: the step is said to have failed', out, '✗ goto');
+  lacks('…and its QA line does not say clean', out, 'QA: clean');
+  has('…it says that nothing was found, as a result with a failed check does', out, /\nQA: no findings · /);
+  out = await e.call('open', { url: `${base}/plain` });
+  has('…and the first open that works still says what clean covers', out, CLEAN_NOTE);
+  out = await e.call('act', { steps: [{ do: 'click', target: 'No such control', timeout: 300 }], snapshot: 'none' });
+  has('a failed action with no assertion: the step is said to have failed', out, '✗ click "No such control"');
+  lacks('…and its QA line does not say clean', out, 'QA: clean');
+  has('…it says that nothing was found', out, /\nQA: no findings · /);
+  out = await e.call('act', { steps: [{ do: 'click', target: 'Go' }], snapshot: 'none' });
+  has('…and the next result that works is clean again', out, /\nQA: clean · /);
+  await e.close();
 }
 
 // ---------------------------------------------------------------- 5. what lies on top of a long page

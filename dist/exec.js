@@ -386,10 +386,10 @@ async function runStateChecks(session) {
  * The quality section for a tool result: findings not shown yet (including late ones from earlier batches).
  * `assertions` (act results): the QA line also says whether anything was verified, so a run of steps is never read as a test.
  */
-export function qualityOf(obs, requestsBefore = 0, assertions, clock) {
+export function qualityOf(obs, requestsBefore = 0, assertions, clock, stepFailed = false) {
     if (!obs || !obs.quality.enabled)
         return undefined;
-    return summarize(obs, { requestsBefore, assertions, clock });
+    return summarize(obs, { requestsBefore, assertions, clock, stepFailed });
 }
 /**
  * Run finalization for replay (MCP flow run and CLI): in strict mode a bounded drain of the requests still pending,

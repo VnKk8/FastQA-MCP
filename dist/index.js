@@ -204,7 +204,7 @@ server.registerTool('open', {
     const steps = [{ do: 'goto', value: url }, ...(choice ? [{ do: 'cookies', value: choice }] : [])];
     const b = await runBatch(session, steps, { kind: 'open', settleMs: 2000, onRecorded: (r) => { session.tape.push(r); } });
     if (!b.ok)
-        return text(session, b.lines[b.lines.length - 1] + tag(lane) + qaTail(qualityOf(session.obs, b.requestsBefore)), structured(b, undefined));
+        return text(session, b.lines[b.lines.length - 1] + tag(lane) + qaTail(qualityOf(session.obs, b.requestsBefore, undefined, undefined, true)), structured(b, undefined));
     const snap = await session.snapshot();
     session.lastLines = snap.items.map((i) => i.line);
     noteSnapshot(session.obs, snap.url, session.lastLines);
@@ -399,7 +399,7 @@ server.registerTool('act', {
         : checksOnly
             ? `FAILED ${b.softFailed} of ${b.assertions.passed + b.assertions.failed} checks (${steps.length}/${steps.length} steps ran) after ${Date.now() - t0}ms`
             : `PASSED ${steps.length}/${steps.length} steps in ${Date.now() - t0}ms`;
-    const q = qualityOf(session.obs, b.requestsBefore, b.assertions, sessionClock(session));
+    const q = qualityOf(session.obs, b.requestsBefore, b.assertions, sessionClock(session), failed);
     const said = textLine(session.textFacts(snap.url, snap.texts), tail);
     // a page the batch arrived at: its facts as open gives them (forms and test ideas, a bot check) and its layout leads
     let arrived = '';

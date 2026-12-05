@@ -111,7 +111,11 @@ export function assertionNote(a?: { passed: number; failed: number; notRun?: num
   return (a.failed ? ` · ${a.failed} of ${n} assertion${n === 1 ? '' : 's'} failed` : ` · ${a.passed}/${n} assertion${n === 1 ? '' : 's'} passed`) + skipped;
 }
 
-export function summarize(obs: Observer, o: { requestsBefore?: number; final?: boolean; pending?: number; assertions?: { passed: number; failed: number; notRun?: number }; clock?: string } = {}): { block: QualityBlock; text: string; policy: PolicyOutcome; fresh: Finding[] } {
+/**
+ * `stepFailed`: a step of this result failed that is not an assertion (an open that did not load, a click that found
+ * nothing). What was asked for did not happen, so the result is not "clean", whatever the network and the console say.
+ */
+export function summarize(obs: Observer, o: { requestsBefore?: number; final?: boolean; pending?: number; assertions?: { passed: number; failed: number; notRun?: number }; clock?: string; stepFailed?: boolean } = {}): { block: QualityBlock; text: string; policy: PolicyOutcome; fresh: Finding[] } {
   const live = obs.coverage();
   const pending = o.pending ?? live.pending;
   const state = live.state === 'disabled' ? 'disabled' : pending || live.dropped ? 'partial' : 'complete';
@@ -191,7 +195,7 @@ export function summarize(obs: Observer, o: { requestsBefore?: number; final?: b
     // "clean" only when nothing qualifies it: complete coverage, no open lead, every applicable check ran, every finding
     // kept, no failed step or assertion
     const head = state === 'partial' ? 'no findings so far' : earlier.count ? 'no new findings' : nSkipped ? 'no findings in the checks that ran'
-      : lost ? 'no findings kept' : o.assertions?.failed || o.assertions?.notRun ? 'no findings' : 'clean';
+      : lost ? 'no findings kept' : o.assertions?.failed || o.assertions?.notRun || o.stepFailed ? 'no findings' : 'clean';
     // The first clean line of a session says what the default rules check, so that the agent does not open evidence
     // only to learn that no request failed. Only on a line that says nothing else (no info finding such as a 401, no
     // expected failure): there it is exactly true. A first-party 4xx or 5xx, a request that failed (not aborted), a

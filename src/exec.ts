@@ -348,9 +348,9 @@ export interface QualityResult { block: QualityBlock; text: string; policy: Poli
  * The quality section for a tool result: findings not shown yet (including late ones from earlier batches).
  * `assertions` (act results): the QA line also says whether anything was verified, so a run of steps is never read as a test.
  */
-export function qualityOf(obs: Observer | undefined, requestsBefore = 0, assertions?: Assertions, clock?: string): QualityResult | undefined {
+export function qualityOf(obs: Observer | undefined, requestsBefore = 0, assertions?: Assertions, clock?: string, stepFailed = false): QualityResult | undefined {
   if (!obs || !obs.quality.enabled) return undefined;
-  return summarize(obs, { requestsBefore, assertions, clock });
+  return summarize(obs, { requestsBefore, assertions, clock, stepFailed });
 }
 
 /**

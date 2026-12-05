@@ -30,6 +30,7 @@ Fixes from seven test runs on practice sites and real sites. Each came from one 
 - **A line that came back is listed.** The folded listing hid every line the session had shown before. After a sort or a filter, items shown some calls earlier came back and were folded into "lines as listed before", so the agent could not see what was on the page. On the same page a line is now folded only when it was also in the previous listing of that page. A new page still folds what the session showed (a site's header and footer).
 - **A short repeated line keeps its place in the full-text listing.** `snapshot {mode:"full"}` listed a text once, so three products at the same price showed one price. A text of up to 40 characters is now listed every time it occurs; a longer repeated text is still listed once. A category page of 24 products grows from 113 to 203 lines in this mode.
 - **The first clean `QA:` line of a session says what it covers:** `QA: clean (no failed request to the site, no JS or console error) · 12 requests observed`. Later clean lines are as before.
+- **A result whose step failed never says "clean".** After an `open` that did not load, or a click that found nothing, the line read `QA: clean`, because only failed checks were counted and a failed action is not a check. It now reads `QA: no findings · …`, as a result with a failed check always did: nothing was found, and what was asked for did not happen. `bench/listing-truth.mjs`.
 
 ## 1.0.11 (2026-12-05)
 
