@@ -6,10 +6,11 @@
  * value: `<direction> [distance] [from <place>] [in <time>]`
  * - direction: "up", "down", "left" or "right".
  * - distance: pixels ("up 300") or a share of the screen ("left 40%"). Default: half the screen. The end point stays
- *   inside the screen; when that cuts the move short, the result says so.
+ *   inside the screen; when that cuts the move short, the result says so. Pixels are the page's, as its own events count
+ *   them: on a phone that shows the page smaller than it is laid out, more of them than the screen's (the result says so).
  * - from: where on the element the finger goes down, along the swipe: "left", "right", "top" or "bottom" (10% in from
- *   that edge), "middle" or a share of the element ("from 80%", 0% being its left or top edge). Measured on the part of
- *   the element that is on the screen. Without it: the middle, or, when the distance does not fit from the middle, as
+ *   that edge), "middle" or a share of the element ("from 80%" or "from 80% of it", 0% being its left or top edge).
+ *   Measured on the part of the element that is on the screen. Without it: the middle, or, when the distance does not fit from the middle, as
  *   near the middle as lets it fit, out to the element's edge (the result says so), so that a swipe is cut short only
  *   when its element has no room for it.
  * - in: how long the move takes ("in 80ms" is a flick, "in 600ms" a slow drag; 20ms to 5s). Default: 160 ms. A touch
@@ -22,13 +23,14 @@
  */
 export async function swipeGesture(page: any, target: any, value: string, ready?: () => Promise<void>): Promise<{
   dir: string; distance: number; asked: number; room: number; half: boolean; touch: boolean; ms: number; wantMs?: number;
-  axis: string; from: number; to: number; clamped: boolean; partly: boolean; place?: string; shift: number; span: number;
+  axis: string; from: number; to: number; clamped: boolean; partly: boolean; place?: string; shift: number; span: number; zoom: number;
 }> {
-  const m = /^\s*(up|down|left|right)(?:\s+(\d+(?:\.\d+)?)\s*(px|%)?)?(?:\s+from\s+(left|right|top|bottom|middle|\d+(?:\.\d+)?\s*%))?(?:\s+in\s+(\d+(?:\.\d+)?)\s*(ms|s)?)?\s*$/i.exec(value || '');
+  const m = /^\s*(up|down|left|right)(?:\s+(\d+(?:\.\d+)?)\s*(px|%)?)?(?:\s+from\s+(left|right|top|bottom|middle|\d+(?:\.\d+)?\s*%(?:\s+of\s+it)?))?(?:\s+in\s+(\d+(?:\.\d+)?)\s*(ms|s)?)?\s*$/i.exec(value || '');
   if (!m) throw new Error(`swipe needs a direction: "up", "down", "left" or "right", optionally with a distance ("up 300", "left 50%"), where the finger goes down ("from right", "from 80%") and how long the move takes ("in 600ms"), in that order; got ${JSON.stringify(value ?? '')}`);
   const dir = m[1].toLowerCase();
   const across = dir === 'left' || dir === 'right';
-  const place = m[4] === undefined ? undefined : m[4].toLowerCase().replace(/\s+/g, '');
+  // "from 80% of it" is "from 80%": the share is always of the element
+  const place = m[4] === undefined ? undefined : m[4].toLowerCase().replace(/\s+of\s+it$/, '').replace(/\s+/g, '');
   if (place && !place.endsWith('%') && place !== 'middle' && !(across ? /^(left|right)$/ : /^(top|bottom)$/).test(place)) {
     throw new Error(`"from ${place}" does not fit a swipe ${dir}: use ${across ? 'left, right' : 'top, bottom'}, middle or a share of the element such as 80%`);
   }
@@ -39,8 +41,22 @@ export async function swipeGesture(page: any, target: any, value: string, ready?
   if (wantMs !== undefined && (wantMs < 20 || wantMs > 5000)) throw new Error(`"in ${m[5]}${m[6] ?? ''}": a swipe takes from 20ms to 5000ms`);
   await target.scrollIntoViewIfNeeded().catch(() => {});
   const box = await target.boundingBox();
-  const vp = page.viewportSize() ?? await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
   if (!box) throw new Error('the element has no box on the page to swipe on');
+  // One question to the page: has it a touch screen, how is it zoomed, and what time is it there. The time is this
+  // computer's when the browser runs here; not in a browser on another computer whose clock differs, nor on a page that
+  // keeps its own clock.
+  const asked = Date.now();
+  const seen: { touch: boolean; now: number; zoom: number; w: number; h: number } | undefined = await page.evaluate(() => ({
+    touch: navigator.maxTouchPoints > 0, now: Date.now(), zoom: window.visualViewport?.scale || 1, w: innerWidth, h: innerHeight,
+  })).catch(() => undefined);
+  const oneClock = !!seen && seen.now >= asked - 2 && seen.now <= Date.now() + 2;
+  // The screen in the page's own pixels, the pixels of the element's box and of the touch and mouse points. A phone
+  // draws a page laid out wider than its screen (a viewport tag with initial-scale=0.5, or none: 980 pixels) smaller, so
+  // the screen holds more of them than its own size: 390 / 0.5 = 780.
+  const zoom = seen?.zoom || 1;
+  const size = page.viewportSize();
+  const vp = size ? { width: size.width / zoom, height: size.height / zoom } : seen ? { width: seen.w, height: seen.h } : undefined;
+  if (!vp) throw new Error('the page did not answer: the size of its screen is not known');
   // the part of the element that is on the screen
   const left = Math.max(0, box.x); const right = Math.min(vp.width, box.x + box.width);
   const top = Math.max(0, box.y); const bottom = Math.min(vp.height, box.y + box.height);
@@ -83,13 +99,8 @@ export async function swipeGesture(page: any, target: any, value: string, ready?
   const result = (touch: boolean) => ({
     dir, distance, asked: Math.round(want), room, half: m[2] === undefined, touch, ms, wantMs,
     axis: across ? 'x' : 'y', from: Math.round(from), to: Math.round(to), clamped: distance < Math.round(want), partly, place,
-    shift: place === undefined ? Math.round(Math.abs(from - mid)) : 0, span: Math.round(span),
+    shift: place === undefined ? Math.round(Math.abs(from - mid)) : 0, span: Math.round(span), zoom,
   });
-  // One question to the page: has it a touch screen, and what time is it there. It is this computer's time when the
-  // browser runs here; not in a browser on another computer whose clock differs, nor on a page that keeps its own clock.
-  const asked = Date.now();
-  const seen: { touch: boolean; now: number } | undefined = await page.evaluate(() => ({ touch: navigator.maxTouchPoints > 0, now: Date.now() })).catch(() => undefined);
-  const oneClock = !!seen && seen.now >= asked - 2 && seen.now <= Date.now() + 2;
   if (ready) await ready();
   if (seen?.touch) {
     // Chromium only: other browsers have no touch input to drive, and are swiped with the mouse below
@@ -130,6 +141,8 @@ export async function swipeGesture(page: any, target: any, value: string, ready?
 /** The fact line of a swipe: how far, how, how long, from where to where, and what was asked when it could not be done. */
 export function swipeLine(g: Awaited<ReturnType<typeof swipeGesture>>): string {
   let s = `swiped ${g.distance}px ${g.dir} by ${g.touch ? 'touch' : 'mouse'} in ${g.ms}ms, ${g.axis} ${g.from} → ${g.to}`;
+  // on a page the screen shows smaller or larger, a pixel of the page is not a pixel of the screen: said, as the numbers are the page's
+  if (Math.round(g.zoom * 100) !== 100) s += ` (in page pixels: the screen shows this page at ${Math.round(g.zoom * 100)}%)`;
   if (g.wantMs !== undefined && g.ms > g.wantMs * 1.5 + 20) s += ` (asked ${g.wantMs}ms: the moves took longer)`;
   if (g.partly && g.place) s += ' (the element is partly off the screen: "from" is measured on the part on it)';
   // [the side of the middle the finger went down on, the edge it starts from at most, where a longer swipe must start]
@@ -232,13 +245,20 @@ export async function movedAfter(st: any, capMs: number) {
   };
 }
 
-/** What movedAfter found, as one fact line. Says what was checked when it found nothing. */
+/**
+ * What movedAfter found, as one fact line: what changed first (a scroller, a value, a box), and when nothing scrolled but
+ * something else changed, that no scroll position did, after it, so a swipe that worked does not read as a failure.
+ * Says what was checked when it found nothing.
+ */
 export function movedLine(r: Awaited<ReturnType<typeof movedAfter>>, capMs: number): string {
-  const parts = [r.scrolled.length ? `scrolled: ${r.scrolled.join('; ')}` : `nothing scrolled: the scroll positions are as before the swipe (checked ${r.checked.join(', ')})`];
+  const checked = `(checked ${r.checked.join(', ')})`;
+  const parts = r.scrolled.length ? [`scrolled: ${r.scrolled.join('; ')}`] : [];
   if (r.value) parts.push(`value ${r.value[0]} → ${r.value[1]}`);
   if (r.box) parts.push(r.box);
   if (r.gone) parts.push('the element is no longer on the page');
-  if (!r.scrolled.length && !r.box && !r.value && !r.gone) {
+  if (parts.length && !r.scrolled.length) parts.push(`no scroll position changed ${checked}`);
+  if (!parts.length) {
+    parts.push(`nothing scrolled: the scroll positions are as before the swipe ${checked}`);
     const els = ['the element', r.parents ? `its ${r.parents} parent element${r.parents > 1 ? 's' : ''}` : '', r.kids ? `${r.kids} element${r.kids > 1 ? 's' : ''} inside it` : ''].filter(Boolean);
     const list = els.length > 1 ? `${els.slice(0, -1).join(', ')} and ${els[els.length - 1]}` : els[0];
     parts.push(`${list} kept ${els.length > 1 ? 'their' : 'its'} place and size${r.hasValue ? ', its value did not change' : ''}; nothing else on the page was checked`);

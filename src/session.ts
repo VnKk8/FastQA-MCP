@@ -175,6 +175,23 @@ export class Session {
     }
     await (await s)?.send('Emulation.setCPUThrottlingRate', { rate: this.cpu ?? 1 }).catch(() => {});
   }
+  /** the browser context fastqa made has a touch screen (a device such as "iPhone 13") */
+  touch = false;
+  private touchSessions = new WeakMap<Page, Promise<import('playwright').CDPSession | undefined>>();
+  /**
+   * Gives a touch session its touch screen back after a screenshot of more than the screen (the whole page, or an element
+   * larger than the screen). For such a capture Chromium lays the page out at the size of the image, and when it puts the
+   * screen back it leaves touch emulation off: the page reads no touch points and a fine pointer that hovers, swipes go
+   * by mouse, and loading the page again does not bring it back. Chromium has no capture of more than the screen that
+   * keeps it, so the page is told again at once, as Playwright told it when the context was made (one touch point); the
+   * screen size and scale are not changed. The DevTools session stays open: closing it turns touch emulation off again.
+   */
+  async keepTouch(page: Page) {
+    if (!this.touch) return;
+    let s = this.touchSessions.get(page);
+    if (!s) { s = page.context().newCDPSession(page).catch(() => undefined); this.touchSessions.set(page, s); }
+    await (await s)?.send('Emulation.setTouchEmulationEnabled', { enabled: true }).catch(() => {});
+  }
   /** observation scope of the current browser context; kept after close so evidence stays readable */
   obs!: Observer;
   cfg!: Config;
@@ -233,9 +250,12 @@ export class Session {
     if (!this.context) {
       const [w, h] = (env.FASTQA_VIEWPORT || '1280x800').split('x').map(Number);
       const tls = { ignoreHTTPSErrors: this.cfg.browser.ignoreHTTPSErrors };
-      this.context = this.browser.contexts()[0] && env.FASTQA_CDP_URL
+      const reuse = !!this.browser.contexts()[0] && !!env.FASTQA_CDP_URL;
+      const profile = !reuse && this.device ? deviceProfile((await playwright()).devices, this.device) : undefined;
+      this.context = reuse
         ? this.browser.contexts()[0]
-        : await this.browser.newContext({ ...(this.device ? deviceProfile((await playwright()).devices, this.device) : { viewport: { width: w, height: h } }), ...tls, ...(this.motion ? { reducedMotion: this.motion } : {}) });
+        : await this.browser.newContext({ ...(profile ?? { viewport: { width: w, height: h } }), ...tls, ...(this.motion ? { reducedMotion: this.motion } : {}) });
+      this.touch = !reuse && !!profile?.hasTouch;
       this.context.setDefaultTimeout(DEFAULT_TIMEOUT);
       this.obs = new Observer(this.cfg, this.redactor);
       this.obs.environment.browser = `chromium ${this.browser.version()}${shellReason(this.browser) ? ' (headless shell)' : ''}`;

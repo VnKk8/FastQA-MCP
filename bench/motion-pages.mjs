@@ -1,6 +1,7 @@
 // Fixtures for bench/motion.mjs: pages that move. A control that never holds still, a control named by its title, a
 // page a script keeps changing, a bottom sheet and a carousel that answer to swipes (and, for what a swipe moves: a
-// snap carousel, a list with a strip nested in it, a right-to-left page, frames, a row, a slider and a map), a page that reads
+// snap carousel, a list with a strip nested in it, a right-to-left page, frames, a row, a slider, a map, and a strip on
+// pages a phone lays out wider than its screen), a page that reads
 // prefers-reduced-motion, pages to go back between, timed work and a menu that drops frames on a slow CPU. Served by
 // the demo server under /motion/<kind>.
 
@@ -243,6 +244,14 @@ input[type=range]{display:block;width:300px;margin:12px 0}.flick,.map{user-selec
 .map{width:300px;height:140px;overflow:hidden;touch-action:none;background:#cdb;margin-top:8px}.layer{width:900px;height:420px;background:#bca}
 .chip{display:block;width:44px;margin:8px 0}.peek{margin-left:-150px;width:300px;height:40px;background:#fdc;text-align:right}`),
 
+  // a gallery strip whose touch and mouse listeners say where the finger (or the mouse) went down, on what, and where it
+  // lifted, on a page that a phone lays out wider than its screen: drawn at 50% (zoomhalf: 780×1328 page pixels on a
+  // 390×664 screen) or with no viewport tag at all (nometa: 980 pixels wide), the strip low and right, where the page is
+  // wider than the screen. zoomfull: a normal phone page, the strip on its screen.
+  zoomhalf: () => gallery('width=device-width, initial-scale=0.5', 420, 760),
+  nometa: () => gallery('', 420, 760),
+  zoomfull: () => gallery('width=device-width, initial-scale=1', 25, 300),
+
   // two pages to go back between, and a page that opens a sheet as a history entry (Back closes it)
   back1: () => shell('Motion back 1', `<h1>First page</h1><a href="/motion/back2">Next page</a>`),
   back2: () => shell('Motion back 2', `<h1>Second page</h1>`),
@@ -284,6 +293,22 @@ const q = matchMedia('(prefers-reduced-motion: reduce)');
 const show = () => { document.getElementById('m').textContent = 'Motion: ' + (q.matches ? 'reduce' : 'full'); };
 show(); q.addEventListener('change', show);`),
 };
+
+function gallery(meta, left, top) {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">${meta ? `<meta name="viewport" content="${meta}">` : ''}<title>Gallery</title>
+<style>body{margin:0;font-family:sans-serif}#strip{position:absolute;left:${left}px;top:${top}px;width:340px;height:200px;background:#cde;touch-action:none;user-select:none}</style></head><body>
+<h1 style="margin:0;font-size:16px">Gallery</h1><p id="out" role="status"></p>
+<div id="strip" aria-label="Gallery strip">Photos</div>
+<script>
+const strip = document.getElementById('strip'); const out = document.getElementById('out');
+const at = (p) => Math.round(p.clientX) + ',' + Math.round(p.clientY);
+let down = '';
+strip.addEventListener('touchstart', (e) => { down = 'touch on ' + e.target.id + ' from ' + at(e.touches[0]); }, { passive: true });
+strip.addEventListener('touchend', (e) => { out.textContent = down + ' to ' + at(e.changedTouches[0]); });
+strip.addEventListener('mousedown', (e) => { down = 'mouse on ' + e.target.id + ' from ' + at(e); });
+addEventListener('mouseup', (e) => { if (down.startsWith('mouse')) out.textContent = down + ' to ' + at(e); });
+</script></body></html>`;
+}
 
 /** A /motion/<kind> page, or undefined. */
 export function motionPage(pathname) {

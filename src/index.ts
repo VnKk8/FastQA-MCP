@@ -474,15 +474,24 @@ server.registerTool('screenshot', {
   const session = lane.session;
   if (!session.page) return text(session, 'No page open. Call open first.');
   const { mask, maskColor, note: covered } = await session.screenshotMask();
-  const taken = target
-    ? await (await session.resolve(target, 'any')).loc.screenshot({ type: 'jpeg', quality: 60, mask, maskColor })
-    : await session.page.screenshot({ type: 'jpeg', quality: 60, fullPage: !!full_page, mask, maskColor });
+  // an image that may be of more than the screen turns a phone's touch screen off (see keepTouch): told again while the
+  // image is saved and scaled, or before a failed capture is reported. A screenshot of the screen, as failure
+  // screenshots are, cannot
+  const big = !!(target || full_page);
+  let taken: Buffer;
+  try {
+    taken = target
+      ? await (await session.resolve(target, 'any')).loc.screenshot({ type: 'jpeg', quality: 60, mask, maskColor })
+      : await session.page.screenshot({ type: 'jpeg', quality: 60, fullPage: !!full_page, mask, maskColor });
+  } catch (e) { if (big) await session.keepTouch(session.page); throw e; }
+  const touch = big ? session.keepTouch(session.page) : undefined;
   // kept in artifacts/ as failure screenshots are (same switch, bound and lane name), so a bug report can name the file. The file is the
   // image as taken, masks included, at full size: scaling only spares the model tokens. It is written while the image is scaled
   const saving = session.cfg.artifacts.screenshots ? saveShot(taken, lane.key, session.cfg.artifacts.maxScreenshots) : undefined;
   // an element is what the caller wants to look at closely: full size. A page image is scaled to its budget
   const { buf, note: scaled } = target ? { buf: taken, note: '' } : await scaleDown(session, taken, full_page ? SHOT_PIXELS.full : SHOT_PIXELS.view);
   const file = await saving;
+  await touch;
   const image = { type: 'image' as const, data: buf.toString('base64'), mimeType: 'image/jpeg' };
   // what fastqa did to the image is said in words: a cover looks like the page's own styling, a smaller image like small text
   const note = [scaled, covered, file ? `screenshot saved: ${file}` : ''].filter(Boolean).join('\n');

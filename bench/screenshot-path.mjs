@@ -1,5 +1,6 @@
 // A screenshot the agent asks for is kept in artifacts/ like a failure screenshot, and its path is one line of the result:
-// the same switch (artifacts.screenshots), the same bound (artifacts.maxScreenshots), the same lane name in the file.
+// the same switch (artifacts.screenshots), the same bound (artifacts.maxScreenshots), the same lane name in the file. A
+// phone session keeps its touch screen after any screenshot.
 import http from 'node:http';
 import path from 'node:path';
 import { readFileSync, readdirSync, existsSync, writeFileSync, mkdirSync } from 'node:fs';
@@ -9,6 +10,17 @@ const srv = http.createServer((req, res) => {
   const p = req.url.split('?')[0];
   res.setHeader('content-type', 'text/html');
   const red = 'background:#f00;border:0;margin:0;display:block';
+  // a phone page that says, on a button press, what the page reads about its screen: touch points, pointer, hover, size,
+  // pixel ratio and zoom; a strip that counts the touch swipes it gets; a panel taller than a phone's screen
+  if (p === '/phone') return res.end(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Gallery</title><body style="margin:0">
+<h1>Gallery</h1><button type="button" id="read">Read the screen</button><p id="sig" role="status"></p><p id="swiped"></p>
+<div id="strip" style="height:120px;background:#cde;touch-action:none">Photos</div>
+<div id="panel" style="height:2400px;background:linear-gradient(#eee,#999)">Long panel</div>
+<script>
+const q = (m) => matchMedia(m).matches; let n = 0;
+document.getElementById('read').onclick = () => { document.getElementById('sig').textContent = 'touch points ' + navigator.maxTouchPoints + ', pointer ' + (q('(pointer: coarse)') ? 'coarse' : 'fine') + ', hover ' + (q('(hover: none)') ? 'none' : 'hover') + ', screen ' + innerWidth + 'x' + innerHeight + ' at ' + devicePixelRatio + ', zoom ' + visualViewport.scale; };
+document.getElementById('strip').addEventListener('touchend', () => { document.getElementById('swiped').textContent = 'touch swipe ' + (++n) + ' on the strip'; });
+</script>`);
   if (p === '/tall') return res.end('<!doctype html><title>Tall</title><body style="margin:0"><h1>Trail map</h1><div style="height:2600px;background:linear-gradient(#eee,#999)">a long page</div><p>The end</p>');
   res.end(`<!doctype html><title>Invoices</title><body style="margin:0"><h1>Invoices</h1><button type="button">Pay</button>
 <div id="secret" style="width:200px;height:100px;${red}"></div><input type="password" aria-label="Password" style="width:200px;height:60px;${red}"></body>`);
@@ -149,6 +161,35 @@ const isJpeg = (b) => !!b && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
   g = await shot(m);
   check('off, with a mask: the note about the cover is the only text', g.r.content.length === 2 && /^privacy: 1 element from privacy\.maskSelectors is covered by a grey box in screenshots; the box is FastQA's, not part of the page$/.test(g.text), g.text);
   await m.close();
+}
+
+// ---------------------------------------------------------------- a phone keeps its touch screen after every screenshot
+// A screenshot of more than the screen (the whole page, an element taller than the screen) made Chromium drop the touch
+// screen of the session: no touch points, a fine pointer that hovers, swipes by mouse. The page says what it reads.
+{
+  const s = await connect({ prefix: 'fq-shotpath-touch-' });
+  await s.call('open', { url: `${base}/phone`, device: 'iPhone 13', fresh: true });
+  const PHONE = 'touch points 1, pointer coarse, hover none, screen 390x664 at 3, zoom 1';
+  const read = () => s.call('act', { steps: [{ do: 'click', target: 'Read the screen' }, { do: 'expect_text', value: PHONE, timeout: 1000 }] });
+  let swipes = 0;
+  const swipe = () => s.call('act', { steps: [{ do: 'swipe', target: 'css=#strip', value: 'left 100' }, { do: 'expect_text', value: `touch swipe ${++swipes} on the strip`, timeout: 1000 }] });
+  has('a phone session: the page reads a touch screen before any screenshot', await read(), 'PASSED 2/2');
+  for (const [name, args] of [['a screenshot of the screen', {}], ['a screenshot of a small element', { target: 'Read the screen' }],
+    ['a full-page screenshot', { full_page: true }], ['a screenshot of an element taller than the screen', { target: 'css=#panel' }]]) {
+    const g = await shot(s, args);
+    check(`${name} is taken`, !!g.img, g.text);
+    has(`after ${name}: touch points, pointer, hover, screen size, pixel ratio and zoom read as before`, await read(), 'PASSED 2/2');
+    has('…a swipe goes by touch, and the page gets its touch events', await swipe(), 'PASSED 2/2', /↳ swiped 100px left by touch/);
+  }
+  await s.call('open', { url: `${base}/phone` });
+  has('…and so after the page is loaded again', await read(), 'PASSED 2/2');
+  await s.close();
+  const d = await connect({ prefix: 'fq-shotpath-desk-' });
+  await d.call('open', { url: `${base}/phone`, fresh: true });
+  await shot(d, { full_page: true });
+  has('a desktop session after a full-page screenshot: no touch screen, as before', await d.call('act', { steps: [{ do: 'click', target: 'Read the screen' }, { do: 'expect_text', value: 'touch points 0, pointer fine, hover hover, screen 1280x800 at 1, zoom 1', timeout: 1000 }] }), 'PASSED 2/2');
+  has('…and a swipe there is a mouse drag', await d.call('act', { steps: [{ do: 'swipe', target: 'css=#strip', value: 'left 100' }] }), /↳ swiped 100px left by mouse/);
+  await d.close();
 }
 
 await browser.close();
