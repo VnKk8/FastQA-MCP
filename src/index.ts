@@ -3,7 +3,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import type { Browser } from 'playwright';
-import { Session, CLOSE_MAX_MS, launch, closeBrowser, within, playwright, shellReason, wantsFull } from './session.js';
+import { Session, CLOSE_MAX_MS, launch, closeBrowser, within, playwright, shellReason, wantsFull, type Diff } from './session.js';
 import { inArrivalOrder, LANE_NAME, DEFAULT_LANE, type Gate } from './ordering.js';
 import { STEP_KINDS, labelOf } from './runner.js';
 import { runBatch, qualityOf, structured, type BatchResult, type QualityResult } from './exec.js';
@@ -263,8 +263,8 @@ function busyLine(session: Session): string {
 /** FASTQA_FOLD=off: a new page is always listed in full, as 1.0.7 did. */
 const FOLD = !/^(off|0|false|no)$/i.test((process.env.FASTQA_FOLD || '').trim());
 /** The listing of a page for a result. `fold`: lines the agent was shown before in this session become one line. */
-function listing(session: Session, snap: Parameters<typeof Session.render>[0], fold: boolean, gone: string[] = []): string {
-  if (fold && FOLD) return session.renderFolded(snap, session.redactor, gone);
+function listing(session: Session, snap: Parameters<typeof Session.render>[0], fold: boolean, same?: Diff): string {
+  if (fold && FOLD) return session.renderFolded(snap, session.redactor, same?.removed, same);
   session.noteShown(snap.items.map((i) => i.line));
   return Session.render(snap, session.redactor);
 }
@@ -344,8 +344,9 @@ server.registerTool('act', {
     const near = miss ? closest(miss[1], lines) : [];
     if (near.length) shown.push(`${FACT}closest: ${near.join(', ')}`);
   }
-  // the lines of this page's previous listing that are gone: a folded listing says them ("- e12 button …")
-  const gone = stripHash(snap.url) === stripHash(urlBefore) ? session.diff(lines).removed : [];
+  // on the same page, the listing compared with its previous one: what is gone ("- e12 button …"), what was not there
+  // before and what stands in a new order
+  const same = stripHash(snap.url) === stripHash(urlBefore) ? session.diff(lines) : undefined;
   let tail = '';
   let shot = '';
   if (failed) {
@@ -365,18 +366,21 @@ server.registerTool('act', {
     // the page after a failure, and the page asked for with "full": what is new, what is gone, and one line for the
     // lines shown before. Agents ask for "full" on most calls, so listing everything again was most of a session's text;
     // the snapshot tool still lists every line
-    tail = shot + '\n--- page now ---\n' + listing(session, snap, true, gone);
+    tail = shot + '\n--- page now ---\n' + listing(session, snap, true, same);
   } else if (snapshot === 'full') {
-    tail = '\n--- page now ---\n' + listing(session, snap, true, gone);
-  } else if (snapshot === 'diff' && stripHash(snap.url) !== stripHash(urlBefore)) {
+    tail = '\n--- page now ---\n' + listing(session, snap, true, same);
+  } else if (snapshot === 'diff' && !same) {
     tail = '\n--- navigated, new page ---\n' + listing(session, snap, true); // a diff across pages is noise
-  } else if (snapshot === 'diff') {
-    const { added, removed } = session.diff(lines);
-    session.noteShown(added);
+  } else if (snapshot === 'diff' && same) {
+    const { removed, stood, order: o } = same;
+    // the lines in a new order are given in it, new ones among them; the other new lines as before
+    const added = lines.filter((_, i) => !stood[i] && !(o && i >= o.from && i <= o.to));
+    const order = Session.orderLines(lines, same);
+    session.noteShown(same.added);
     const urlLine = `url: ${session.redactor.pageUrl(snap.url)}`;
     tail = '\n--- changes ---\n' + urlLine + '\n' +
-      (added.length || removed.length
-        ? [...removed.slice(0, 60).map((l) => '- ' + l), ...added.slice(0, 120).map((l) => '+ ' + l)].join('\n')
+      (added.length || removed.length || order.length
+        ? [...removed.slice(0, 60).map((l) => '- ' + l), ...added.slice(0, 120).map((l) => '+ ' + l), ...order].join('\n')
         : '(no visible changes)');
   }
   session.lastLines = lines;

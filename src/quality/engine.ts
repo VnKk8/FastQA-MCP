@@ -106,6 +106,8 @@ export class QualityEngine {
   private applicableSkips = 0; private notApplicableSkips = 0;
   /** third-party failures (observer stats) a result already said */
   thirdPartyShown = 0;
+  /** a clean QA line of this session has said what clean covers (said once, see summarize) */
+  cleanExplained = false;
   /** calls that asked for JSON and got text/html (observer stats) a result already said */
   jsonGotHtmlShown = 0;
   /** applicable gaps not recorded because the bound was reached: counted and said, never silent */

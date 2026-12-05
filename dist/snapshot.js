@@ -178,7 +178,27 @@ export function snapshotInPage(opts) {
             parts.push(`invalid:${q(clip(vmsg, 60))}`);
         return parts.join(' ');
     };
-    const hintOf = (el, role, name) => {
+    // An element's place among the siblings of its tag, for a positional hint. Counted once per parent: a list of a
+    // thousand rows whose controls have positional hints would otherwise count the siblings again for every row.
+    const places = new Map();
+    const counted = new Set();
+    const placeOf = (p, c) => {
+        if (!counted.has(p)) {
+            counted.add(p);
+            const byTag = new Map();
+            for (const k of Array.from(p.children)) {
+                const g = byTag.get(k.tagName);
+                if (g)
+                    g.push(k);
+                else
+                    byTag.set(k.tagName, [k]);
+            }
+            for (const g of byTag.values())
+                g.forEach((k, i) => places.set(k, { i, n: g.length }));
+        }
+        return places.get(c) ?? { i: 0, n: 1 };
+    };
+    const hintOf = (el, role, name, plain = false) => {
         for (const a of ['data-testid', 'data-test', 'data-qa', 'data-cy']) {
             const v = el.getAttribute(a);
             if (v) {
@@ -192,7 +212,8 @@ export function snapshotInPage(opts) {
             return { hint: sel, code: `page.locator(${q(sel)})` };
         }
         const nm = (el.getAttribute('aria-label') || name).replace(/…$/, '');
-        if (nm && !name.endsWith('…') && role !== 'file') { // "file" is fastqa's word, not an ARIA role a locator knows
+        // "file" is fastqa's word, not an ARIA role a locator knows; a control without a role of its own has none either
+        if (nm && !name.endsWith('…') && role !== 'file' && !plain) {
             return {
                 hint: `role=${role}[name=${q(nm)}]`,
                 code: `page.getByRole(${q(role)}, { name: ${q(nm)}, exact: true })`,
@@ -204,8 +225,8 @@ export function snapshotInPage(opts) {
         while (cur && cur !== document.body && path.length < 5) {
             const p = cur.parentElement;
             const tag = cur.tagName.toLowerCase();
-            const sib = p ? Array.from(p.children).filter((c) => c.tagName === cur.tagName) : [];
-            path.unshift(sib.length > 1 ? `${tag}:nth-of-type(${sib.indexOf(cur) + 1})` : tag);
+            const at = p ? placeOf(p, cur) : { i: 0, n: 1 };
+            path.unshift(at.n > 1 ? `${tag}:nth-of-type(${at.i + 1})` : tag);
             cur = p;
         }
         const sel = path.join(' > ');
@@ -252,14 +273,54 @@ export function snapshotInPage(opts) {
     walk(root);
     if (root.shadowRoot)
         walk(root.shadowRoot);
-    const interactive = new Set(all.filter((e) => e.matches(INTERACTIVE)));
-    const info = new Set(all.filter((e) => e.matches(INFO)));
+    // A control without a native tag or a role of its own: an <a> without href (the page numbers of a pagination), an
+    // element with an onclick attribute, one that takes focus. A cheap selector finds the candidates; the computed style
+    // is read for these few only, never for every element.
+    const CLICKABLE = 'a:not([href]),[onclick],[tabindex]:not([tabindex^="-"])';
+    const interactive = new Set();
+    const info = new Set();
+    const maybe = [];
+    for (const e of all) {
+        if (e.matches(INTERACTIVE))
+            interactive.add(e);
+        else if (e.matches(CLICKABLE))
+            maybe.push(e);
+        if (e.matches(INFO))
+            info.add(e);
+    }
+    // Listed when a person can click it: visible, with an onclick attribute or a pointer cursor that starts on it (a part
+    // of a clickable box inherits the box's cursor, so it is not a control of its own). Not when a listed control is
+    // inside it (a clickable card is clicked by its link, listed as before) or around it; of two nested ones, the inner.
+    const parentOf = (e) => e.parentElement ?? (e.getRootNode().host || null);
+    const pointer = (e) => !!e && getComputedStyle(e).cursor === 'pointer';
+    const plain = new Set();
+    for (const e of maybe)
+        if ((e.hasAttribute('onclick') || (pointer(e) && !pointer(parentOf(e)))) && visible(e))
+            plain.add(e);
+    const holds = new Set();
+    for (const e of plain)
+        for (let up = parentOf(e); up; up = parentOf(up))
+            if (plain.has(up))
+                holds.add(up);
+    for (const e of plain) {
+        const around = e.parentElement?.closest(INTERACTIVE);
+        if (holds.has(e) || (around && visible(around)) || Array.from(e.querySelectorAll(INTERACTIVE)).some((x) => visible(x)))
+            plain.delete(e);
+    }
+    // What lies on top of the page: an open dialog. It is usually appended at the end of the document, after the lines a
+    // long page fills the listing with, so once `max` cuts the listing its lines are still listed, up to `extra` more.
+    const TOP = '[role=dialog],[role=alertdialog],dialog[open],[aria-modal=true]';
+    let tops;
     for (const el of all) {
         if (items.length >= opts.max) {
             truncated = true;
-            break;
+            tops ??= opts.extra ? all.filter((e) => e.matches(TOP) && visible(e)) : [];
+            if (!tops.length || items.length >= opts.max + (opts.extra ?? 0))
+                break;
+            if (!tops.some((t) => t.contains(el)))
+                continue;
         }
-        const isI = interactive.has(el);
+        const isI = interactive.has(el) || plain.has(el);
         const isInfo = info.has(el);
         const isText = !isI && !isInfo && opts.mode === 'full' && el.matches(TEXT);
         if (!isI && !isInfo && !isText)
@@ -285,8 +346,9 @@ export function snapshotInPage(opts) {
                 el.setAttribute('data-fq', ref);
             }
             const st = stateOf(el, role);
-            const { hint, code } = hintOf(el, role, name);
-            items.push({ ref, line: `${ref} ${role}${name ? ' ' + q(name) : ''}${st ? ' ' + st : ''}`, hint, code });
+            const noRole = plain.has(el);
+            const { hint, code } = hintOf(el, role, name, noRole);
+            items.push({ ref, line: `${ref} ${role}${name ? ' ' + q(name) : ''}${st ? ' ' + st : ''}`, hint, code, ...(noRole ? { plain: true } : {}) });
             continue;
         }
         if (isInfo) {
@@ -311,11 +373,16 @@ export function snapshotInPage(opts) {
         if (el.closest(INTERACTIVE) || el.closest(INFO))
             continue;
         const txt = clip(el.innerText || own, 100);
-        if (seenText.has(txt))
-            continue;
-        seenText.add(txt);
+        // a short value is listed every time it occurs: three products at one price are three prices, and a sort by price
+        // is read from them. A longer text that repeats (a legal line in the header and the footer) is listed once.
+        if (txt.length > 40) {
+            if (seenText.has(txt))
+                continue;
+            seenText.add(txt);
+        }
         items.push({ line: `· ${q(txt)}` });
     }
+    const onTop = truncated && items.length > opts.max ? items.length - opts.max : 0;
     if (hiddenFiles > MAX_HIDDEN_FILES)
         items.push({ line: `… ${hiddenFiles - MAX_HIDDEN_FILES} more hidden file inputs` });
     // What the page says apart from its controls: one line per visible block of text, a short table row as one line so a
@@ -407,7 +474,7 @@ export function snapshotInPage(opts) {
     const botCheck = forms === 0 ? (BOT.test(document.title.trim()) ? clip(document.title, 60) : BOT.test(heading) ? heading : undefined) : undefined;
     const captcha = Array.from(document.querySelectorAll('iframe')).some((f) => /recaptcha\/api2\/(anchor|bframe)|hcaptcha\.com|challenges\.cloudflare\.com|turnstile/i.test(f.src) && !/size=invisible/i.test(f.src) && visible(f));
     const page = { forms, fields, required, botCheck, captcha };
-    return { items, truncated, url: location.href, title: document.title, maxRef: w.__fq.n, page, texts };
+    return { items, truncated, url: location.href, title: document.title, maxRef: w.__fq.n, page, texts, ...(onTop ? { onTop } : {}) };
 }
 // Resolves when the DOM has been quiet for `quietMs`, or after `maxMs`.
 /**

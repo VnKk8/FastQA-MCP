@@ -169,7 +169,17 @@ export function summarize(obs, o = {}) {
         // kept, no failed step or assertion
         const head = state === 'partial' ? 'no findings so far' : earlier.count ? 'no new findings' : nSkipped ? 'no findings in the checks that ran'
             : lost ? 'no findings kept' : o.assertions?.failed || o.assertions?.notRun ? 'no findings' : 'clean';
-        lines.push(`QA: ${head} · ${tail.join(' · ')}${asserted}`);
+        // The first clean line of a session says what the default rules check, so that the agent does not open evidence
+        // only to learn that no request failed. Only on a line that says nothing else (no info finding such as a 401, no
+        // expected failure): there it is exactly true. A first-party 4xx or 5xx, a request that failed (not aborted), a
+        // response the page could not parse, an uncaught exception and a console.error are findings that make it unclean.
+        // Not in a replay's final line (flow run, CLI, reports): each replay is a session of its own, and it would repeat.
+        let covers = '';
+        if (head === 'clean' && tail.length === 1 && !o.final && !q.cleanExplained) {
+            q.cleanExplained = true;
+            covers = ' (no failed request to the site, no JS or console error)';
+        }
+        lines.push(`QA: ${head}${covers} · ${tail.join(' · ')}${asserted}`);
     }
     if (policy.outcome === 'failed')
         lines.push(`QA policy (strict): FAILED — ${policy.reasons.join('; ')}`);

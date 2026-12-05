@@ -150,6 +150,12 @@ export function warnLegacyTls() {
 export const DEFAULT_TIMEOUT = Number(env.FASTQA_TIMEOUT_MS || 5000);
 /** A page listing folds the lines shown before only when there are at least this many: a smaller saving is not worth a fold line. */
 const FOLD_MIN = 5;
+/** Lines that an open dialog or a frame on top of the page may still take once a listing is cut at its limit. */
+const ON_TOP_LINES = 40;
+/** Lines of a list in a new order that a result gives; the rest is counted. */
+const ORDER_LINES = 20;
+/** A listing compared with the previous one of the same page (Session.diff). */
+export interface Diff { added: string[]; removed: string[]; stood: boolean[]; order?: { from: number; to: number } }
 /** A snapshot line without its ref and indentation: what stays the same when a page repeats an element. */
 const lineKey = (l: string) => l.replace(/^\s*(e\d+ )?/, '');
 /** The colour of the boxes that cover masked elements in screenshots. Neutral on purpose: Playwright's default (#FF00FF) reads as a styling bug of the page. */
@@ -284,7 +290,10 @@ export class Session {
         : await this.browser.newContext({ ...(profile ?? { viewport: { width: w, height: h } }), ...tls, ...(this.motion ? { reducedMotion: this.motion } : {}) });
       this.touch = !reuse && !!profile?.hasTouch;
       this.context.setDefaultTimeout(DEFAULT_TIMEOUT);
+      // what a clean QA line covers is said once per session: a fresh context or another device does not say it again
+      const cleanSaid = !!this.obs?.quality.cleanExplained;
       this.obs = new Observer(this.cfg, this.redactor);
+      this.obs.quality.cleanExplained = cleanSaid;
       this.obs.environment.browser = `chromium ${this.browser.version()}${shellReason(this.browser) ? ' (headless shell)' : ''}`;
       if (this.device) this.obs.environment.device = this.device;
       for (const h of sessionHooks.created) h(this);
@@ -644,9 +653,11 @@ export class Session {
 
   async snapshot(mode: 'interactive' | 'full' = 'interactive', root?: string, max = Number(env.FASTQA_MAX_LINES || 250)) {
     const page = this.page!;
+    // what lies on top of a long page (an open dialog, a frame over the middle of the screen) is listed after the cut too
+    let extra = root ? 0 : ON_TOP_LINES;
     let res: Awaited<ReturnType<typeof snapshotInPage>> | undefined;
     for (let i = 0; i < 3 && !res; i++) {
-      try { res = await page.evaluate(snapshotInPage, { mode, root, max, base: this.refBase }); }
+      try { res = await page.evaluate(snapshotInPage, { mode, root, max, base: this.refBase, extra }); }
       catch (e) { if (!/context was destroyed|navigat/i.test(String(e))) throw e; await page.waitForLoadState('domcontentloaded').catch(() => {}); }
     }
     if (!res) throw new Error('Page kept navigating; could not take a snapshot');
@@ -655,23 +666,54 @@ export class Session {
     const items: SnapItem[] = [...res.items];
     const texts: string[] = [...res.texts];
     let truncated = res.truncated;
+    const top: string[] = res.onTop ? ['dialog'] : [];
+    extra -= res.onTop ?? 0;
     // iframes (same- and cross-origin): each visible frame gets its own indented block
     if (!root) {
+      /** the frame over the middle of the screen, looked up once the listing is cut (undefined: none) */
+      let onTop: string | undefined | null = null;
       for (const fr of await this.listFrames()) {
-        if (items.length >= max) { truncated = true; break; }
+        let budget = max - items.length;
+        const over = budget <= 0;
+        if (over) {
+          truncated = true;
+          if (extra < 2) break;
+          if (onTop === null) onTop = await this.frameOnTop();
+          if (!onTop || fr.chain[0] !== onTop) continue;
+          budget = extra - 1; // its own frame line is one of them
+        }
         try {
-          const r = await fr.frame.evaluate(snapshotInPage, { mode, max: max - items.length, base: this.refBase });
+          const r = await fr.frame.evaluate(snapshotInPage, { mode, max: budget, base: this.refBase });
           this.refBase = Math.max(this.refBase, r.maxRef);
           const indent = '  '.repeat(fr.chain.length);
           items.push({ line: `${'  '.repeat(fr.chain.length - 1)}frame ${JSON.stringify(fr.label)} [${fr.chain[fr.chain.length - 1]}]` });
           for (const it of r.items) items.push({ ...it, line: indent + it.line, frame: fr.chain });
           for (const t of r.texts) if (texts.length < 400 && !texts.includes(t)) texts.push(t);
           truncated ||= r.truncated;
+          if (over) { extra -= 1 + r.items.length; if (!top.includes('frame')) top.push('frame'); }
         } catch { /* frame navigated or detached mid-snapshot */ }
       }
     }
-    for (const it of items) if (it.ref && it.hint) this.hints.set(it.ref, { hint: it.hint, code: it.code, frame: it.frame, gen: this.docGen, id: identityOf(it.line), ...(it.dup ? { dup: it.dup } : {}) });
-    return { items, truncated, url: res.url, title: res.title, page: res.page, texts, rootProblem: undefined as 'missing' | 'invalid' | undefined };
+    // a control without a role of its own has no role a replay could check it by: its identity is not recorded
+    for (const it of items) if (it.ref && it.hint) this.hints.set(it.ref, { hint: it.hint, code: it.code, frame: it.frame, gen: this.docGen, id: it.plain ? undefined : identityOf(it.line), ...(it.dup ? { dup: it.dup } : {}) });
+    return { items, truncated, url: res.url, title: res.title, page: res.page, texts, top, rootProblem: undefined as 'missing' | 'invalid' | undefined };
+  }
+
+  /**
+   * The frame element over the middle of the screen, as listFrames names it: a consent dialog in a frame lies on top of
+   * the page. One look in the page, only once a listing is cut.
+   */
+  private async frameOnTop(): Promise<string | undefined> {
+    const h = await this.page!.evaluateHandle(() => {
+      const x = innerWidth / 2; const y = innerHeight / 2;
+      let el: Element | null = document.elementFromPoint(x, y);
+      while (el?.shadowRoot) { const inner: Element | null = el.shadowRoot.elementFromPoint(x, y); if (!inner || inner === el) break; el = inner; }
+      return el?.tagName === 'IFRAME' ? el : null;
+    }).catch(() => undefined);
+    const el = h?.asElement();
+    const info = el ? await el.evaluate(iframeInfoInPage).catch(() => undefined) : undefined;
+    await h?.dispose().catch(() => {});
+    return info?.sel;
   }
 
   // ---- what the agent was shown and what the page said: per session, so every lane has its own history ----
@@ -694,15 +736,39 @@ export class Session {
    * lines are not worth a fold. `gone`: lines of the previous listing of this page that are no longer there; a folded
    * listing would otherwise hide that something disappeared.
    */
-  renderFolded(res: { items: SnapItem[]; truncated: boolean; url: string; title: string }, r: Redactor = sharedRedactor, gone: string[] = []): string {
+  renderFolded(res: { items: SnapItem[]; truncated: boolean; url: string; title: string; top?: string[] }, r: Redactor = sharedRedactor, gone: string[] = [], same?: Diff): string {
     const lines = res.items.map((i) => i.line);
-    const known = lines.map((l) => this.shownLines.has(lineKey(l)));
-    const n = known.filter(Boolean).length;
+    // On the same page (`same`: the diff against its previous listing) a line counts as listed before only when it was
+    // in that listing too: after a sort or a filter, items shown some calls ago come back, and the agent cannot know
+    // they are on the page now. A new page folds every line shown before in the session (its header and footer).
+    const known = lines.map((l, i) => this.shownLines.has(lineKey(l)) && (!same || same.stood[i]));
+    const order = same ? Session.orderLines(lines, same) : [];
+    const moved = (i: number) => !!same?.order && i >= same.order.from && i <= same.order.to;
+    const n = known.filter((k, i) => k && !moved(i)).length;
     this.noteShown(lines);
-    if (n < FOLD_MIN) return Session.render(res, r);
-    const fresh = [...lines.filter((_, i) => !known[i]), ...gone.slice(0, 20).map((l) => '- ' + l), ...(gone.length > 20 ? [`- … ${gone.length - 20} more lines are gone`] : [])];
+    if (n < FOLD_MIN) return Session.render(res, r) + (order.length ? '\norder changed since the previous listing of this page' : '');
+    const fresh = [...lines.filter((_, i) => !known[i] && !moved(i)), ...gone.slice(0, 20).map((l) => '- ' + l), ...(gone.length > 20 ? [`- … ${gone.length - 20} more lines are gone`] : []), ...order];
     return `url: ${r.pageUrl(res.url)}\ntitle: ${res.title}\n${fresh.length ? fresh.join('\n') + '\n' : ''}… ${n} lines as listed before in this session: target them by name; snapshot lists all`
-      + (res.truncated ? '\n… (truncated; use snapshot with root=<css> to scope)' : '');
+      + Session.cutLine(res);
+  }
+
+  /**
+   * A list whose lines stand in another order (a sort, a drag that reorders, a list that rotates): the span of the new
+   * listing from the first line that moved to the last, in its new order. "~": the line was there before; "+": it is new.
+   */
+  static orderLines(lines: string[], d: Diff): string[] {
+    if (!d.order) return [];
+    const { from, to } = d.order;
+    const span = lines.slice(from, to + 1);
+    return ['order changed, now:', ...span.slice(0, ORDER_LINES).map((l, i) => (d.stood[from + i] ? '~ ' : '+ ') + l),
+      ...(span.length > ORDER_LINES ? [`… ${span.length - ORDER_LINES} more in the new order: snapshot lists all`] : [])];
+  }
+
+  /** The line under a cut listing; it says when what lies on top of the page was listed after the cut. */
+  static cutLine(res: { truncated: boolean; top?: string[] }): string {
+    if (!res.truncated) return '';
+    const top = res.top?.length ? `the ${res.top.join(' and ')} on top ${res.top.length > 1 ? 'are' : 'is'} listed; ` : '';
+    return `\n… (truncated; ${top}use snapshot with root=<css> to scope)`;
   }
 
   /**
@@ -723,7 +789,10 @@ export class Session {
   }
 
   /** A closed session forgets what it showed: the next open starts a new history. */
-  private forgetShown() { this.shownLines.clear(); this.textSeen.clear(); this.lastTexts = undefined; }
+  private forgetShown() {
+    this.shownLines.clear(); this.textSeen.clear(); this.lastTexts = undefined;
+    if (this.obs) this.obs.quality.cleanExplained = false;
+  }
 
   /** Visible child frames with their selector chain from the top page (nested frames supported). */
   async listFrames(): Promise<Array<{ frame: Frame; chain: string[]; label: string }>> {
@@ -868,29 +937,31 @@ export class Session {
   }
 
   /** Compact text: header + lines */
-  static render(res: { items: SnapItem[]; truncated: boolean; url: string; title: string; maxRef?: number }, r: Redactor = sharedRedactor) {
+  static render(res: { items: SnapItem[]; truncated: boolean; url: string; title: string; maxRef?: number; top?: string[] }, r: Redactor = sharedRedactor) {
     const lines = res.items.map((i) => i.line);
-    return `url: ${r.pageUrl(res.url)}\ntitle: ${res.title}\n` + lines.join('\n') + (res.truncated ? '\n… (truncated; use snapshot with root=<css> to scope)' : '');
+    return `url: ${r.pageUrl(res.url)}\ntitle: ${res.title}\n` + lines.join('\n') + Session.cutLine(res);
   }
 
-  /** Diff vs previous snapshot keyed by line content. */
-  diff(newLines: string[]) {
+  /**
+   * Diff vs previous snapshot keyed by line content: the k-th line with a text is the k-th line with that text before.
+   * stood: per new line, whether it was there before. order: when the lines that are there before and after stand in
+   * another order, the span of the new listing from the first of them that moved to the last.
+   */
+  diff(newLines: string[]): Diff {
     const strip = (l: string) => l.replace(/^e\d+ /, '');
-    const before = new Map<string, number>();
-    for (const l of this.lastLines) before.set(strip(l), (before.get(strip(l)) || 0) + 1);
-    const added: string[] = [];
-    for (const l of newLines) {
-      const k = strip(l); const n = before.get(k) || 0;
-      if (n > 0) before.set(k, n - 1); else added.push(l);
-    }
-    const after = new Map<string, number>();
-    for (const l of newLines) after.set(strip(l), (after.get(strip(l)) || 0) + 1);
-    const removed: string[] = [];
-    for (const l of this.lastLines) {
-      const k = strip(l); const n = after.get(k) || 0;
-      if (n > 0) after.set(k, n - 1); else removed.push(l);
-    }
-    return { added, removed };
+    const keys = (ls: string[]) => { const seen = new Map<string, number>(); return ls.map((l) => { const k = strip(l); const n = (seen.get(k) ?? 0) + 1; seen.set(k, n); return `${n}\u0000${k}`; }); };
+    const kb = keys(this.lastLines); const ka = keys(newLines);
+    const inB = new Set(kb); const inA = new Set(ka);
+    const stood = ka.map((k) => inB.has(k));
+    const added = newLines.filter((_, i) => !stood[i]);
+    const removed = this.lastLines.filter((_, i) => !inA.has(kb[i]));
+    // the lines on the page before and after: in their old order, and where each stands now
+    const was = kb.filter((k) => inA.has(k));
+    const at: number[] = [];
+    stood.forEach((s, i) => { if (s) at.push(i); });
+    let first = -1; let last = -1;
+    at.forEach((i, j) => { if (ka[i] !== was[j]) { if (first < 0) first = j; last = j; } });
+    return { added, removed, stood, ...(first >= 0 ? { order: { from: at[first], to: at[last] } } : {}) };
   }
 
   /**
