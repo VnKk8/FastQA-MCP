@@ -97,6 +97,16 @@ const pages = {
     style: '.track{position:relative;height:20px}.dot{position:absolute;width:12px;height:12px;background:#e63}',
     script: `const dot = document.querySelector('.dot'); const tick = (t) => { dot.style.transform = 'translateX(' + Math.round(100 + 90 * Math.sin(t / 300)) + 'px)'; requestAnimationFrame(tick); }; requestAnimationFrame(tick);`,
   }),
+  // a spinner a script turns only while the page loads its data: 2.5 s, then the page is still
+  '/loading': () => shell('Stock', '<svg width="40" height="40"><circle class="spin" cx="20" cy="20" r="15" fill="none" stroke="#36c" stroke-dasharray="60 40"></circle></svg><p id="out"></p>', {
+    script: `const ring = document.querySelector('.spin'); let a = 0; const t0 = performance.now(); const timer = setInterval(() => { if (performance.now() - t0 >= 2500) { clearInterval(timer); document.getElementById('out').textContent = 'Stock loaded'; return; } ring.setAttribute('stroke-dashoffset', String(a = (a + 4) % 100)); }, 16);`,
+  }),
+  // an app that shows its second view under a new address without loading again; the same dot goes on moving
+  '/views': () => shell('Live map', '<div class="track"><div class="dot"></div></div><button type="button" id="next">Next view</button><p id="view">Overview</p>', {
+    style: '.track{position:relative;height:20px}.dot{position:absolute;width:12px;height:12px;background:#e63}',
+    script: `const dot = document.querySelector('.dot'); let x = 0; setInterval(() => { dot.style.transform = 'translateX(' + (x = (x + 3) % 300) + 'px)'; }, 16);
+document.getElementById('next').onclick = () => { history.pushState({}, '', '/views/route'); document.getElementById('view').textContent = 'Route'; };`,
+  }),
   // an SVG (SMIL) animation that repeats for ever, and one that waits for a click
   '/smil': () => shell('Trail map', `<svg width="100" height="100"><circle class="dot" cx="50" cy="50" r="10"><animate attributeName="r" values="10;20;10" dur="1s" repeatCount="indefinite"/></circle>
 <rect class="later" x="0" y="0" width="10" height="10"><animate attributeName="x" values="0;20" dur="1s" begin="click" repeatCount="indefinite"/></rect></svg>`),
@@ -131,7 +141,14 @@ const { has, lacks, check, done } = suite('reduced-motion');
 /** the reduced motion line of a result, without its "↳ " */
 const lineOf = (out) => out.split('\n').find((l) => l.startsWith('↳ reduced motion:'))?.slice(2) ?? '';
 const shown = [];
-const expectLine = (name, out, want) => { const got = lineOf(out); shown.push(`${name}: ${got || '(no line)'}`); return check(name, got === want, `want: ${want}\ngot:  ${got}\n--- result ---\n${out}`); };
+/** `want` with "Nms watched" stands for any time: how long a script's changes were watched differs from run to run */
+const expectLine = (name, out, want) => {
+  const got = lineOf(out); shown.push(`${name}: ${got || '(no line)'}`);
+  const same = want.includes('Nms watched') ? got.replace(/\b\d+ms watched/, 'Nms watched') : got;
+  return check(name, same === want, `want: ${want}\ngot:  ${got}\n--- result ---\n${out}`);
+};
+/** the time a script's changes were watched, as the line gives it */
+const watchedMs = (out) => Number(/\b(\d+)ms watched/.exec(lineOf(out))?.[1]);
 const READS = 'reduced motion: the page reads the setting';
 const NONE = 'reduced motion: nothing here reads prefers-reduced-motion (checked';
 const MOVING = 'still moving (seen; may be on purpose):';
@@ -170,14 +187,35 @@ expectLine('an endless animation inside an open shadow root is seen', await open
 
 // ---------------------------------------------------------------- 3. movers that are not CSS animations
 out = await open('/raf');
-expectLine('a script that moves a dot on every frame: the settle saw it', out,
-  `${NONE} 1 stylesheet and matchMedia calls); ${MOVING} 1 element a script keeps changing (div.dot)`);
+// A script's changes are known only from the wait fastqa made anyway. So they are said with the time they were watched,
+// never as going on: an animation that ends a second later reads the same at that moment as one that never ends.
+expectLine('a script that moves a dot on every frame: said with the time it was watched', out,
+  `${NONE} 1 stylesheet and matchMedia calls); ${MOVING} 1 element a script kept changing for the Nms watched (div.dot)`);
+check('…that time is the wait that saw it: a second or more', watchedMs(out) >= 1000 && watchedMs(out) <= 3000, lineOf(out));
 has('…and the busy line names the element', out, /↳ busy page: .*div\.dot/);
+out = await open('/loading');
+expectLine('a spinner a script turns only while the page loads: the same words, bounded by the time watched', out,
+  `${NONE} 0 stylesheets and matchMedia calls); ${MOVING} 1 element a script kept changing for the Nms watched (circle.spin)`);
+lacks('…the line does not say that it goes on', lineOf(out), 'keeps changing');
+// a second view of an app, under a new address in the same document: the dot was watched since the page opened, in
+// that wait, between the calls and in this one, and the line gives all of that time, not only this short wait
+out = await open('/views');
+{
+  const first = watchedMs(out);
+  await new Promise((r) => setTimeout(r, 1200));
+  out = await s.call('act', { steps: [{ do: 'click', target: 'Next view' }, { do: 'expect_text', value: 'Route' }] });
+  expectLine('a view under a new address in the same document: its line names the mover that went on', out,
+    `${NONE} 1 stylesheet and matchMedia calls); ${MOVING} 1 element a script kept changing for the Nms watched (div.dot)`);
+  check('…with all the time it was watched, since the wait that first saw it', watchedMs(out) >= first + 1200, `at open ${first}ms, in the second view ${watchedMs(out)}ms\n${out}`);
+}
 // many movers of one kind (the paths of a drawn map): the name is given once with its count, not three times over
 {
   const audit = { rules: 0, sheets: 1, mm: { queries: 0, early: true }, moving: [{ kind: 'css', n: 4, names: ['span.dot', 'span.dot', 'i.ring'] }] };
-  const got = motionLine(audit, { n: 75, names: ['path', 'path', 'path'] });
-  check('equal names are given once with their count', got === `${NONE} 1 stylesheet and matchMedia calls); ${MOVING} 4 endless CSS animations (span.dot ×2, i.ring and 1 more), 75 elements a script keeps changing (path ×3 and 72 more)`, got);
+  const got = motionLine(audit, { n: 75, names: ['path', 'path', 'path'], ms: 1500 });
+  check('equal names are given once with their count', got === `${NONE} 1 stylesheet and matchMedia calls); ${MOVING} 4 endless CSS animations (span.dot ×2, i.ring and 1 more), 75 elements a script kept changing for the 1500ms watched (path ×3 and 72 more)`, got);
+  // a page that never paused, with no element that changed steadily: the same bound
+  const none = motionLine({ rules: 0, sheets: 1, mm: { queries: 0, early: true }, moving: [] }, { n: 0, names: [], ms: 2010 });
+  check('a page that never paused, with nobody steady: said with the time watched too', none === `${NONE} 1 stylesheet and matchMedia calls); ${MOVING} a script that kept changing the page for the 2010ms watched`, none);
 }
 expectLine('a muted video that plays by itself and loops', await open('/video'),
   `${NONE} 0 stylesheets and matchMedia calls); ${MOVING} 1 playing video (video.promo)`);

@@ -178,8 +178,12 @@ const KIND: Record<string, [string, string]> = {
   svg: ['endless SVG animation', 'endless SVG animations'], video: ['playing video', 'playing videos'], long: ['animation with over 5 s left', 'animations with over 5 s left'],
 };
 
-/** What the latest wait saw a script keep changing: how many elements, up to three by name. n 0: the page never paused and nobody is steady. */
-export interface ScriptMotion { n: number; names: string[] }
+/**
+ * What the latest wait saw a script keep changing: how many elements, up to three by name, and for how long that was
+ * watched. n 0: the page never paused and nobody is steady. The time is all that is known: a spinner that turns while the
+ * page loads and an animation that never ends read the same in a wait of two seconds, so the line never says "keeps".
+ */
+export interface ScriptMotion { n: number; names: string[]; ms?: number }
 
 /** The fact line, without its "↳ ". `script`: what the latest wait saw a script keep changing, if anything. */
 export function motionLine(a: MotionAudit, script?: ScriptMotion): string {
@@ -211,7 +215,8 @@ export function motionLine(a: MotionAudit, script?: ScriptMotion): string {
   });
   if (script) {
     const n = num(script.n);
-    moving.push(n ? `${plural(n, 'element')} a script keeps changing${named((script.names ?? []).slice(0, 3).map(clean).filter(Boolean), n)}` : 'a script that keeps changing the page');
+    const watched = num(script.ms) ? ` for the ${num(script.ms)}ms watched` : '';
+    moving.push(n ? `${plural(n, 'element')} a script kept changing${watched}${named((script.names ?? []).slice(0, 3).map(clean).filter(Boolean), n)}` : `a script that kept changing the page${watched}`);
   }
   const unseen = [num(a.canvases) ? plural(num(a.canvases), 'canvas', 'canvases') : '', num(a.images) ? plural(num(a.images), 'GIF or WebP image') : ''].filter(Boolean);
   const tail = (moving.length ? `still moving (seen; may be on purpose): ${moving.join(', ')}` : 'nothing endless seen moving') +
@@ -240,8 +245,9 @@ export async function reducedMotionLine(session: Session): Promise<string> {
   seen.add(key);
   const s = session.lastSettle;
   const d = s && s.url.split('#')[0] === key ? s.dom : undefined;
-  // steady elements, named: it never paused for a second or more, or paused only apart from them. A shorter wait proves nothing
-  const script = d && (d.quiet || d.ms >= 1000) && d.top?.length ? { n: d.movers ?? d.top.length, names: d.top.map((t) => t.el) }
-    : d && !d.quiet && d.ms >= 1000 ? { n: 0, names: [] } : undefined;
+  // steady elements, named: it never paused for a second or more, or paused only apart from them. A shorter wait proves
+  // nothing. With them, the time they were watched: this wait, or, for movers known from before, all the time since
+  const script = d && (d.quiet || d.ms >= 1000) && d.top?.length ? { n: d.movers ?? d.top.length, names: d.top.map((t) => t.el), ms: d.quiet ? d.went : d.ms }
+    : d && !d.quiet && d.ms >= 1000 ? { n: 0, names: [], ms: d.ms } : undefined;
   return `\n↳ ${motionLine(r, script)}`;
 }

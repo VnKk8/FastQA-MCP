@@ -489,7 +489,11 @@ export function domSettleInPage(args) {
             if (quiet) {
                 // it paused apart from the known movers: they are named, so that quiet is not read as still
                 const still = [...seen.entries()].filter(([, v]) => v.apart).sort(byCount);
-                res = { quiet, ms, ...(still.length ? { movers: still.length, top: still.slice(0, 3).map(([node, v]) => ({ el: describe(node), what: [...v.what.keys()].slice(0, 3), n: v.n })) } : {}) };
+                // how long all of them are known to have gone on: since the wait that first saw the latest of them began
+                let since = 0;
+                for (const [, v] of still)
+                    since = Math.max(since, v.since ?? 0);
+                res = { quiet, ms, ...(still.length ? { movers: still.length, went: Math.round(end - since), top: still.slice(0, 3).map(([node, v]) => ({ el: describe(node), what: [...v.what.keys()].slice(0, 3), n: v.n })) } : {}) };
             }
             else {
                 const steady = (v) => [...v.what].filter(([, k]) => k.q === 15);
@@ -529,7 +533,7 @@ export function domSettleInPage(args) {
                     const known = st.movers.get(node) ?? new Map();
                     for (const [kind] of kinds)
                         if (!known.has(kind))
-                            known.set(kind, { from: end, at: end });
+                            known.set(kind, { from: end, at: end, seen: t0 });
                     st.movers.set(node, known);
                 }
                 res = { quiet, ms, els: seen.size, changes, movers: movers.length, top: movers.slice(0, 3).map(([node, v]) => ({ el: describe(node), what: steady(v).map(([kind]) => kind).slice(0, 3), n: v.n })), ...(most ? { most } : {}), ...(canLeave ? { apart: canLeave } : {}) };
@@ -596,6 +600,7 @@ export function domSettleInPage(args) {
                 const m = attr && st ? st.movers.get(r.target)?.get(kind) : undefined;
                 if (m && m.from <= okFrom) {
                     e.apart = apart = true;
+                    e.since = Math.max(e.since ?? 0, m.seen);
                     continue;
                 }
                 hold = true;

@@ -235,6 +235,16 @@ has('a swipe without a direction is refused, with the forms it takes', out,
   'FAILED at step 1/1', 'swipe needs a direction: "up", "down", "left" or "right", optionally with a distance ("up 300", "left 50%")');
 out = await act([{ do: 'swipe', target: 'Drag handle' }]);
 has('…and so is a swipe with no value', out, 'FAILED at step 1/1', 'swipe needs a direction');
+// A finger goes down on something: a swipe with no target is refused. The grammar an agent reads has to say so before
+// it tries (in a trial, six first swipes of six came without a target, four of them with "from 70%" meant as a place on
+// the screen), and that "from" is a place on that target.
+out = await act([{ do: 'swipe', value: 'up' }]);
+has('a swipe with no target is refused', out, 'FAILED at step 1/1', '✗ swipe "up" — "swipe" needs "target"');
+{
+  const grammar = (await s.c.listTools()).tools.find((t) => t.name === 'act').inputSchema.properties.steps.items.properties.value.description;
+  has('the swipe grammar says that a swipe needs a target', grammar, 'swipe (needs target): "<dir> ');
+  has('…and that "from" is a place on it', grammar, '[from left|right|top|bottom|N% of it]');
+}
 
 // recorded, replayed without the model, exported as an executable spec
 await open('/motion/sheet', { fresh: true });

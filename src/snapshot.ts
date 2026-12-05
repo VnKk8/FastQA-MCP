@@ -354,7 +354,7 @@ export function domSettleInPage(args: { quietMs: number; maxMs: number; ago?: nu
     let finished = false;
     let changes = 0;
     const t0 = performance.now();
-    const seen = new Map<Node, { n: number; what: Map<string, { q: number; attr: boolean }>; apart?: boolean }>();
+    const seen = new Map<Node, { n: number; what: Map<string, { q: number; attr: boolean }>; apart?: boolean; since?: number }>();
     const word = (s: string | null) => (s || '').replace(/[^\w-]/g, '').slice(0, 24);
     const kindOf = (r: MutationRecord) => (r.type === 'attributes' ? word(r.attributeName) : r.type === 'characterData' ? 'text' : 'content');
     const describe = (node: Node) => {
@@ -400,7 +400,10 @@ export function domSettleInPage(args: { quietMs: number; maxMs: number; ago?: nu
       if (quiet) {
         // it paused apart from the known movers: they are named, so that quiet is not read as still
         const still = [...seen.entries()].filter(([, v]) => v.apart).sort(byCount);
-        res = { quiet, ms, ...(still.length ? { movers: still.length, top: still.slice(0, 3).map(([node, v]) => ({ el: describe(node), what: [...v.what.keys()].slice(0, 3), n: v.n })) } : {}) };
+        // how long all of them are known to have gone on: since the wait that first saw the latest of them began
+        let since = 0;
+        for (const [, v] of still) since = Math.max(since, v.since ?? 0);
+        res = { quiet, ms, ...(still.length ? { movers: still.length, went: Math.round(end - since), top: still.slice(0, 3).map(([node, v]) => ({ el: describe(node), what: [...v.what.keys()].slice(0, 3), n: v.n })) } : {}) };
       } else {
         const steady = (v: { what: Map<string, { q: number; attr: boolean }> }) => [...v.what].filter(([, k]) => k.q === 15);
         const movers = [...seen.entries()].filter(([, v]) => steady(v).length).sort(byCount);
@@ -430,8 +433,8 @@ export function domSettleInPage(args: { quietMs: number; maxMs: number; ago?: nu
             st = w.__fqBusy = { movers: new WeakMap(), own: new WeakMap(), idle: new Map(), end, proved: -1, sure: -1, flood: false, obs: new MutationObserver(watch) };
             st.obs.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
           }
-          const known = st.movers.get(node) ?? new Map<string, { from: number; at: number }>();
-          for (const [kind] of kinds) if (!known.has(kind)) known.set(kind, { from: end, at: end });
+          const known = st.movers.get(node) ?? new Map<string, { from: number; at: number; seen: number }>();
+          for (const [kind] of kinds) if (!known.has(kind)) known.set(kind, { from: end, at: end, seen: t0 });
           st.movers.set(node, known);
         }
         res = { quiet, ms, els: seen.size, changes, movers: movers.length, top: movers.slice(0, 3).map(([node, v]) => ({ el: describe(node), what: steady(v).map(([kind]) => kind).slice(0, 3), n: v.n })), ...(most ? { most } : {}), ...(canLeave ? { apart: canLeave } : {}) };
@@ -478,7 +481,7 @@ export function domSettleInPage(args: { quietMs: number; maxMs: number; ago?: nu
         if (!attr) k.attr = false;
         e.what.set(kind, k); seen.set(r.target, e);
         const m = attr && st ? st.movers.get(r.target)?.get(kind) : undefined;
-        if (m && m.from <= okFrom) { e.apart = apart = true; continue; }
+        if (m && m.from <= okFrom) { e.apart = apart = true; e.since = Math.max(e.since ?? 0, m.seen); continue; }
         hold = true;
         if (st && !proof && !m && !st.own.get(r.target)?.has(kind)) { proof = true; st.proved = performance.now(); }
       }
@@ -492,27 +495,30 @@ export function domSettleInPage(args: { quietMs: number; maxMs: number; ago?: nu
 }
 /**
  * What a document knows about its steady movers, kept in the page (window.__fqBusy) so that it goes with the document.
- * movers: per element, the attributes that changed steadily (from: since when, at: the last change). own: what the page
- * was seen to change with no action. idle: what changed since the last wait ended, with the time of the first change.
+ * movers: per element, the attributes that changed steadily (seen: when the wait that found it began, from: when that
+ * wait ended, at: the last change; the watcher forgets one that stops for a second, so a known one went on all that
+ * time). own: what the page was seen to change with no action. idle: what changed since the last wait ended, with the
+ * time of the first change.
  * end: when the last wait ended. proved: when a possible effect was last seen. sure: the end of the last wait that was
  * followed by a second with no action (-1: none yet); the movers known by then are left out of waits. flood: more
  * elements changed between two waits than idle keeps.
  */
 interface BusyState {
-  movers: WeakMap<Node, Map<string, { from: number; at: number }>>;
+  movers: WeakMap<Node, Map<string, { from: number; at: number; seen: number }>>;
   own: WeakMap<Node, Set<string>>;
   idle: Map<Node, Map<string, number>>;
   end: number; proved: number; sure: number; flood: boolean;
   obs: MutationObserver;
 }
 /**
- * quiet: the DOM paused for quietMs; with movers and top when it paused apart from known movers, which went on. Otherwise
+ * quiet: the DOM paused for quietMs; with movers and top when it paused apart from known movers, which went on (went:
+ * for how long they were watched going on, from the start of the wait that found them until now). Otherwise
  * els: the elements that changed; changes: how often in all; movers: those with a change that came in every quarter of
  * the wait; top: the three that changed most (n times each, what: their steady changes); most: with no mover, the kind
  * of element at least half of them are (els of them); apart: the movers that later waits can leave out.
  */
 export interface DomSettle {
-  quiet: boolean; ms: number; els?: number; changes?: number; movers?: number;
+  quiet: boolean; ms: number; els?: number; changes?: number; movers?: number; went?: number;
   top?: Array<{ el: string; what: string[]; n: number }>;
   most?: { el: string; what: string[]; els: number };
   apart?: number;
