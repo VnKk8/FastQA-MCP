@@ -272,7 +272,7 @@ const swipeHelper = () => `    /** swipe on an element: "up", "down 300", "left 
  * pointerAct, verbatim, so a spec acts on it exactly as fastqa replay does (a plain Playwright click would wait until it
  * holds still, and time out). Only added to specs of flows that have such a step.
  */
-const actHelper = () => `    /** click, dblclick, hover, check or uncheck on a control that never holds still */
+const actHelper = () => `    /** click, dblclick, rightclick, hover, check or uncheck on a control that never holds still */
     async act(target: import('@playwright/test').Locator, kind: string, timeout = ${DEFAULT_TIMEOUT}) {
       const act: any = ${pointerAct.toString()};
       await act(target, kind, timeout);

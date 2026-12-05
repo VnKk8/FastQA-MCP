@@ -1,5 +1,5 @@
 import { auditA11y } from './a11y.js';
-import { Session, DEFAULT_TIMEOUT, sleep, AmbiguousTargetError, TargetResolutionError, seqOf, warnLegacyTls } from './session.js';
+import { Session, DEFAULT_TIMEOUT, sleep, AmbiguousTargetError, TargetResolutionError, invalidSelector, seqOf, warnLegacyTls } from './session.js';
 import { redactor as sharedRedactor } from './privacy/redact.js';
 import { dismissCookies, describeOutcome, COOKIE_CHOICES, COOKIE_WAIT_MS, COOKIE_RECHECK_MS } from './cookies.js';
 import { prepareUpload, accepts, sendAsBytes, asBytes } from './upload.js';
@@ -12,9 +12,13 @@ const CHOOSER_WAIT_MS = 2000;
 /** The longest a plain wait (no target) lasts. */
 const WAIT_CAP_MS = 10000;
 /** What a step of the click family did, for the fact that it was done on a moving control. */
-const ACTED = { click: 'clicked', dblclick: 'double-clicked', hover: 'hovered', check: 'checked', uncheck: 'unchecked' };
+const ACTED = { click: 'clicked', dblclick: 'double-clicked', rightclick: 'right-clicked', hover: 'hovered', check: 'checked', uncheck: 'unchecked' };
+/** Steps that read no value: one given to them is refused, never silently ignored. */
+const NO_VALUE = /^(click|dblclick|rightclick|hover|check|uncheck)$/;
+/** How long, once a right-click has landed, its contextmenu event is still awaited: only when it was not seen at once. */
+const MENU_LATE_MS = 250;
 export const STEP_KINDS = [
-    'goto', 'click', 'dblclick', 'hover', 'fill', 'type', 'press', 'select', 'check', 'uncheck', 'wait', 'cookies', 'upload', 'dialog', 'swipe', 'back',
+    'goto', 'click', 'dblclick', 'rightclick', 'hover', 'fill', 'type', 'press', 'select', 'check', 'uncheck', 'wait', 'cookies', 'upload', 'dialog', 'swipe', 'back',
     'expect_text', 'expect_no_text', 'expect_url', 'expect_title', 'expect_value',
     'expect_visible', 'expect_hidden', 'expect_enabled', 'expect_disabled', 'expect_count',
     'expect_request', 'expect_no_errors', 'expect_accessible', 'expect_permission',
@@ -23,7 +27,7 @@ export const STEP_KINDS = [
 const MOVED_CAP_MS = 1000;
 const q = JSON.stringify;
 /** Steps that search their target (or, for expect_text, the text) inside a `within` container. */
-const WITHIN_STEPS = /^(click|dblclick|hover|swipe|check|uncheck|fill|type|select|press|wait|expect_text|expect_no_text|expect_value|expect_visible|expect_hidden|expect_enabled|expect_disabled)$/;
+const WITHIN_STEPS = /^(click|dblclick|rightclick|hover|swipe|check|uncheck|fill|type|select|press|wait|expect_text|expect_no_text|expect_value|expect_visible|expect_hidden|expect_enabled|expect_disabled)$/;
 /** Thrown when the tool call was cancelled while a step waited: the step stops, and no later step starts. */
 export class CancelledError extends Error {
     constructor() { super('cancelled: no further steps run; what ran before may already have changed data'); }
@@ -33,12 +37,13 @@ async function poll(signal, check, timeout, interval = 50) {
     do {
         if (signal?.aborted)
             throw new CancelledError();
+        // a target that can never be looked up (an invalid selector) is final: waiting would only end in a false answer
         try {
             if (await check())
                 return true;
         }
         catch (e) {
-            if (e instanceof AmbiguousTargetError)
+            if (e instanceof AmbiguousTargetError || (e instanceof TargetResolutionError && !e.retry))
                 throw e; /* otherwise retry */
         }
         await sleep(interval);
@@ -54,6 +59,20 @@ function matches(actual, expected) {
         catch { /* not a valid regex: substring */ }
     }
     return actual.includes(expected);
+}
+/** Any run of white space (line breaks, tabs, non-breaking spaces) as one space. */
+const oneSpace = (s) => s.replace(/\s+/g, ' ');
+/**
+ * Page text as a person reads it: a line break, a tab or a run of (non-breaking) spaces is one space. Plain text: both
+ * sides, trimmed. A regex: the page's text collapsed, or as it is, so that a line
+ * anchor (/^Total$/m) still sees the page's own lines. Both rules only ever find more, never less, than a plain search
+ * of the raw text: expect_no_text can turn from a pass into a failure here, never the other way.
+ */
+function textMatches(actual, expected) {
+    if (isRe(expected))
+        return matches(actual, expected) || matches(oneSpace(actual), expected);
+    const want = oneSpace(expected).trim();
+    return oneSpace(actual).includes(want || oneSpace(expected));
 }
 /**
  * FQA-23: for an assertion that passes when something is NOT found, a value written as a regex must be one: a syntax
@@ -90,9 +109,12 @@ export function labelOf(L) {
     const value = L.value === undefined ? '' : ' ' + q(L.do === 'fill' || L.do === 'type' ? maskish(L) : L.do === 'dialog' ? dialogLabel(L.value) : L.value);
     return `${L.do}${L.target ? ' ' + q(L.target) : ''}${L.within ? ` within ${q(L.within)}` : ''}${value}`;
 }
+/** " → button "Open chat" (not an exact match)": the element a loose match took, after the step's label; '' for an exact one. */
+const tookPart = (took) => (took ? ` → ${took} (not an exact match)` : '');
 /** The placeholder a recording gets instead of a literal prompt answer, which fastqa never stores. */
 export const PROMPT_VAR = 'dialog_answer';
-export async function runStep(session, s, tmpl) {
+/** `replay`: the step comes from a saved flow (flow run, CLI), which runs as it was recorded. */
+export async function runStep(session, s, tmpl, o = {}) {
     // V(): how a value appears in exported code. Templated values ({{x}}) become env lookups, never literals.
     const V = (bound) => (tmpl?.value && /\{\{\w+\}\}/.test(tmpl.value) ? envLiteral(tmpl.value) : q(bound));
     const page = session.page;
@@ -112,10 +134,21 @@ export async function runStep(session, s, tmpl) {
             facts.push(r.warn);
         return { within: r.within ?? s.within, id: r.identity ?? s.id };
     };
+    // what a target found only by a loose match turned out to be: said on the step's line (see Session.resolve)
+    let took = '';
+    const resolve = async (...a) => { const r = await session.resolve(...a); if (r.loose)
+        took = r.loose; return r; };
     try {
         // `within` is a hard limit: a step that cannot honour it refuses it instead of ignoring it
         if (s.within && (!WITHIN_STEPS.test(s.do) || (/^(press|wait)$/.test(s.do) && !s.target)))
             throw new Error(`"within" is not supported by "${s.do}"${s.target ? '' : ' without a target'}`);
+        // a value these steps do not read was silently ignored, and a click meant as a right-click was a left click that
+        // passed. Refused before anything is done; a saved flow still replays as it was recorded
+        const given = (tmpl ?? s).value;
+        if (NO_VALUE.test(s.do) && given && !o.replay) {
+            const meant = s.do === 'click' ? (/right/i.test(given) ? 'a right-click is the step "rightclick"' : /double|dbl/i.test(given) ? 'a double-click is the step "dblclick"' : '') : '';
+            throw new Error(`"${s.do}" takes no value${meant ? `: ${meant}` : ''}; nothing was done`);
+        }
         switch (s.do) {
             case 'goto': {
                 const url = need(s, 'value');
@@ -132,16 +165,39 @@ export async function runStep(session, s, tmpl) {
                 if (session.cfg?.browser.legacyTls && /^https:/i.test(url))
                     warnLegacyTls();
                 session.obs?.noteFirstParty(url); // what the agent explicitly opens is first party
+                // Chromium takes a goto to an address with a # as a move within the document when only the part after the #
+                // differs, and also when it is the address already open: then nothing is loaded and the page keeps its state (a
+                // filter, a later page of a list). Without a # the open address is loaded again. A goto to the open address loads
+                // it again in both cases; one that changes only the part after the # stays a move, and the step says so.
+                const here = page.url();
+                let abs = url;
                 try {
-                    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: Math.max(timeout, 15000) });
+                    abs = new URL(url, here).href;
+                }
+                catch { /* reported by goto */ }
+                const hash = abs.includes('#');
+                const again = hash && abs === here;
+                // a document that came from a form submission is not reloaded: a reload would send the form again
+                const posted = again && session.docMethod(page) === 'POST';
+                const moved = hash && !again && abs.split('#')[0] === here.split('#')[0];
+                try {
+                    if (again && !posted)
+                        await page.reload({ waitUntil: 'domcontentloaded', timeout: Math.max(timeout, 15000) });
+                    else
+                        await page.goto(url, { waitUntil: 'domcontentloaded', timeout: Math.max(timeout, 15000) });
                 }
                 catch (e) {
                     if (/ERR_CERT|SSL/i.test(String(e?.message)))
                         throw new Error(`${String(e.message).split('\n')[0]} — to accept invalid certificates set browser.ignoreHTTPSErrors: true in .fastqa/config.json`);
                     throw e;
                 }
+                if (moved)
+                    note = 'only the part after # changed: a move within the page, not loaded again';
+                if (posted)
+                    note = 'the page came from a form submission: not loaded again, which would send the form again';
                 session.obs?.noteFirstParty(page.url()); // and where that navigation ended up (e.g. http -> https)
-                recorded.code = `await page.goto(${q(url)});`;
+                // an exported spec decides as the step does, when it runs: the open address is loaded again
+                recorded.code = hash ? `await (page.url() === ${q(abs)} ? page.reload() : page.goto(${q(url)}));` : `await page.goto(${q(url)});`;
                 break;
             }
             case 'back': {
@@ -156,11 +212,15 @@ export async function runStep(session, s, tmpl) {
             }
             case 'click':
             case 'dblclick':
+            case 'rightclick':
             case 'hover':
             case 'check':
             case 'uncheck': {
-                const r = await session.resolve(need(s, 'target'), 'click', timeout, s.frame, opt);
+                const r = await resolve(need(s, 'target'), 'click', timeout, s.frame, opt);
                 target = r.loc;
+                // A headless browser shows no menu, so what the page did with a right-click is read from its contextmenu event:
+                // a listener armed by this one evaluation, not awaited here, answers once the event has gone through the page.
+                const menu = s.do === 'rightclick' ? r.loc.evaluate(menuInPage, timeout + 1000).catch(() => undefined) : undefined;
                 // Playwright's own act, unless the control never holds still and stays over one spot: then it is acted on while it
                 // moves, and the step says so (see moving.ts). A recording of that keeps the same code, for replay and export alike.
                 const moving = (await pointerAct(r.loc, s.do, timeout)).moving;
@@ -168,11 +228,19 @@ export async function runStep(session, s, tmpl) {
                     facts.push(`${ACTED[s.do]} while it was moving (${moving.endless ? `an animation that never ends moves it about ${moving.px}px`
                         : `it moves about ${moving.px}px and did not hold still in the ${timeout} ms the ${s.do} waited`})`);
                 }
-                recorded = { ...s, target: r.record, frame: r.frame, ...keep(r), code: moving ? `await fq.act(${r.code}, ${q(s.do)}${s.timeout !== undefined ? `, ${timeout}` : ''});` : `await ${r.code}.${s.do}();` };
+                if (menu) {
+                    // the event has normally been answered by now; only one that was not seen is given a moment more
+                    const got = await Promise.race([menu, sleep(MENU_LATE_MS).then(() => undefined)]);
+                    note = got === 'page' ? 'the page handled it itself: its own menu or action, no browser menu'
+                        : got === 'browser' ? "the page did not handle it: a person gets the browser's own menu, not the page's"
+                            : 'not seen whether the page handled it';
+                }
+                const act = s.do === 'rightclick' ? "click({ button: 'right' })" : `${s.do}()`;
+                recorded = { ...s, target: r.record, frame: r.frame, ...keep(r), code: moving ? `await fq.act(${r.code}, ${q(s.do)}${s.timeout !== undefined ? `, ${timeout}` : ''});` : `await ${r.code}.${act};` };
                 break;
             }
             case 'swipe': {
-                const r = await session.resolve(need(s, 'target'), 'click', timeout, s.frame, opt);
+                const r = await resolve(need(s, 'target'), 'click', timeout, s.frame, opt);
                 target = r.loc;
                 // what the swipe may move is read in the page just before the finger goes down, and again once the step settled
                 let st;
@@ -199,7 +267,7 @@ export async function runStep(session, s, tmpl) {
             case 'type':
             case 'select': {
                 const value = s.value ?? '';
-                const r = await session.resolve(need(s, 'target'), 'fill', timeout, s.frame, opt);
+                const r = await resolve(need(s, 'target'), 'fill', timeout, s.frame, opt);
                 // A placeholder value typed into a password-like field is a secret: hide it wherever it shows up later.
                 const used = boundVars.get(s);
                 if (used?.length && s.do !== 'select' && (/pass|pwd|secret|token/i.test(s.target || '') || await r.loc.evaluate((el) => el.type === 'password').catch(() => false))) {
@@ -244,7 +312,7 @@ export async function runStep(session, s, tmpl) {
             case 'press': {
                 const key = need(s, 'value');
                 if (s.target) {
-                    const r = await session.resolve(s.target, 'fill', timeout, s.frame, opt);
+                    const r = await resolve(s.target, 'fill', timeout, s.frame, opt);
                     await r.loc.press(key, { timeout });
                     recorded = { ...s, target: r.record, frame: r.frame, ...keep(r), code: `await ${r.code}.press(${q(key)});` };
                 }
@@ -292,7 +360,7 @@ export async function runStep(session, s, tmpl) {
             }
             case 'wait': {
                 if (s.target) {
-                    const r = await session.resolve(s.target, 'any', timeout, s.frame, opt);
+                    const r = await resolve(s.target, 'any', timeout, s.frame, opt);
                     await r.loc.waitFor({ state: 'visible', timeout });
                     recorded = { ...s, target: r.record, frame: r.frame, ...keep(r), code: `await ${r.code}.waitFor();` };
                 }
@@ -332,6 +400,8 @@ export async function runStep(session, s, tmpl) {
                 // paths when the browser can open them (fast, no size limit); otherwise the bytes themselves
                 const payload = sendAsBytes(paths, { platform: process.platform, cdpUrl: process.env.FASTQA_CDP_URL }) ? await asBytes(files) : paths;
                 const r = await session.resolveUpload(s.target, timeout, s.frame);
+                if (r.loose)
+                    took = r.loose;
                 let accept = '';
                 if (r.input) {
                     // setInputFiles ignores `disabled`; a person cannot choose a file there, so neither can the step
@@ -379,10 +449,10 @@ export async function runStep(session, s, tmpl) {
                 let noBox = false;
                 const ok = await poll(session.signal, async () => {
                     if (s.target) {
-                        const r = await session.resolve(s.target, 'any', 500, s.frame, opt);
+                        const r = await resolve(s.target, 'any', 500, s.frame, opt);
                         sample = await r.loc.innerText({ timeout: 500 });
                         hitChain = r.frame;
-                        return matches(sample, text) === want;
+                        return textMatches(sample, text) === want;
                     }
                     // within a container: only its text counts (another row saying the same is not this row); a container that is
                     // not there proves nothing either way
@@ -392,7 +462,7 @@ export async function runStep(session, s, tmpl) {
                         if (noBox)
                             return false;
                         sample = pool.map((x) => x.text).join(' | ');
-                        const hit = pool.find((x) => matches(x.text, text));
+                        const hit = pool.find((x) => textMatches(x.text, text));
                         hitChain = hit?.chain.length ? hit.chain : undefined;
                         return !!hit === want;
                     }
@@ -401,7 +471,7 @@ export async function runStep(session, s, tmpl) {
                     const frameFilter = s.frame ? new Set((await session.scopesFor(s.frame)).map((c) => c.join(' >> '))) : null;
                     const pool = frameFilter ? texts.filter((x) => frameFilter.has(x.chain.join(' >> '))) : texts;
                     sample = pool.map((x) => x.text).join(' | ');
-                    const hit = pool.find((x) => matches(x.text, text));
+                    const hit = pool.find((x) => textMatches(x.text, text));
                     hitChain = hit?.chain.length ? hit.chain : undefined;
                     return !!hit === want;
                 }, timeout);
@@ -410,7 +480,10 @@ export async function runStep(session, s, tmpl) {
                 if (!ok)
                     throw new Error(want ? `text ${q(text)} not found${s.within ? ` within ${q(s.within)}` : ''}. Visible text starts: ${q(sample.slice(0, 300))}` : `text ${q(text)} is still present${s.within ? ` within ${q(s.within)}` : ''}`);
                 const sc = Session.codePrefix(hitChain);
-                const tx = regexOrString(text);
+                // Playwright's getByText reads an element's text without the space a line break makes ("Shopping cart<br>(1)" is
+                // "Shopping cart(1)"), where the step sees one: in the spec, white space in a plain value matches any white space
+                // or none, so the spec finds what the step found
+                const tx = isRe(text) || !/\s/.test(text.trim()) ? regexOrString(text) : `new RegExp(${q(escapeRe(oneSpace(text).trim()).replace(/ /g, '\\s*'))})`;
                 recorded = { ...s, frame: hitChain ?? (Array.isArray(s.frame) ? s.frame : undefined) };
                 recorded.code = s.within && !s.target
                     ? `// fastqa:unsupported ${s.do} ${q(text)} within ${q(s.within)} (container text check; enforced by fastqa replay only)`
@@ -436,20 +509,45 @@ export async function runStep(session, s, tmpl) {
             case 'expect_value': {
                 // FQA-23: an empty expected value means an empty field (it used to match any value: "" is in every string).
                 // Otherwise the value is contained in the field, or a /regex/ matches it; the export says exactly the same.
+                // The value a person sees: a field's text; a checkbox, radio button or switch is "checked" or "unchecked"; a
+                // progress bar, <progress> or <meter> is its number. Anything else has no value: said at once, not after the wait.
                 const v = s.value ?? '';
-                const r = await session.resolve(need(s, 'target'), 'fill', timeout, s.frame, opt);
+                const r = await resolve(need(s, 'target'), 'value', timeout, s.frame, opt);
+                target = r.loc;
+                const k = await r.loc.evaluate(valueKindInPage, undefined, { timeout }).catch(() => ({ kind: 'field', what: '', prop: false }));
+                const who = q(s.target);
+                if (k.kind === 'none')
+                    throw new Error(`${who} is not a field and has no value: expect_text checks its text`);
+                const state = k.kind === 'state';
+                const num = k.kind === 'number';
+                const want = v.trim().toLowerCase();
+                if (state && want !== 'checked' && want !== 'unchecked')
+                    throw new Error(`${who} is a ${k.what}: its value is "checked" or "unchecked"`);
+                if (num && !isRe(v) && (!v.trim() || !Number.isFinite(Number(v.trim()))))
+                    throw new Error(`${who} is a ${k.what}: its value is a number, expected ${q(v)}`);
                 let actual = '';
-                const ok = await poll(session.signal, async () => { actual = await r.loc.inputValue({ timeout: 300 }); return v === '' ? actual === '' : matches(actual, v); }, timeout);
+                const same = (a) => (state ? a === want
+                    : num ? (isRe(v) ? matches(a, v) : a !== '' && Number(a) === Number(v.trim()))
+                        : k.kind === 'text' ? (v === '' ? !a.trim() : textMatches(a, v))
+                            : v === '' ? a === '' : matches(a, v));
+                const read = () => (k.kind === 'field' ? r.loc.inputValue({ timeout: 300 }) : r.loc.evaluate(valueInPage, undefined, { timeout: 300 }));
+                const ok = await poll(session.signal, async () => same(actual = await read()), timeout);
                 if (!ok)
-                    throw new Error(`value is ${q(actual)}, expected ${v === '' ? 'an empty field' : q(v)}`);
-                const want = v === '' ? q('') : isRe(v) ? v : `new RegExp(${q(escapeRe(v))})`;
-                recorded = { ...s, target: r.record, frame: r.frame, ...keep(r), code: `await expect(${r.code}).toHaveValue(${want});` };
+                    throw new Error(`value is ${q(actual)}, expected ${v === '' ? 'an empty field' : q(state ? want : v)}`);
+                // the export asserts the same thing: the checked state, the number (the property a <progress> or <meter> draws,
+                // or the aria-valuenow a progress bar says), or the field's value
+                const code = state ? `await expect(${r.code}).${want === 'checked' ? '' : 'not.'}toBeChecked();`
+                    : num && k.prop ? (isRe(v) ? `await expect.poll(() => ${r.code}.evaluate((el: any) => String(el.value))).toMatch(${v});` : `await expect(${r.code}).toHaveJSProperty('value', ${Number(v.trim())});`)
+                        : num ? `await expect(${r.code}).toHaveAttribute('aria-valuenow', ${isRe(v) ? v : q(actual)});`
+                            : k.kind === 'text' && v !== '' && !isRe(v) && /\s/.test(v.trim()) ? `await expect(${r.code}).toHaveText(new RegExp(${q(escapeRe(oneSpace(v).trim()).replace(/ /g, '\\s*'))}));`
+                                : `await expect(${r.code}).${k.kind === 'text' ? 'toHaveText' : 'toHaveValue'}(${v === '' ? q('') : isRe(v) ? v : `new RegExp(${q(escapeRe(v))})`});`;
+                recorded = { ...s, target: r.record, frame: r.frame, ...keep(r), code };
                 break;
             }
             case 'expect_visible':
             case 'expect_enabled':
             case 'expect_disabled': {
-                const r = await session.resolve(need(s, 'target'), 'any', timeout, s.frame, opt);
+                const r = await resolve(need(s, 'target'), 'any', timeout, s.frame, opt);
                 if (s.do === 'expect_enabled' && !(await poll(session.signal, () => r.loc.isEnabled(), timeout)))
                     throw new Error('element is disabled');
                 if (s.do === 'expect_disabled' && !(await poll(session.signal, () => r.loc.isDisabled(), timeout)))
@@ -511,7 +609,7 @@ export async function runStep(session, s, tmpl) {
                 const byName = !looksLikeSelector(sel);
                 const loc = page.locator(sel.replace(/^css=/, ''));
                 let c = -1;
-                const count = () => (byName ? session.visibleCount(sel, s.frame) : loc.count());
+                const count = () => (byName ? session.visibleCount(sel, s.frame) : loc.count().catch((e) => { throw invalidSelector(e, sel) ?? e; }));
                 if (!(await poll(session.signal, async () => (c = await count()) === n, timeout)))
                     throw new Error(`count is ${c}, expected ${n}${byName ? ` (visible elements named ${q(sel)})` : ''}`);
                 if (byName)
@@ -611,13 +709,13 @@ export async function runStep(session, s, tmpl) {
                 else {
                     let state = 'hidden';
                     try {
-                        const t = await session.resolve(op, 'any', Math.min(timeout, 1500), s.frame, opt);
+                        const t = await resolve(op, 'any', Math.min(timeout, 1500), s.frame, opt);
                         state = (await t.loc.isEnabled().catch(() => true)) ? 'available' : 'disabled';
                     }
                     catch (e) {
-                        if (e instanceof AmbiguousTargetError)
+                        if (e instanceof AmbiguousTargetError || e instanceof TargetResolutionError)
                             throw e;
-                    }
+                    } // an invalid selector is not a hidden control
                     r = judgeUi(expected, state);
                 }
                 const check = { role: session.role ?? '', operation: op, expected, ...r };
@@ -653,12 +751,12 @@ export async function runStep(session, s, tmpl) {
         }
         if (recorded && tmpl?.value !== undefined && s.do !== 'dialog')
             recorded.value = tmpl.value;
-        return { ok: true, ms: Date.now() - t0, line: `✓ ${label}${note ? ' — ' + note : ''} (${Date.now() - t0}ms)`, recorded, facts, after };
+        return { ok: true, ms: Date.now() - t0, line: `✓ ${label}${tookPart(took)}${note ? ' — ' + note : ''} (${Date.now() - t0}ms)`, recorded, facts, after };
     }
     catch (e) {
         const full = String(e?.message || e);
         const msg = full.split('\n')[0].replace(/^locator\.\w+: /, '');
-        return { ok: false, ms: Date.now() - t0, line: `✗ ${label} — ${msg}`, facts: [...facts, ...await explain(full, s, target)] };
+        return { ok: false, ms: Date.now() - t0, line: `✗ ${label}${tookPart(took)} — ${msg}`, facts: [...facts, ...await explain(full, s, target)] };
     }
 }
 /**
@@ -711,6 +809,67 @@ async function explain(full, s, target) {
         return [parts.join('. ')];
     }
     return [];
+}
+/**
+ * Runs in the page (serialized): what kind of value an element has for expect_value. state: a checkbox, radio button or
+ * switch (native or by role); field: an input, textarea or select; number: a <progress> or <meter> (prop: its value
+ * property) or an element with aria-valuenow (a progress bar, a slider); text: an editable element that is no input (its
+ * text); none: anything else, which has no value.
+ */
+function valueKindInPage(el) {
+    const tag = el.tagName;
+    const type = String(el.type || '').toLowerCase();
+    const role = (el.getAttribute('role') || '').toLowerCase();
+    const named = (r) => (r === 'radio' || r === 'menuitemradio' ? 'radio button' : r === 'switch' ? 'switch' : 'checkbox');
+    if (tag === 'INPUT' && (type === 'checkbox' || type === 'radio'))
+        return { kind: 'state', what: named(role === 'switch' ? 'switch' : type), prop: false };
+    if (/^(checkbox|radio|switch|menuitemcheckbox|menuitemradio)$/.test(role))
+        return { kind: 'state', what: named(role), prop: false };
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT')
+        return { kind: 'field', what: '', prop: false };
+    if (tag === 'PROGRESS' || tag === 'METER')
+        return { kind: 'number', what: tag === 'METER' ? 'meter' : 'progress bar', prop: true };
+    if (el.hasAttribute('aria-valuenow'))
+        return { kind: 'number', what: role === 'progressbar' ? 'progress bar' : role === 'spinbutton' ? 'spin button' : role || 'control', prop: false };
+    // an editable element that is not an input (a rich text editor, a textbox by role): its text is what it holds
+    if (el.isContentEditable || /^(textbox|searchbox|combobox)$/.test(role))
+        return { kind: 'text', what: '', prop: false };
+    return { kind: 'none', what: '', prop: false };
+}
+/** Runs in the page (serialized): the value valueKindInPage found, as a person sees it. A <progress> without a value is indeterminate: no number. */
+function valueInPage(el) {
+    const e = el;
+    if (el.tagName === 'INPUT' && (e.type === 'checkbox' || e.type === 'radio'))
+        return e.indeterminate ? 'mixed' : e.checked ? 'checked' : 'unchecked';
+    if (el.hasAttribute('aria-checked') || /^(checkbox|radio|switch|menuitemcheckbox|menuitemradio)$/.test(el.getAttribute('role') || '')) {
+        const a = el.getAttribute('aria-checked');
+        return a === 'true' ? 'checked' : a === 'mixed' ? 'mixed' : 'unchecked';
+    }
+    if (el.tagName === 'PROGRESS')
+        return el.hasAttribute('value') ? String(e.value) : '';
+    if (el.tagName === 'METER')
+        return String(e.value);
+    if (el.hasAttribute('aria-valuenow'))
+        return el.getAttribute('aria-valuenow') ?? '';
+    return String(e.innerText ?? '');
+}
+/**
+ * Runs in the page (serialized), before a right-click: answers, once its contextmenu event has gone through every
+ * listener of the page, whether the page cancelled it (its own menu or action: 'page') or not (the browser's own menu:
+ * 'browser'); 'none' when no such event came within `ms`.
+ */
+function menuInPage(el, ms) {
+    const view = el.ownerDocument.defaultView;
+    return new Promise((done) => {
+        const on = (ev) => {
+            if (!ev.isTrusted)
+                return;
+            view.removeEventListener('contextmenu', on, true);
+            view.setTimeout(() => done(ev.defaultPrevented ? 'page' : 'browser'), 0);
+        };
+        view.addEventListener('contextmenu', on, true);
+        view.setTimeout(() => { view.removeEventListener('contextmenu', on, true); done('none'); }, ms);
+    });
 }
 function maskish(s) {
     return /pass|pwd|secret|token/i.test(s.target || '') ? '•••' : s.value;

@@ -11,9 +11,9 @@ import { effectLine, eventText, FACT } from './facts.js';
 /** How long after its action a suspected silent failure or dead click is watched before it is judged (only then). */
 const SUSPECT_WAIT_MS = 1000;
 /** Steps after which the page is given a bounded moment to settle (the 0.3 set, plus cookies, upload, swipe and back). */
-const SETTLE_AFTER = /^(goto|back|click|dblclick|swipe|press|select|check|uncheck|cookies|upload)$/;
+const SETTLE_AFTER = /^(goto|back|click|dblclick|rightclick|swipe|press|select|check|uncheck|cookies|upload)$/;
 /** Steps whose frames are counted when the session's CPU is slowed down (open cpu): the ones that make a page move. */
-const FRAMED = /^(click|dblclick|hover|swipe|press|select|check|uncheck)$/;
+const FRAMED = /^(click|dblclick|rightclick|hover|swipe|press|select|check|uncheck)$/;
 /** The frames of such a step are counted until at least this long after it, longer while a finite animation runs. */
 const FRAMES_MIN_MS = 1000;
 const FRAMES_CAP_MS = 3000;
@@ -83,7 +83,7 @@ export async function runBatch(session, steps, o) {
             if (framedPage)
                 await framedPage.evaluate(framesStart).catch(() => { });
             try {
-                const r = await runStep(session, bind(step, o.vars ?? {}, session.redactor), step);
+                const r = await runStep(session, bind(step, o.vars ?? {}, session.redactor), step, { replay: o.kind === 'flow' });
                 obs.actions.executed(action); // what follows is the settle phase
                 const executedAt = Date.now();
                 stepOk = r.ok;

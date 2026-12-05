@@ -1,5 +1,5 @@
 /**
- * The click family (click, dblclick, hover, check, uncheck) on a control that may never hold still.
+ * The click family (click, dblclick, rightclick, hover, check, uncheck) on a control that may never hold still.
  *
  * Playwright acts on an element once it holds still for two frames. A control that an endless animation keeps moving (a
  * call-to-action that bobs, pulses, turns or shakes) never does, yet a person clicks it without trouble. That is a limit
@@ -38,7 +38,7 @@ export async function pointerAct(target, kind, timeout) {
     const t0 = Date.now();
     const left = () => Math.max(0, timeout - (Date.now() - t0));
     const pause = (ms) => new Promise((r) => setTimeout(r, ms));
-    const act = (o) => (kind === 'dblclick' ? target.dblclick(o) : kind === 'hover' ? target.hover(o)
+    const act = (o) => (kind === 'dblclick' ? target.dblclick(o) : kind === 'rightclick' ? target.click({ ...o, button: 'right' }) : kind === 'hover' ? target.hover(o)
         : kind === 'check' ? target.check(o) : kind === 'uncheck' ? target.uncheck(o) : target.click(o));
     // In the page: the running animations of the element and its parents that can move it. cycle: the longest turn (ms) of
     // one that repeats for ever; finite: how long (ms) until the last one that ends is over.

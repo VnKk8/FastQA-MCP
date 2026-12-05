@@ -67,6 +67,10 @@ test('silent failure: a failed submission the person was not told about; not rea
 
 test('events read as facts', () => {
   assert.equal(eventText({ kind: 'dialog', type: 'confirm', text: 'Sure?' }), 'confirm "Sure?" was dismissed');
+  // what fastqa did with an armed dialog is said once, after the page's own message and apart from it
+  assert.equal(eventText({ kind: 'dialog', type: 'prompt', text: 'Name?', handled: 'accepted' }), 'prompt "Name?" was accepted as armed');
+  assert.equal(eventText({ kind: 'dialog', type: 'confirm', text: 'Sure?', handled: 'dismissed' }), 'confirm "Sure?" was dismissed as armed');
+  assert.equal(eventText({ kind: 'dialog', type: 'confirm', text: 'Sure?', handled: 'unexpected' }), 'confirm "Sure?" was dismissed: not the expected dialog');
   assert.equal(eventText({ kind: 'dialog', type: 'beforeunload', text: '' }), 'the page asked before leaving (beforeunload); accepted');
   assert.equal(eventText({ kind: 'download', text: 'r.csv' }), 'download "r.csv" started');
   assert.equal(eventText({ kind: 'picker', text: '' }), 'a file picker opened (use the upload step)');

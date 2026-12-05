@@ -56,6 +56,25 @@ export class TargetResolutionError extends Error {
 }
 /** Playwright's message for a selector it cannot parse (CSS, XPath, an unknown engine). */
 const INVALID_SELECTOR = /Unexpected token|while parsing|is not a valid|Unknown engine|Invalid selector|SyntaxError|Unsupported token|not a valid XPath/i;
+/**
+ * A selector Playwright cannot parse, as a final TargetResolutionError with the parser's reason in a few words; undefined
+ * for any other error. Such a selector never matches anything, so waiting for it and then saying "no element matches"
+ * (or, for expect_hidden, "hidden") would be a false answer. `where`: " in within", " in frame".
+ */
+export function invalidSelector(e, sel, where = '') {
+    const msg = String(e?.message ?? e).split('\n')[0].replace(/^\w+\.\w+: /, '');
+    if (!INVALID_SELECTOR.test(msg))
+        return undefined;
+    const css = /Unexpected token "(.*?)" while parsing css selector/.exec(msg);
+    const engine = /Unknown engine "([^"]+)"/.exec(msg);
+    const own = /(?:InvalidSelectorError|SyntaxError): (.+?)(?: while parsing.*)?$/.exec(msg);
+    // a second css= inside a list ("css=.a, css=.b") is the usual slip: one prefix serves the whole list
+    const reason = css ? (css[1] ? `the CSS cannot be read at ${JSON.stringify(css[1])}${css[1] === '=' && /,\s*css=/.test(sel) ? ' (write css= once: css=.a, .b)' : ''}` : 'the CSS ends too early')
+        : /not a valid XPath/.test(msg) ? 'not a valid XPath expression'
+            : engine ? `unknown selector engine ${JSON.stringify(engine[1])}`
+                : own ? oneLine(own[1], 80).replace(/^./, (c) => c.toLowerCase()) : oneLine(msg, 80);
+    return new TargetResolutionError(`invalid selector${where} ${JSON.stringify(sel)}: ${reason}`);
+}
 /** The document went away while a lookup ran: a navigation, not an answer. */
 const TRANSIENT = /context was destroyed|navigat|Execution context|frame was detached|Frame was detached/i;
 const env = process.env;
@@ -372,6 +391,11 @@ export class Session {
             this.inflight = this.pending.size;
             this.startedAt.set(r, Date.now());
             this.starts++;
+            try {
+                if (r.isNavigationRequest() && !r.frame().parentFrame())
+                    this.docMethods.set(r.frame(), r.method());
+            }
+            catch { /* no frame */ }
             this.loading.add(r);
             this.lastLoadAt = Date.now();
             const p = pageOf(r);
@@ -519,12 +543,12 @@ export class Session {
                 arm.consumed = true;
                 if (arm.expect && !d.message().includes(arm.expect)) {
                     arm.mismatch = text;
-                    this.note({ kind: 'dialog', type: d.type(), text: `${text} (dismissed: not the expected dialog)` });
+                    this.note({ kind: 'dialog', type: d.type(), text, handled: 'unexpected' });
                     d.dismiss().catch(() => { });
                     return;
                 }
                 // the prompt text is never written to the evidence
-                this.note({ kind: 'dialog', type: d.type(), text: `${text} (${arm.action === 'accept' ? 'accepted' : 'dismissed'} as armed)` });
+                this.note({ kind: 'dialog', type: d.type(), text, handled: arm.action === 'accept' ? 'accepted' : 'dismissed' });
                 (arm.action === 'accept' ? d.accept(arm.promptText) : d.dismiss()).catch(() => { });
                 return;
             }
@@ -595,6 +619,9 @@ export class Session {
         this.browser = undefined;
         return closeBrowser(b, { maxMs: end - Date.now(), graceMs: o.graceMs });
     }
+    /** the method of the request that loaded each page's document (a goto does not reload a page a form submission made) */
+    docMethods = new WeakMap();
+    docMethod(page) { return this.docMethods.get(page.mainFrame()); }
     /** when each request started: whether it can be the effect of the action being settled */
     startedAt = new WeakMap();
     /** settle() waits on this: woken as soon as a response arrives, instead of polling */
@@ -875,8 +902,9 @@ export class Session {
             }
             catch (e) {
                 const msg = String(e?.message ?? e).split('\n')[0].replace(/^locator\.\w+: /, '');
-                if (INVALID_SELECTOR.test(msg))
-                    throw new TargetResolutionError(`invalid selector ${JSON.stringify(t)}: ${msg}`);
+                const bad = invalidSelector(e, t);
+                if (bad)
+                    throw bad;
                 if (/closed/i.test(msg) && page.isClosed())
                     throw new TargetResolutionError('the page is closed');
                 throw e; // a navigation in progress: the caller tries again
@@ -905,8 +933,8 @@ export class Session {
         for (const chain of scopes) {
             const sc = this.scope(chain);
             if (w) {
-                const n = await this.box(sc, w).loc.count().catch((e) => { if (INVALID_SELECTOR.test(String(e)))
-                    throw new TargetResolutionError(`invalid selector in within ${JSON.stringify(w)}`); return 0; });
+                const n = await this.box(sc, w).loc.count().catch((e) => { const bad = invalidSelector(e, w, ' in within'); if (bad)
+                    throw bad; return 0; });
                 if (!n)
                     continue;
                 boxes += n;
@@ -1023,7 +1051,8 @@ export class Session {
             if (within) {
                 // a ref is exact, but `within` is still a hard limit: a ref outside the container is refused, never widened
                 const box = this.box(this.scope(r.frame), within, undefined);
-                if (!(await box.loc.locator(`[data-fq="${t}"]`).count().catch(() => 0)) && !(await box.loc.and(this.page.locator(`[data-fq="${t}"]`)).count().catch(() => 0))) {
+                const miss = (e) => this.lookupError(e, t, within);
+                if (!(await box.loc.locator(`[data-fq="${t}"]`).count().catch(miss)) && !(await box.loc.and(this.page.locator(`[data-fq="${t}"]`)).count().catch(miss))) {
                     throw new Error(`Not executed: ref ${t} is not inside ${JSON.stringify(within)}. Take a snapshot and use a ref from that container`);
                 }
                 return { ...r, within: box.record };
@@ -1055,7 +1084,7 @@ export class Session {
                             continue;
                         const found = within ? this.inside(sc, pre, within, t, intent, k) : { loc: base[k][0], code: pre + base[k][1].slice(4), record: undefined };
                         const v = found.loc.filter({ visible: true });
-                        const n = await v.count().catch(() => 0);
+                        const n = await v.count().catch((e) => this.lookupError(e, t, within, frame));
                         if (!n)
                             continue;
                         // Strict mode never picks one of several matches: it reports the candidates and lets the caller choose a ref.
@@ -1067,7 +1096,7 @@ export class Session {
                         // row) is a different business entity each time: picking the first one can change the wrong record. Only then
                         // is it refused; duplicates within one container (a responsive copy, a repeated link) keep the first match.
                         // Costs one evaluation, and only when there are several matches.
-                        if (n > 1 && !within && !raw && (intent === 'click' || intent === 'fill') && (await this.distinctContainers(v)) > 1) {
+                        if (n > 1 && !within && !raw && intent !== 'any' && (await this.distinctContainers(v)) > 1) {
                             throw new AmbiguousTargetError(await this.describeAmbiguous(v, n, t, chain, 'rows'));
                         }
                         if ((strict || guard) && !within && scopes.length > 1) {
@@ -1100,15 +1129,18 @@ export class Session {
                         // one is the target, and the step says so. A selector, or a step that carries a recorded identity, keeps the
                         // first match. One evaluation, only when there are several matches.
                         const seen = n > 1 && !raw && !o.identity ? await this.firstInView(v) : undefined;
+                        // found only by a loose strategy (a name or text that merely contains the target, in any letter case): what was
+                        // taken is said, since it may not be what was meant ("EN" finds "Open chat"). One evaluation, only then.
+                        const loose = exactPass ? undefined : (l) => l.evaluate(nameInPage).catch(() => 'an element');
                         if (seen) {
                             const loc = v.nth(seen.i);
                             // the exported code counts all matches of the strategy, hidden ones too
                             const at = (await found.loc.count().catch(() => n)) === n ? seen.i
                                 : await loc.evaluate((el, all) => all.indexOf(el), await found.loc.elementHandles()).catch(() => seen.i);
-                            return { loc, record: t, code: `${found.code}.nth(${at})`, frame: fr(chain), ...(found.record ? { within: found.record } : {}), warn: inViewLine(t, n, seen) };
+                            return { loc, record: t, code: `${found.code}.nth(${at})`, frame: fr(chain), ...(found.record ? { within: found.record } : {}), warn: inViewLine(t, n, seen), ...(loose ? { loose: await loose(loc) } : {}) };
                         }
                         const code = !raw ? `${found.code}.first()` : found.code;
-                        return { loc: v.first(), record: t, code, frame: fr(chain), ...(found.record ? { within: found.record } : {}), ...(o.identity ? { identity: o.identity } : {}) };
+                        return { loc: v.first(), record: t, code, frame: fr(chain), ...(found.record ? { within: found.record } : {}), ...(o.identity ? { identity: o.identity } : {}), ...(loose ? { loose: await loose(v.first()) } : {}) };
                     }
                 }
             await sleep(100);
@@ -1117,7 +1149,30 @@ export class Session {
         } while (Date.now() < deadline);
         if (within)
             throw new Error(`No visible element matches "${t}" within ${JSON.stringify(within)}${frame ? ` in frame "${frame}"` : ''} (the container limits the search; it is never widened)`);
-        throw new Error(`No visible element matches "${t}"${frame ? ` in frame "${frame}"` : ''} (tried ${intent === 'fill' ? 'label, placeholder, textbox' : 'role+name, label, text'} in page, shadow DOM and iframes)`);
+        throw new Error(`No visible element matches "${t}"${frame ? ` in frame "${frame}"` : ''} (tried ${intent === 'fill' ? 'label, placeholder, textbox' : intent === 'value' ? 'label, placeholder, role+name' : 'role+name, label, text'} in page, shadow DOM and iframes)`);
+    }
+    /**
+     * A lookup that threw. A selector that cannot be parsed fails the step at once, named as the target, the within or the
+     * frame it is; anything else counts as no match yet (a navigation in progress), as before. Only on this error path is
+     * each part tried on its own, once.
+     */
+    async lookupError(e, t, within, frame) {
+        const first = invalidSelector(e, t);
+        if (!first)
+            return 0;
+        const parts = [];
+        if (RAW_SELECTOR.test(t))
+            parts.push([t, '']);
+        if (within && RAW_SELECTOR.test(within))
+            parts.push([within, ' in within']);
+        if (typeof frame === 'string')
+            parts.push([frame, ' in frame']);
+        for (const [sel, where] of parts) {
+            const bad = await this.page.locator(sel.replace(/^css=/, '')).count().then(() => undefined, (x) => invalidSelector(x, sel, where));
+            if (bad)
+                throw bad;
+        }
+        throw first;
     }
     /**
      * A ref from a snapshot. When its element is gone (re-rendered, or the page navigated), the recorded selector is used only
@@ -1206,7 +1261,8 @@ export class Session {
     async withinTexts(within, frame) {
         const out = [];
         for (const chain of await this.scopesFor(frame)) {
-            const texts = await this.box(this.scope(chain), within).loc.allInnerTexts().catch(() => []);
+            const texts = await this.box(this.scope(chain), within).loc.allInnerTexts().catch((e) => { const bad = invalidSelector(e, within, ' in within'); if (bad)
+                throw bad; return []; });
             for (const text of texts)
                 out.push({ chain, text });
         }
@@ -1323,7 +1379,7 @@ export class Session {
                 return { ...r, input: await isInput(r.loc) };
             }
             catch (e) {
-                if (e instanceof AmbiguousTargetError || Date.now() >= deadline)
+                if (e instanceof AmbiguousTargetError || (e instanceof TargetResolutionError && !e.retry) || Date.now() >= deadline)
                     throw e;
             }
         }
@@ -1452,8 +1508,13 @@ export class Session {
         }
         const s = JSON.stringify(t);
         const c = [];
-        if (intent === 'fill') {
-            c.push([sc.getByLabel(t, { exact: true }), `page.getByLabel(${s}, { exact: true })`], [sc.getByPlaceholder(t, { exact: true }), `page.getByPlaceholder(${s}, { exact: true })`], [sc.getByRole('textbox', { name: t, exact: true }), `page.getByRole('textbox', { name: ${s}, exact: true })`], [sc.getByRole('combobox', { name: t, exact: true }), `page.getByRole('combobox', { name: ${s}, exact: true })`], [sc.getByLabel(t), `page.getByLabel(${s})`], [sc.getByPlaceholder(t), `page.getByPlaceholder(${s})`]);
+        if (intent === 'fill' || intent === 'value') {
+            c.push([sc.getByLabel(t, { exact: true }), `page.getByLabel(${s}, { exact: true })`], [sc.getByPlaceholder(t, { exact: true }), `page.getByPlaceholder(${s}, { exact: true })`], [sc.getByRole('textbox', { name: t, exact: true }), `page.getByRole('textbox', { name: ${s}, exact: true })`], [sc.getByRole('combobox', { name: t, exact: true }), `page.getByRole('combobox', { name: ${s}, exact: true })`]);
+            // a control whose value is a state or a number, named by its text or label (a switch "Night mode", a progress bar)
+            if (intent === 'value')
+                for (const r of ['checkbox', 'radio', 'switch', 'progressbar', 'meter', 'slider', 'spinbutton'])
+                    c.push([sc.getByRole(r, { name: t, exact: true }), `page.getByRole('${r}', { name: ${s}, exact: true })`]);
+            c.push([sc.getByLabel(t), `page.getByLabel(${s})`], [sc.getByPlaceholder(t), `page.getByPlaceholder(${s})`]);
         }
         else {
             const roles = ['button', 'link', 'tab', 'menuitem', 'checkbox', 'radio', 'switch', 'option', 'combobox'];
@@ -1543,6 +1604,23 @@ function rowAnchorInPage(el, rows) {
             return { row: true, anchor: sel };
     }
     return { row: true };
+}
+/**
+ * Runs in the page (serialized): an element as the snapshot names it, its role and name, for the line that says what a
+ * loose match took (button "Open chat"). Never a field's value: its label or placeholder.
+ */
+function nameInPage(el) {
+    const e = el;
+    const tag = el.tagName.toLowerCase();
+    const type = String(e.type || '').toLowerCase();
+    const pressable = tag === 'input' && /^(button|submit|reset|image)$/.test(type);
+    const implicit = { a: el.hasAttribute('href') ? 'link' : '', button: 'button', summary: 'button', select: 'combobox', textarea: 'textbox', option: 'option', progress: 'progressbar', meter: 'meter', img: 'img', h1: 'heading', h2: 'heading', h3: 'heading', h4: 'heading', h5: 'heading', h6: 'heading' };
+    const role = el.getAttribute('role') || (tag === 'input' ? (/^(checkbox|radio)$/.test(type) ? type : pressable ? 'button' : type === 'range' ? 'slider' : type === 'number' ? 'spinbutton' : 'textbox') : implicit[tag]) || 'text';
+    const by = (el.getAttribute('aria-labelledby') || '').split(/\s+/).map((id) => el.ownerDocument.getElementById(id)?.textContent || '').join(' ').trim();
+    const field = /^(input|textarea|select)$/.test(tag) && !pressable;
+    const name = el.getAttribute('aria-label') || by || (field ? e.labels?.[0]?.textContent || el.getAttribute('placeholder') : pressable ? e.value : e.innerText) || el.getAttribute('title') || el.getAttribute('alt') || '';
+    const n = String(name).replace(/\s+/g, ' ').trim();
+    return `${role} ${JSON.stringify(n.length > 40 ? n.slice(0, 39) + '…' : n)}`;
 }
 /** The number in a request id ("R-12" -> 12): ids are given in the order requests start. */
 export const seqOf = (rid) => Number(rid.slice(2)) || 0;

@@ -25,7 +25,10 @@ export function eventText(ev) {
         return 'a file picker opened (use the upload step)';
     if (ev.type === 'beforeunload')
         return 'the page asked before leaving (beforeunload); accepted';
-    return `${ev.type} ${q(ev.text)} was dismissed`;
+    // the page's message in quotes, then what happened to the dialog, once
+    const fate = ev.handled === 'accepted' ? 'was accepted as armed' : ev.handled === 'dismissed' ? 'was dismissed as armed'
+        : ev.handled === 'unexpected' ? 'was dismissed: not the expected dialog' : 'was dismissed';
+    return `${ev.type} ${q(ev.text)} ${fate}`;
 }
 /**
  * What one action did, in one line; undefined when there is nothing worth a line. `own`: the dialogs, downloads and

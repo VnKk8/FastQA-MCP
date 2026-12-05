@@ -1,5 +1,5 @@
 /** Steps whose page-side effects are read with the probe. */
-export const PROBED = /^(click|dblclick|press|select|check|uncheck|upload)$/;
+export const PROBED = /^(click|dblclick|rightclick|press|select|check|uncheck|upload)$/;
 const READ = /^(GET|HEAD|OPTIONS)$/;
 /** a submission: a first-party call that is not a read and not a page navigation */
 const submission = (r) => !READ.test(r.method) && !r.navigation;
