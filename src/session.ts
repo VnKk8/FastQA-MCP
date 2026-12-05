@@ -520,7 +520,8 @@ export class Session {
       const left = Math.max(50, maxMs - (Date.now() - start));
       // ago: how long since the action started. On a page with known steady movers the wait leaves their changes out
       // and ends early only after another change since then (see domSettleInPage)
-      const dom = await page.evaluate(domSettleInPage, { quietMs: 80, maxMs: left, ago: since === undefined ? 0 : Date.now() - since }).catch(() => undefined);
+      // keep: with reduced motion asked for, the page remembers the steady elements of this wait for one later look (motion.ts)
+      const dom = await page.evaluate(domSettleInPage, { quietMs: 80, maxMs: left, ago: since === undefined ? 0 : Date.now() - since, keep: this.motion === 'reduce' }).catch(() => undefined);
       this.settled = dom && { url: page.url(), dom, page, gen: this.docGen };
       if (dom) this.noteBusy(page.url(), dom);
       if (this.starts === before || !busy() || Date.now() - start >= maxMs) break;

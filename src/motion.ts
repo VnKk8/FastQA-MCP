@@ -182,14 +182,16 @@ const KIND: Record<string, [string, string]> = {
  * What the latest wait saw a script keep changing: how many elements, up to three by name, and for how long that was
  * watched. n 0: the page never paused and nobody is steady. The time is all that is known: a spinner that turns while the
  * page loads and an animation that never ends read the same in a wait of two seconds, so the line never says "keeps".
+ * later: the elements are followed from here on, and a later act says what became of them (see followLine).
  */
-export interface ScriptMotion { n: number; names: string[]; ms?: number }
+export interface ScriptMotion { n: number; names: string[]; ms?: number; later?: boolean }
+
+// what comes from the page: numbers and the known kinds only; names were reduced to tag, id and class in the page
+const num = (x: unknown) => Math.max(0, Math.floor(Number(x) || 0));
+const clean = (s: unknown) => String(s).replace(/[^\w#.:\- ]/g, '').slice(0, 40);
 
 /** The fact line, without its "↳ ". `script`: what the latest wait saw a script keep changing, if anything. */
 export function motionLine(a: MotionAudit, script?: ScriptMotion): string {
-  // the report comes from the page: numbers and the known kinds only; names were reduced to tag, id and class in the page
-  const num = (x: unknown) => Math.max(0, Math.floor(Number(x) || 0));
-  const clean = (s: unknown) => String(s).replace(/[^\w#.:\- ]/g, '').slice(0, 40);
   const reads: string[] = [];
   const rules = num(a.rules);
   if (rules) {
@@ -221,15 +223,110 @@ export function motionLine(a: MotionAudit, script?: ScriptMotion): string {
   const unseen = [num(a.canvases) ? plural(num(a.canvases), 'canvas', 'canvases') : '', num(a.images) ? plural(num(a.images), 'GIF or WebP image') : ''].filter(Boolean);
   const tail = (moving.length ? `still moving (seen; may be on purpose): ${moving.join(', ')}` : 'nothing endless seen moving') +
     (unseen.length ? `; not checked: ${unseen.join(', ')}` : '');
-  return `reduced motion: ${head}; ${tail}`;
+  return `reduced motion: ${head}; ${tail}${script?.later ? '; a later act on this page says whether the script went on' : ''}`;
+}
+
+/**
+ * Starts following the steady elements of the latest wait (window.__fqSteady, which domSettleInPage leaves with keep):
+ * when each last changed, and whether it ever rested for over a second and changed again. Returns how many are
+ * followed. The elements are held weakly; the observer goes when followReadInPage has its answer, or with the document.
+ */
+export function followStartInPage(key: string): number {
+  const w = window as any;
+  const s = w.__fqSteady as { seen: number; end: number; refs: Array<{ deref(): Node | undefined }> } | undefined;
+  if (!s?.refs?.length) return 0;
+  w.__fqFollow?.obs.disconnect();
+  const from = performance.now();
+  // last: the wait saw it change until its end. A rest is measured between changes seen here, never across the time
+  // from that wait to now, when nobody watched. rest: its last change before the latest rest; n: its changes since
+  const at = new WeakMap<Node, { last: number; again: boolean; rest: number; n: number }>();
+  for (const r of s.refs) { const node = r.deref(); if (node) at.set(node, { last: s.end, again: false, rest: s.end, n: 0 }); }
+  const obs = new MutationObserver((list) => {
+    const now = performance.now();
+    for (const r of list) {
+      if (r.attributeName === 'data-fq') continue; // the ref a snapshot stamps on an element is not a change of the page
+      const e = at.get(r.target);
+      if (!e) continue;
+      if (now - Math.max(e.last, from) > 1000) { e.again = true; e.rest = e.last; e.n = 0; }
+      e.n++;
+      e.last = now;
+    }
+  });
+  obs.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+  w.__fqFollow = { key, obs, at, refs: s.refs, seen: s.seen };
+  return s.refs.length;
+}
+
+/**
+ * What became of the followed elements. on: changed in the last second and never rested for one; again: changing in the
+ * last second after a rest of over a second (three changes or more since); stopped: no change for over a second, or
+ * only one or two since it came to rest; gone: no longer in the document.
+ * age: ms since the wait that first saw them began; ran: ms from then to the last change of those that stopped.
+ */
+export interface Followed { total: number; on: number; again: number; stopped: number; gone: number; age: number; ran: number }
+
+/**
+ * Reads the follower started for this page. final: nothing goes on any more, or minAge has passed since the elements
+ * were first seen; then the observer is taken away. Undefined: no follower for this page in this document.
+ */
+export function followReadInPage(a: { key: string; minAge: number }): (Followed & { final: boolean }) | undefined {
+  const w = window as any;
+  const f = w.__fqFollow;
+  if (!f || f.key !== a.key) return undefined;
+  const now = performance.now();
+  let on = 0; let again = 0; let stopped = 0; let gone = 0; let lastStop = 0;
+  for (const r of f.refs) {
+    const node = r.deref();
+    const e = node && f.at.get(node);
+    if (!e || !node.isConnected) { gone++; continue; }
+    const recent = now - e.last <= 1000;
+    // One or two changes after a rest are not a script going again: a click may recolour an element that has come to
+    // rest. It stopped, when it came to rest
+    const once = e.again && e.n < 3;
+    if (recent && !e.again) on++;
+    else if (recent && !once) again++;
+    else { stopped++; lastStop = Math.max(lastStop, once ? e.rest : e.last); }
+  }
+  const age = Math.round(now - f.seen);
+  const final = on === 0 || age >= a.minAge;
+  if (final) { f.obs.disconnect(); delete w.__fqFollow; }
+  return { total: f.refs.length, on, again, stopped, gone, age, ran: Math.max(0, Math.round(lastStop - f.seen)), final };
+}
+
+/**
+ * The later line, without its "↳ ": what became of the elements a script was changing when the page got its reduced
+ * motion line. One sentence when all of them ended the same way, otherwise each group with its count. `names`: the
+ * names that line gave.
+ */
+export function followLine(names: string[], f: Followed): string {
+  const total = num(f.total);
+  if (!total) return '';
+  const [on, again, stopped, gone] = [num(f.on), num(f.again), num(f.stopped), num(f.gone)];
+  const who = `${plural(total, 'element')} a script was changing${named((names ?? []).slice(0, 3).map(clean).filter(Boolean), total)}`;
+  const went = (n: number) => `went on changing${n === total ? ', ' : ' ('}${num(f.age)}ms watched by now${n === total ? '' : ')'}`;
+  const rested = (n: number) => `stopped for over a second and ${n === 1 ? 'changes' : 'change'} again`;
+  const left = (n: number) => `${n === 1 ? 'is' : 'are'} no longer on the page`;
+  const head = 'reduced motion, later: ';
+  if (on === total) return `${head}the ${who} ${went(on)}`;
+  if (stopped === total) return `${head}the ${who} stopped ${num(f.ran)}ms after ${total === 1 ? 'it was' : 'they were'} first seen`;
+  if (again === total) return `${head}the ${who} ${rested(again)}`;
+  if (gone === total) return `${head}the ${who} ${left(gone)}`;
+  const parts = [on ? `${on} ${went(on)}` : '', again ? `${again} ${rested(again)}` : '', stopped ? `${stopped} stopped` : '', gone ? `${gone} ${left(gone)}` : ''].filter(Boolean);
+  return `${head}of the ${who}: ${parts.join(', ')}`;
 }
 
 /** contexts -> pages (URL without hash) whose line was given */
 const said = new WeakMap<BrowserContext, Set<string>>();
+/** contexts -> pages whose line named elements a script was changing, which are followed in the page: the names it gave */
+const followed = new WeakMap<BrowserContext, Map<string, string[]>>();
+/** How long a script's changes are watched before a later act says that they went on (what stopped is said at once). */
+const FOLLOW_MS = 5000;
 /**
- * "\n↳ reduced motion: …" for a page seen for the first time in a context with motion "reduce"; '' otherwise, without
- * touching the page. A script that moves things leaves no animation to list: the latest wait of the session saw who kept
- * changing (Session.lastSettle), whether or not the busy page line is in this result.
+ * "\n↳ reduced motion: …" for a page seen for the first time in a context with motion "reduce". A script that moves
+ * things leaves no animation to list: the latest wait of the session saw who kept changing (Session.lastSettle),
+ * whether or not the busy page line is in this result. That wait cannot say whether they go on, so they are followed
+ * in the page, and a later result of the same page gets "\n↳ reduced motion, later: …" once: when they have stopped, or
+ * when FOLLOW_MS were watched. Otherwise '', without touching the page.
  */
 export async function reducedMotionLine(session: Session): Promise<string> {
   const page = session.page;
@@ -238,10 +335,18 @@ export async function reducedMotionLine(session: Session): Promise<string> {
   const key = page.url().split('#')[0];
   let seen = said.get(ctx);
   if (!seen) said.set(ctx, (seen = new Set()));
-  if (seen.has(key)) return '';
+  if (seen.has(key)) {
+    const names = followed.get(ctx)?.get(key);
+    if (!names) return '';
+    const f = await page.evaluate(followReadInPage, { key, minAge: FOLLOW_MS }).catch(() => undefined);
+    if (f && !f.final) return ''; // they go on, and not for long enough yet: a later result says it
+    followed.get(ctx)?.delete(key); // said, or the document that was followed is gone
+    const line = f ? followLine(names, f) : '';
+    return line ? `\n↳ ${line}` : '';
+  }
   const r = await page.evaluate(motionAuditInPage, { maxSheets: 200, maxRules: 20000, maxEls: 20000 }).catch(() => undefined);
   if (!r) return '';
-  if (seen.size >= 500) seen.clear();
+  if (seen.size >= 500) { seen.clear(); followed.get(ctx)?.clear(); }
   seen.add(key);
   const s = session.lastSettle;
   const d = s && s.url.split('#')[0] === key ? s.dom : undefined;
@@ -249,5 +354,15 @@ export async function reducedMotionLine(session: Session): Promise<string> {
   // nothing. With them, the time they were watched: this wait, or, for movers known from before, all the time since
   const script = d && (d.quiet || d.ms >= 1000) && d.top?.length ? { n: d.movers ?? d.top.length, names: d.top.map((t) => t.el), ms: d.quiet ? d.went : d.ms }
     : d && !d.quiet && d.ms >= 1000 ? { n: 0, names: [], ms: d.ms } : undefined;
-  return `\n↳ ${motionLine(r, script)}`;
+  // the named elements are followed from now on; the line says that a later act tells what became of them
+  let later = false;
+  if (script?.n) {
+    later = num(await page.evaluate(followStartInPage, key).catch(() => 0)) > 0;
+    if (later) {
+      let pages = followed.get(ctx);
+      if (!pages) followed.set(ctx, (pages = new Map()));
+      pages.set(key, script.names);
+    }
+  }
+  return `\n↳ ${motionLine(r, script && { ...script, later })}`;
 }

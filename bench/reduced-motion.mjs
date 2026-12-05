@@ -4,7 +4,8 @@
 // one per case; a second server on another port serves the cross-origin stylesheet.
 import http from 'node:http';
 import { connect, suite } from './lib.mjs';
-import { motionLine } from '../dist/motion.js';
+import * as motion from '../dist/motion.js';
+const { motionLine } = motion;
 
 const shell = (title, body, { style = '', head = '', script = '' } = {}) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title>
 ${style ? `<style>${style}</style>` : ''}${head}</head><body><h1>${title}</h1>
@@ -98,14 +99,25 @@ const pages = {
     script: `const dot = document.querySelector('.dot'); const tick = (t) => { dot.style.transform = 'translateX(' + Math.round(100 + 90 * Math.sin(t / 300)) + 'px)'; requestAnimationFrame(tick); }; requestAnimationFrame(tick);`,
   }),
   // a spinner a script turns only while the page loads its data: 2.5 s, then the page is still
-  '/loading': () => shell('Stock', '<svg width="40" height="40"><circle class="spin" cx="20" cy="20" r="15" fill="none" stroke="#36c" stroke-dasharray="60 40"></circle></svg><p id="out"></p>', {
-    script: `const ring = document.querySelector('.spin'); let a = 0; const t0 = performance.now(); const timer = setInterval(() => { if (performance.now() - t0 >= 2500) { clearInterval(timer); document.getElementById('out').textContent = 'Stock loaded'; return; } ring.setAttribute('stroke-dashoffset', String(a = (a + 4) % 100)); }, 16);`,
+  // "Mark" changes the ring once more, as a click on a page may do to an element that has come to rest
+  '/loading': () => shell('Stock', '<svg width="40" height="40"><circle class="spin" cx="20" cy="20" r="15" fill="none" stroke="#36c" stroke-dasharray="60 40"></circle></svg><button type="button" id="mark">Mark</button><p id="out"></p>', {
+    script: `const ring = document.querySelector('.spin'); let a = 0; const t0 = performance.now(); const timer = setInterval(() => { if (performance.now() - t0 >= 2500) { clearInterval(timer); document.getElementById('out').textContent = 'Stock loaded'; return; } ring.setAttribute('stroke-dashoffset', String(a = (a + 4) % 100)); }, 16);
+document.getElementById('mark').onclick = () => { ring.setAttribute('stroke', '#c33'); document.getElementById('out').textContent = 'Stock marked'; };`,
   }),
   // an app that shows its second view under a new address without loading again; the same dot goes on moving
-  '/views': () => shell('Live map', '<div class="track"><div class="dot"></div></div><button type="button" id="next">Next view</button><p id="view">Overview</p>', {
+  // "Close map" takes the dot away; "Marks" says what fastqa keeps in the page to follow a mover
+  '/views': () => shell('Live map', '<div class="track"><div class="dot"></div></div><button type="button" id="next">Next view</button> <button type="button" id="close">Close map</button> <button type="button" id="marks">Marks</button><p id="view">Overview</p>', {
     style: '.track{position:relative;height:20px}.dot{position:absolute;width:12px;height:12px;background:#e63}',
     script: `const dot = document.querySelector('.dot'); let x = 0; setInterval(() => { dot.style.transform = 'translateX(' + (x = (x + 3) % 300) + 'px)'; }, 16);
-document.getElementById('next').onclick = () => { history.pushState({}, '', '/views/route'); document.getElementById('view').textContent = 'Route'; };`,
+const view = document.getElementById('view');
+document.getElementById('next').onclick = () => { history.pushState({}, '', '/views/route'); view.textContent = 'Route'; };
+document.getElementById('close').onclick = () => { document.querySelector('.track').remove(); view.textContent = 'Map closed'; };
+document.getElementById('marks').onclick = () => { view.textContent = 'marks: steady ' + ('__fqSteady' in window) + ', follow ' + ('__fqFollow' in window); };`,
+  }),
+  // a badge a script slides for 3 s, rests for 2 s, and slides again from then on
+  '/pulse': () => shell('Offers', '<span class="badge">New</span>', {
+    style: '.badge{display:inline-block;position:relative}',
+    script: `const badge = document.querySelector('.badge'); let x = 0; const t0 = performance.now(); setInterval(() => { const t = performance.now() - t0; if (t < 3000 || t >= 5000) badge.style.left = (x = (x + 1) % 40) + 'px'; }, 16);`,
   }),
   // an SVG (SMIL) animation that repeats for ever, and one that waits for a click
   '/smil': () => shell('Trail map', `<svg width="100" height="100"><circle class="dot" cx="50" cy="50" r="10"><animate attributeName="r" values="10;20;10" dur="1s" repeatCount="indefinite"/></circle>
@@ -149,12 +161,19 @@ const expectLine = (name, out, want) => {
 };
 /** the time a script's changes were watched, as the line gives it */
 const watchedMs = (out) => Number(/\b(\d+)ms watched/.exec(lineOf(out))?.[1]);
+/** what a later act says became of the elements a script was changing, without its "↳ "; and the time in it */
+const later = (out) => out.split('\n').find((l) => l.startsWith('↳ reduced motion, later:'))?.slice(2) ?? '';
+const laterMs = (out) => Number(/\b(\d+)ms\b/.exec(later(out))?.[1]);
+const POINTER = '; a later act on this page says whether the script went on';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const READS = 'reduced motion: the page reads the setting';
 const NONE = 'reduced motion: nothing here reads prefers-reduced-motion (checked';
 const MOVING = 'still moving (seen; may be on purpose):';
 
 const s = await connect({ prefix: 'fq-reduced-motion-' });
 const open = (p, extra = {}) => s.call('open', { url: `${base}${p}`, ...extra });
+/** an act that only reads the page: no click, no wait */
+const look = (text) => s.call('act', { steps: [{ do: 'expect_text', value: text }] });
 let out;
 
 // ---------------------------------------------------------------- 1. does the page read it, and what still moves
@@ -189,24 +208,67 @@ expectLine('an endless animation inside an open shadow root is seen', await open
 out = await open('/raf');
 // A script's changes are known only from the wait fastqa made anyway. So they are said with the time they were watched,
 // never as going on: an animation that ends a second later reads the same at that moment as one that never ends.
+// What became of them is not known then. The elements are followed from that wait on, and one later act on the page
+// says it: that they went on, once five seconds were watched, or that they stopped, as soon as they have. No wait is
+// added: the answer comes with a result that was asked for anyway. The first line says that it will come.
 expectLine('a script that moves a dot on every frame: said with the time it was watched', out,
-  `${NONE} 1 stylesheet and matchMedia calls); ${MOVING} 1 element a script kept changing for the Nms watched (div.dot)`);
+  `${NONE} 1 stylesheet and matchMedia calls); ${MOVING} 1 element a script kept changing for the Nms watched (div.dot)${POINTER}`);
 check('…that time is the wait that saw it: a second or more', watchedMs(out) >= 1000 && watchedMs(out) <= 3000, lineOf(out));
 has('…and the busy line names the element', out, /↳ busy page: .*div\.dot/);
+lacks('an act before five seconds were watched, with the dot still moving: nothing is said yet', await look('Live map'), 'reduced motion');
+await sleep(3200);
+out = await look('Live map');
+check('once five seconds were watched, the next act says that the script went on', /^reduced motion, later: the 1 element a script was changing \(div\.dot\) went on changing, \d+ms watched by now$/.test(later(out)), `${later(out) || '(no line)'}\n${out}`);
+check('…with the time watched by then: over five seconds', laterMs(out) >= 5000 && laterMs(out) <= 20000, later(out));
+lacks('…and it is said once', await look('Live map'), 'reduced motion');
+
 out = await open('/loading');
 expectLine('a spinner a script turns only while the page loads: the same words, bounded by the time watched', out,
-  `${NONE} 0 stylesheets and matchMedia calls); ${MOVING} 1 element a script kept changing for the Nms watched (circle.spin)`);
+  `${NONE} 0 stylesheets and matchMedia calls); ${MOVING} 1 element a script kept changing for the Nms watched (circle.spin)${POINTER}`);
 lacks('…the line does not say that it goes on', lineOf(out), 'keeps changing');
+await sleep(2000);
+// the act that asks changes the ring once itself (a click that recolours it): one change after a rest is not the
+// script going again, and the time it stopped is still the time the script stopped
+out = await s.call('act', { steps: [{ do: 'click', target: 'Mark' }, { do: 'expect_text', value: 'Stock marked' }] });
+check('the spinner stopped: the next act says so, and when', /^reduced motion, later: the 1 element a script was changing \(circle\.spin\) stopped \d+ms after it was first seen$/.test(later(out)), `${later(out) || '(no line)'}\n${out}`);
+check('…about 2.5 s after the page opened, whatever the act itself changed', laterMs(out) >= 1800 && laterMs(out) <= 3600, later(out));
+
+// a badge that rests for two seconds and slides again is neither: it stopped, and it changes again
+out = await open('/pulse');
+expectLine('a badge a script slides, rests and slides again: at first the same words', out,
+  `${NONE} 1 stylesheet and matchMedia calls); ${MOVING} 1 element a script kept changing for the Nms watched (span.badge)${POINTER}`);
+await sleep(3600);
+out = await look('Offers');
+check('…later: it stopped for over a second and changes again', later(out) === 'reduced motion, later: the 1 element a script was changing (span.badge) stopped for over a second and changes again', `${later(out) || '(no line)'}\n${out}`);
+
 // a second view of an app, under a new address in the same document: the dot was watched since the page opened, in
 // that wait, between the calls and in this one, and the line gives all of that time, not only this short wait
 out = await open('/views');
 {
   const first = watchedMs(out);
-  await new Promise((r) => setTimeout(r, 1200));
+  await sleep(1200);
   out = await s.call('act', { steps: [{ do: 'click', target: 'Next view' }, { do: 'expect_text', value: 'Route' }] });
   expectLine('a view under a new address in the same document: its line names the mover that went on', out,
-    `${NONE} 1 stylesheet and matchMedia calls); ${MOVING} 1 element a script kept changing for the Nms watched (div.dot)`);
-  check('…with all the time it was watched, since the wait that first saw it', watchedMs(out) >= first + 1200, `at open ${first}ms, in the second view ${watchedMs(out)}ms\n${out}`);
+    `${NONE} 1 stylesheet and matchMedia calls); ${MOVING} 1 element a script kept changing for the Nms watched (div.dot)${POINTER}`);
+  const second = watchedMs(out);
+  check('…with all the time it was watched, since the wait that first saw it', second >= first + 1200, `at open ${first}ms, in the second view ${second}ms\n${out}`);
+  await sleep(2000);
+  out = await look('Route');
+  check('…and in that view too a later act says that it went on, counted from the first wait', /went on changing, \d+ms watched by now$/.test(later(out)) && laterMs(out) >= second + 2000, `in the second view ${second}ms\n${later(out) || '(no line)'}\n${out}`);
+}
+// the element is taken away: nothing of the script's is left to move
+out = await open('/views?closing');
+has('a page seen under another address gets its own line', lineOf(out), POINTER);
+out = await s.call('act', { steps: [{ do: 'click', target: 'Close map' }, { do: 'expect_text', value: 'Map closed' }] });
+check('the moving element was removed: said at once', later(out) === 'reduced motion, later: the 1 element a script was changing (div.dot) is no longer on the page', `${later(out) || '(no line)'}\n${out}`);
+has('…and nothing is left in the page to follow it', await s.call('act', { steps: [{ do: 'click', target: 'Marks' }, { do: 'expect_text', value: 'follow false' }] }), 'PASSED 2/2');
+// several elements with different ends: each group is counted
+{
+  const say = (f) => motion.followLine?.(['path', 'path', 'path'], f) ?? '(no followLine)';
+  const mixed = say({ total: 75, on: 60, again: 1, stopped: 10, gone: 4, age: 9412, ran: 2300 });
+  check('elements that ended differently are counted by what became of them', mixed === 'reduced motion, later: of the 75 elements a script was changing (path ×3 and 72 more): 60 went on changing (9412ms watched by now), 1 stopped for over a second and changes again, 10 stopped, 4 are no longer on the page', mixed);
+  const all = say({ total: 75, on: 0, again: 0, stopped: 75, gone: 0, age: 9412, ran: 2300 });
+  check('all of them stopped: one sentence, with when the last one did', all === 'reduced motion, later: the 75 elements a script was changing (path ×3 and 72 more) stopped 2300ms after they were first seen', all);
 }
 // many movers of one kind (the paths of a drawn map): the name is given once with its count, not three times over
 {
@@ -240,6 +302,12 @@ await s.close();
   lacks('no motion: no line', out, 'reduced motion');
   await c.call('open', { url: `${base}/probes` });
   has('no motion: no init script and no evaluation in the page', await probe(), 'getAnimations calls: 0; matchMedia: native; marker: no');
+  // a page with a mover: nothing is kept in it to follow the mover, and no later line comes
+  out = await c.call('open', { url: `${base}/views` });
+  await sleep(3200);
+  out += await c.call('act', { steps: [{ do: 'click', target: 'Marks' }, { do: 'expect_text', value: 'marks: steady false, follow false' }] });
+  has('no motion: nothing is kept in the page to follow a mover', out, 'PASSED 2/2');
+  lacks('no motion: no later line either', out, 'reduced motion');
   // switched on later in the same session, on a page that does not load again (only its #hash changes): its matchMedia
   // calls could not be watched, and the line says so instead of "nothing reads it"
   await c.call('open', { url: `${base}/ignores` });

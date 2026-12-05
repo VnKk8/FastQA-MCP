@@ -390,15 +390,15 @@ server.registerTool('act', {
   const q = qualityOf(session.obs, b.requestsBefore, b.assertions, sessionClock(session));
   const said = textLine(session.textFacts(snap.url, snap.texts), tail);
   // a page the batch arrived at: its facts as open gives them (forms and test ideas, a bot check) and its layout leads
-  // and, with motion "reduce", how it answers the setting (after the busy line: both come from the same wait)
   let arrived = '';
-  let motionFact = '';
   const busy = busyLine(session);
   if (stripHash(snap.url) !== stripHash(urlBefore)) {
     const ideas = snap.page?.forms ? formIdeas(lines) : undefined;
     arrived = pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0) + await layoutLine(session);
-    motionFact = await reducedMotionLine(session);
   }
+  // with motion "reduce": how a page the batch arrived at answers the setting (after the busy line: both come from the
+  // same wait), or, once on a page seen before, what became of the elements a script was changing; nothing otherwise
+  const motionFact = await reducedMotionLine(session);
   return text(session, `${head}${tag(lane)}\n${shown.join('\n')}${arrived}${busy}${motionFact}${said}${tail}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
 }));
 

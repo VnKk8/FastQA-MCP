@@ -347,7 +347,7 @@ export function snapshotInPage(opts: SnapOptions): { items: SnapItem[]; truncate
  * nor something the page was seen to change with no action. Without such a change it runs to maxMs, as before. A mover
  * that stops for a second is forgotten, and a wait in which no known mover changed is the plain one.
  */
-export function domSettleInPage(args: { quietMs: number; maxMs: number; ago?: number }): Promise<DomSettle> {
+export function domSettleInPage(args: { quietMs: number; maxMs: number; ago?: number; keep?: boolean }): Promise<DomSettle> {
   return new Promise((resolve) => {
     const w = window as any;
     let timer: any;
@@ -397,12 +397,15 @@ export function domSettleInPage(args: { quietMs: number; maxMs: number; ago?: nu
       const ms = Math.round(end - t0);
       const byCount = (a: [Node, { n: number }], b: [Node, { n: number }]) => b[1].n - a[1].n;
       let res: DomSettle;
+      /** the steady elements of this wait and since when they were watched, for args.keep */
+      let kept: Node[] = []; let keptSince = t0;
       if (quiet) {
         // it paused apart from the known movers: they are named, so that quiet is not read as still
         const still = [...seen.entries()].filter(([, v]) => v.apart).sort(byCount);
         // how long all of them are known to have gone on: since the wait that first saw the latest of them began
         let since = 0;
         for (const [, v] of still) since = Math.max(since, v.since ?? 0);
+        kept = still.map(([node]) => node); keptSince = since;
         res = { quiet, ms, ...(still.length ? { movers: still.length, went: Math.round(end - since), top: still.slice(0, 3).map(([node, v]) => ({ el: describe(node), what: [...v.what.keys()].slice(0, 3), n: v.n })) } : {}) };
       } else {
         const steady = (v: { what: Map<string, { q: number; attr: boolean }> }) => [...v.what].filter(([, k]) => k.q === 15);
@@ -438,6 +441,12 @@ export function domSettleInPage(args: { quietMs: number; maxMs: number; ago?: nu
           st.movers.set(node, known);
         }
         res = { quiet, ms, els: seen.size, changes, movers: movers.length, top: movers.slice(0, 3).map(([node, v]) => ({ el: describe(node), what: steady(v).map(([kind]) => kind).slice(0, 3), n: v.n })), ...(most ? { most } : {}), ...(canLeave ? { apart: canLeave } : {}) };
+        if (ms >= 1000) kept = movers.map(([node]) => node); // a short wait proves nothing
+      }
+      // keep (reduced motion is asked for): the steady elements of the latest wait are remembered, weakly, so that one
+      // later look can say what became of them (followStartInPage in motion.ts). A wait with none clears it.
+      if (args.keep && typeof w.WeakRef === 'function') {
+        w.__fqSteady = kept.length ? { seen: keptSince, end, refs: kept.slice(0, 1000).map((node) => new w.WeakRef(node)) } : undefined;
       }
       if (st) { st.end = end; st.idle.clear(); }
       seen.clear(); // the watcher keeps this scope alive: no node is held through it

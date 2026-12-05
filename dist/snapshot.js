@@ -486,6 +486,9 @@ export function domSettleInPage(args) {
             const ms = Math.round(end - t0);
             const byCount = (a, b) => b[1].n - a[1].n;
             let res;
+            /** the steady elements of this wait and since when they were watched, for args.keep */
+            let kept = [];
+            let keptSince = t0;
             if (quiet) {
                 // it paused apart from the known movers: they are named, so that quiet is not read as still
                 const still = [...seen.entries()].filter(([, v]) => v.apart).sort(byCount);
@@ -493,6 +496,8 @@ export function domSettleInPage(args) {
                 let since = 0;
                 for (const [, v] of still)
                     since = Math.max(since, v.since ?? 0);
+                kept = still.map(([node]) => node);
+                keptSince = since;
                 res = { quiet, ms, ...(still.length ? { movers: still.length, went: Math.round(end - since), top: still.slice(0, 3).map(([node, v]) => ({ el: describe(node), what: [...v.what.keys()].slice(0, 3), n: v.n })) } : {}) };
             }
             else {
@@ -537,6 +542,13 @@ export function domSettleInPage(args) {
                     st.movers.set(node, known);
                 }
                 res = { quiet, ms, els: seen.size, changes, movers: movers.length, top: movers.slice(0, 3).map(([node, v]) => ({ el: describe(node), what: steady(v).map(([kind]) => kind).slice(0, 3), n: v.n })), ...(most ? { most } : {}), ...(canLeave ? { apart: canLeave } : {}) };
+                if (ms >= 1000)
+                    kept = movers.map(([node]) => node); // a short wait proves nothing
+            }
+            // keep (reduced motion is asked for): the steady elements of the latest wait are remembered, weakly, so that one
+            // later look can say what became of them (followStartInPage in motion.ts). A wait with none clears it.
+            if (args.keep && typeof w.WeakRef === 'function') {
+                w.__fqSteady = kept.length ? { seen: keptSince, end, refs: kept.slice(0, 1000).map((node) => new w.WeakRef(node)) } : undefined;
             }
             if (st) {
                 st.end = end;
