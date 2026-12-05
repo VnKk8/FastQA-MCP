@@ -183,7 +183,8 @@ has('a bobbing control inside an open shadow root', out, 'PASSED 2/2', new RegEx
 // a plain wait is capped at 10 s, and says so
 {
   const { long, short } = await capped;
-  has('a wait of 15000 runs 10 s and says it was capped', long, /✓ wait "15000" \(100\d\dms\)\n  ↳ waited 10000 ms: a wait is capped at 10 s \(asked 15000\)/);
+  // about 10 s, not 15: a timer can fire a millisecond before the clock says its time is up (seen on Node 20: 9999ms)
+  has('a wait of 15000 runs 10 s and says it was capped', long, /✓ wait "15000" \((99|100)\d\dms\)\n  ↳ waited 10000 ms: a wait is capped at 10 s \(asked 15000\)/);
   has('a wait under the cap passes', short, 'PASSED 1/1');
   lacks('…without a word about a cap', short, 'capped');
 }
