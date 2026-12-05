@@ -49,9 +49,20 @@ export function findConsentButton(choice) {
         return cs.visibility !== 'hidden' && cs.display !== 'none' && cs.pointerEvents !== 'none';
     };
     const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
+    // text in the flat tree: a label that comes through a slot (<button><slot></slot></button> in a web component) is
+    // neither the button's innerText nor its textContent
+    const flat = (n) => {
+        if (n.nodeType === 3)
+            return n.textContent || '';
+        if (n.nodeType !== 1 || /^(SCRIPT|STYLE|TEMPLATE)$/.test(n.tagName))
+            return '';
+        const x = n;
+        const slot = x.tagName === 'SLOT' ? x.assignedNodes() : [];
+        return Array.from(x.shadowRoot ? x.shadowRoot.childNodes : slot.length ? slot : x.childNodes, flat).join('');
+    };
     /** the label a person reads on the button */
     const shown = (el) => {
-        const own = clean(el.innerText) || clean(el.value) || clean(el.getAttribute('aria-label'));
+        const own = clean(el.innerText) || clean(el.value) || clean(el.getAttribute('aria-label')) || clean(flat(el));
         if (own)
             return own;
         const by = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map((id) => clean(el.getRootNode().getElementById?.(id)?.textContent)).join(' ').trim();

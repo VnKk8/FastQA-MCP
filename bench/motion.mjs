@@ -374,6 +374,9 @@ has('a pointer-event sheet answers a touch swipe too (distance as a share of the
   out = await swipe('/motion/gestures', desk, 'Invoice row', 'left 90');
   has('…a row that only listens to touch events does not move under the mouse, and the result says so', out,
     '↳ nothing scrolled: the scroll positions are as before the swipe (checked the page); the element and its 1 parent element kept their place and size; nothing else on the page was checked');
+  out = await swipe('/motion/gestures', desk, 'css=body', 'left 90');
+  has('a swipe on the body says what was checked', out, /↳ nothing scrolled: [^\n]* kept (its|their) place and size/);
+  lacks('…and never counts fewer than one element', out, /-\d+ parent|its 0 parent|\b0 elements? inside/);
   out = await swipe('/motion/frame', phone, 'Trail 1', 'left 300 from right');
   has('in a frame: "from right" and the full distance', out, /↳ swiped 300px left by touch in \d+ms, x 351 → 51\n/);
   has('…and the carousel in the frame is the one that scrolled', out, /↳ scrolled: "Trail cards" scrollLeft 0 → [1-9]\d*\n/);

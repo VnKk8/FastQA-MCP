@@ -58,9 +58,17 @@ export function findConsentButton(choice: 'accept' | 'reject'): ConsentFind {
     return cs.visibility !== 'hidden' && cs.display !== 'none' && cs.pointerEvents !== 'none';
   };
   const clean = (s: string | null | undefined) => (s || '').replace(/\s+/g, ' ').trim();
+  // text in the flat tree: a label that comes through a slot (<button><slot></slot></button> in a web component) is
+  // neither the button's innerText nor its textContent
+  const flat = (n: Node): string => {
+    if (n.nodeType === 3) return n.textContent || '';
+    if (n.nodeType !== 1 || /^(SCRIPT|STYLE|TEMPLATE)$/.test((n as Element).tagName)) return '';
+    const x = n as Element; const slot = x.tagName === 'SLOT' ? (x as HTMLSlotElement).assignedNodes() : [];
+    return Array.from(x.shadowRoot ? x.shadowRoot.childNodes : slot.length ? slot : x.childNodes, flat).join('');
+  };
   /** the label a person reads on the button */
   const shown = (el: Element): string => {
-    const own = clean((el as HTMLElement).innerText) || clean((el as HTMLInputElement).value) || clean(el.getAttribute('aria-label'));
+    const own = clean((el as HTMLElement).innerText) || clean((el as HTMLInputElement).value) || clean(el.getAttribute('aria-label')) || clean(flat(el));
     if (own) return own;
     const by = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map((id) => clean((el.getRootNode() as Document | ShadowRoot).getElementById?.(id)?.textContent)).join(' ').trim();
     return by || clean(el.getAttribute('title')) || (el.tagName === 'INPUT' ? clean(el.parentElement?.innerText).slice(0, 60) : '');

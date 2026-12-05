@@ -508,9 +508,11 @@ server.registerTool('screenshot', {
     // screenshots are, cannot
     const big = !!(target || full_page);
     let taken;
+    /** what the target was taken as, when not by its name (an element name such as "main") */
+    let as = '';
     try {
         taken = target
-            ? await (await session.resolve(target, 'any')).loc.screenshot({ type: 'jpeg', quality: 60, mask, maskColor })
+            ? await (async () => { const r = await session.resolve(target, 'any'); as = r.taken ?? ''; return r.loc.screenshot({ type: 'jpeg', quality: 60, mask, maskColor }); })()
             : await session.page.screenshot({ type: 'jpeg', quality: 60, fullPage: !!full_page, mask, maskColor });
     }
     catch (e) {
@@ -528,7 +530,7 @@ server.registerTool('screenshot', {
     await touch;
     const image = { type: 'image', data: buf.toString('base64'), mimeType: 'image/jpeg' };
     // what fastqa did to the image is said in words: a cover looks like the page's own styling, a smaller image like small text
-    const note = [scaled, covered, file ? `screenshot saved: ${file}` : ''].filter(Boolean).join('\n');
+    const note = [as ? `${JSON.stringify(target)}: ${as}` : '', scaled, covered, file ? `screenshot saved: ${file}` : ''].filter(Boolean).join('\n');
     return { content: note ? [image, { type: 'text', text: note }] : [image] };
 }));
 server.registerTool('audit', {

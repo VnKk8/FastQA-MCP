@@ -42,13 +42,64 @@ export async function pointerAct(target, kind, timeout) {
         : kind === 'check' ? target.check(o) : kind === 'uncheck' ? target.uncheck(o) : target.click(o));
     // In the page: the running animations of the element and its parents that can move it. cycle: the longest turn (ms) of
     // one that repeats for ever; finite: how long (ms) until the last one that ends is over.
-    const scan = (el) => {
+    // `look` (the first scan only): also what lies on top of the element at its centre, when that is its own: the control
+    // a label of it is for (a transparent checkbox laid over its label), a label for it, or an element around it. A
+    // person's click there goes to that element, and so does the act (see below). Read in the same evaluation, no extra
+    // call; a centre off the screen is brought into view first only when the control of its label covers it.
+    const scan = (el, look) => {
+        const up = (n) => n.assignedSlot || n.parentElement || (n.getRootNode && n.getRootNode().host) || null;
+        let over;
+        if (look) {
+            const doc = el.ownerDocument;
+            const view = doc.defaultView;
+            let control = null;
+            for (let n = el; n && !control; n = up(n))
+                if (n.tagName === 'LABEL' && n.control && n.control !== el)
+                    control = n.control;
+            const labels = el.labels ? Array.from(el.labels) : [];
+            const box = () => Array.from(el.getClientRects()).find((q) => q.width > 0 && q.height > 0);
+            let q = box();
+            const off = () => !q || q.left + q.width / 2 < 0 || q.top + q.height / 2 < 0 || q.left + q.width / 2 >= view.innerWidth || q.top + q.height / 2 >= view.innerHeight;
+            // off the screen, the point cannot be asked: brought into view only when the label's control covers it
+            const covers = (c) => { const r = c.getBoundingClientRect(); const x = q.left + q.width / 2; const y = q.top + q.height / 2; return x >= r.left && x < r.right && y >= r.top && y < r.bottom; };
+            if (q && off() && control && covers(control)) {
+                el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+                q = box();
+            }
+            if (q && !off()) {
+                const x = q.left + q.width / 2;
+                const y = q.top + q.height / 2;
+                let top = doc.elementFromPoint(x, y);
+                while (top && top.shadowRoot) {
+                    const inner = top.shadowRoot.elementFromPoint(x, y);
+                    if (!inner || inner === top)
+                        break;
+                    top = inner;
+                }
+                let mine = false;
+                for (let n = top; n && !mine; n = up(n))
+                    mine = n === el; // the element or something inside it: Playwright's own hit test passes
+                const kindOf = (c) => (c.tagName === 'INPUT' ? (c.type === 'checkbox' ? 'checkbox' : c.type === 'radio' ? 'radio button' : 'field') : c.tagName === 'SELECT' ? 'list' : c.tagName.toLowerCase());
+                if (top && !mine && top !== doc.body && top !== doc.documentElement && !(top.matches && top.matches(':disabled'))) {
+                    if (control && top === control)
+                        over = { how: 'control', what: kindOf(top) };
+                    else if (labels.includes(top) || (top.tagName === 'LABEL' && top.control === el))
+                        over = { how: 'label', what: kindOf(el) };
+                    else {
+                        for (let n = up(el); n && !over; n = up(n)) {
+                            if (n === top)
+                                over = { how: 'around', what: `<${top.tagName.toLowerCase()}${top.id ? ` id="${top.id}"` : ''}${typeof top.className === 'string' && top.className.trim() ? ` class="${top.className.trim().slice(0, 60)}"` : ''}>` };
+                        }
+                    }
+                }
+            }
+        }
         // properties that paint and never move a box: an animation of only these is not movement (a shimmer, a glow)
         const paint = /^(offset|computedOffset|easing|composite|opacity|visibility|zIndex|cursor|color|caretColor|accentColor|fill\w*|stroke\w*|filter|backdropFilter|clipPath|background\w*|boxShadow|textShadow|outline\w*|border\w*Color|borderImage\w*|textDecoration\w*|mask\w*|webkit(Mask|TextFill|TextStroke)\w*)$/;
         const clock = el.ownerDocument.timeline;
         let cycle = 0;
         let finite = 0;
-        for (let n = el; n; n = n.assignedSlot || n.parentElement || (n.getRootNode && n.getRootNode().host) || null) {
+        for (let n = el; n; n = up(n)) {
             for (const a of n.getAnimations ? n.getAnimations() : []) {
                 const fx = a.effect;
                 // one that is paused does not move it; one that follows the scroll position is not driven by time
@@ -69,7 +120,7 @@ export async function pointerAct(target, kind, timeout) {
                     finite = Math.max(finite, (Number(t.endTime) - Number(a.currentTime || 0)) / Math.abs(a.playbackRate || 1) || 0);
             }
         }
-        return { cycle, finite: Math.max(0, finite) };
+        return { cycle, finite: Math.max(0, finite), over };
     };
     // In the page: the element's box on every frame for o.ms. Document coordinates, so scrolling the page is not movement.
     // early: stop as soon as it stood still for three frames, or its boxes no longer share an area. Gives { done: what it
@@ -288,7 +339,14 @@ export async function pointerAct(target, kind, timeout) {
         // in Playwright's words, so the failure reads and is explained as that of a control that stands still
         throw new Error(`Timeout ${timeout}ms exceeded.\nCall log:\n  - ${why}`);
     };
-    const a = await target.evaluate(scan, undefined, { timeout: Math.min(timeout, 300) }).catch(() => null);
+    const a = await target.evaluate(scan, true, { timeout: Math.min(timeout, 300) }).catch(() => null);
+    // its own control, label or an element around it lies on top of it, and it stands still: the act goes to the point a
+    // person's would, where that element takes it (Playwright's own act would wait its whole timeout for the element to be
+    // uncovered). `force` skips the hit test that would refuse it; the element on top was checked above, and not disabled.
+    if (a && a.over && !a.cycle) {
+        await act({ force: true, timeout });
+        return { over: a.over };
+    }
     let spent = false; // part of the wait went into watching: Playwright gets the rest
     let far = false; // watched for a whole turn, and it does not stay over one spot
     if (a && a.cycle) {

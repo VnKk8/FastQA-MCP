@@ -64,7 +64,11 @@ document.getElementById('noop').onclick = () => {};`),
   '/consent': () => html('Consent', '<h2>Your privacy</h2><button type="button" onclick="say(\'accepted\')">Accept all</button><button type="button">Reject all</button><a href="#more">More options</a>'),
   '/ad': () => html('Ad', '<a href="#ad">Buy now ad</a>'),
   '/long': () => html('Long', `<h1>Front page</h1>${many(300, 'Story')}`),
-  '/short-dialog': () => html('Short dialog', `<h1>Front page</h1>${many(5, 'Story')}<dialog open><h2>Newsletter</h2><button type="button">Subscribe</button></dialog>`),
+  // a results page: a heading with nothing inside it, a status line, item headings, a control, a note
+  '/results': () => html('Results', `<header><h2>Site header</h2></header>
+<main><h1>262 items for "desk"</h1><p role="status">Sorted by price</p><button type="button" id="buy">Buy</button>
+<h3>Desk lamp</h3><h3>Desk mat</h3><section class="more"><h3>Nested desk</h3><p class="note">Ships in two days</p></section></main>`),
+  '/short-dialog': () => html('Short dialog',`<h1>Front page</h1>${many(5, 'Story')}<dialog open><h2>Newsletter</h2><button type="button">Subscribe</button></dialog>`),
 };
 
 const app = http.createServer((req, res) => {
@@ -232,6 +236,26 @@ let out;
   out = await s.call('open', { url: `${base}/short-dialog` });
   has('short page with a dialog: listed as before', out, 'dialog "Newsletter Subscribe"', /e\d+ button "Subscribe"/);
   lacks('…no truncation line', out, 'truncated');
+}
+
+// ---------------------------------------------------------------- 6. snapshot root: the root itself and every match (A3)
+{
+  await s.call('open', { url: `${base}/results` });
+  out = await s.call('snapshot', { root: 'h1' });
+  has('root: a heading as the root lists the heading itself', out, 'h1 "262 items for \\"desk\\""');
+  out = await s.call('snapshot', { root: '#buy' });
+  has('root: a control as the root lists the control', out, /e\d+ button "Buy"/);
+  out = await s.call('snapshot', { root: 'main h1, main [role=status], main h3' });
+  has('root: a selector that matches several elements lists each of them, in document order', out,
+    /h1 "262 items for \\"desk\\""\nstatus "Sorted by price"\nh3 "Desk lamp"\nh3 "Desk mat"\nh3 "Nested desk"/);
+  lacks('root: …and nothing outside them', out, 'Site header', 'button "Buy"');
+  out = await s.call('snapshot', { root: 'main, main h3, section' });
+  check('root: no element twice when one match contains another', (out.match(/h3 "Desk lamp"/g) ?? []).length === 1 && (out.match(/h3 "Nested desk"/g) ?? []).length === 1, out);
+  has('…and what is inside the outer match is listed', out, /e\d+ button "Buy"/);
+  out = await s.call('snapshot', { root: '.note', mode: 'full' });
+  has('root: in full mode a text block as the root gives its own text', out, '· "Ships in two days"');
+  out = await s.call('snapshot', { root: '.nothing-here' });
+  has('root: a root that matches nothing still says so', out, 'No element matches root ".nothing-here"');
 }
 
 await s.close();

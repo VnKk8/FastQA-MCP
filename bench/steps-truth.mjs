@@ -1,6 +1,8 @@
 // What a step says is what happened: a dialog's fate, a selector that cannot be parsed, text over a line break, the value
 // of a control that is not a text field, a target found only by a loose match, the right mouse button, a value a step
-// does not use, a goto to the page that is already open. End to end over MCP; the exported spec is run as well.
+// does not use, a goto to the page that is already open, a line of text in pieces, expect_text with no value, targets
+// written as a regex, a listing line or an element name, a label under its own checkbox. End to end over MCP; the
+// exported spec is run as well.
 import http from 'node:http';
 import { writeFileSync } from 'node:fs';
 import { exec } from 'node:child_process';
@@ -50,8 +52,46 @@ const pages = {
 <p><button type="button" class="lift" oncontextmenu="event.preventDefault(); say('moving menu')">Moving item</button></p>
 <label><input type="checkbox" onchange="say('checked ' + this.checked)"> Remember me</label>`, '',
   '@keyframes lift{from{transform:translateY(0)}to{transform:translateY(-5px)}}.lift{display:inline-block;animation:lift .4s ease-in-out infinite alternate}'),
+  // A1: one line in pieces (inline elements, neighbouring text nodes) and blocks side by side, a shadow root with a slot
+  '/reading': () => html('Reading', `<p id="cart">Shopping Cart (<span>3</span>)</p>
+<p class="total">Total: <b>$</b><span>46</span>.00</p>
+<p><b>S</b>aved</p>
+<p id="price"></p>
+<div class="blocks"><div>alpha</div><div>beta</div></div>
+<p>gamma<br>delta</p>
+<table><tr><td>epsilon</td><td>zeta</td></tr><tr><td><div>upper</div><div>lower</div></td><td>omega</td></tr></table>
+<ul><li>eta</li><li>theta</li></ul>
+<div style="display:flex"><span>iota</span><span>kappa</span></div>
+<div style="display:grid"><span>lambda</span><span>mu</span></div>
+<div class="pair">Size<div>small</div><div>large</div></div>
+<p style="opacity:0">faded words here</p>
+<label>Note <input value="typed words here"></label>
+<price-tag>9.99</price-tag>`,
+  `document.getElementById('price').append('$', '12.50');
+document.querySelector('price-tag').attachShadow({ mode: 'open' }).innerHTML = 'Price: <b>€</b><slot></slot>';`),
+  // A4: a regular expression, a line copied from the listing, a bare element name
+  '/targets': () => html('Targets', `<label>Kind <select><option>desk</option><option>lamp</option></select></label>
+<button type="button" onclick="say('lamp clicked')">Lamp 40W</button>
+<label>E-mail address <input name="mail"></label>
+<ul><li>Desk <button type="button">Remove desk</button></li><li>Lamp <button type="button">Remove lamp</button></li></ul>
+<nav><button type="button" aria-expanded="true" onclick="say('products open')">Products</button> <a href="#help" onclick="say('help link')">Help</a></nav>
+<button type="button" onclick="say('literal')">link "Help"</button>
+<main><h1>Catalogue</h1><p>Desks and lamps.</p></main>
+<some-widget style="display:block;width:200px;height:40px;background:#eee">widget</some-widget>
+<p style="margin-top:1500px"><a href="#store">Main street store</a></p>`),
+  // A5: a filter list whose checkboxes are transparent and lie over their labels, in both label forms; a tile whose
+  // overlay belongs to it; and a label that something foreign lies over
+  '/filters': () => html('Filters', `<ul class="filters">
+<li><label class="f"><input type="checkbox" name="green" onchange="say('green ' + this.checked)"><span>green</span> <span>(12)</span></label></li>
+<li><span class="f"><input type="checkbox" id="blue" name="blue" onchange="say('blue ' + this.checked)"><label for="blue"><span>blue</span> <span>(4)</span></label></span></li>
+<li><div class="tile" onclick="say('tile clicked')"><span>orange</span></div></li>
+<li><span class="f"><label><span>red</span> <span>(2)</span></label><span class="promo">Sale</span></span></li>
+<li><span class="g"><input type="checkbox" id="grey" onchange="say('grey ' + this.checked)"><label for="grey">grey</label></span></li>
+</ul>`, '', '.f{position:relative;display:inline-block;padding:6px 12px}.f input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}' +
+  '.g{position:relative;display:inline-block;padding:6px 12px}.g label{position:absolute;inset:0}' +
+  '.tile{position:relative;display:inline-block;padding:6px 12px}.tile::after{content:"";position:absolute;inset:0}.promo{position:absolute;inset:0;background:rgba(255,255,255,.01)}'),
   // an app that routes by the part after #, with a state that a fresh load forgets, and a load counter
-  '/spa': () => html('App', `<p id="view"></p><button type="button" onclick="window.state = 'filtered'; render()">Apply filter</button>`,
+  '/spa': () => html('App',`<p id="view"></p><button type="button" onclick="window.state = 'filtered'; render()">Apply filter</button>`,
     `const loads = Number(sessionStorage.loads || 0) + 1; sessionStorage.loads = loads; window.state = 'fresh';
 function render() { document.getElementById('view').textContent = 'route ' + (location.hash || 'none') + ' state ' + window.state + ' load ' + loads; }
 addEventListener('hashchange', render); render();`),
@@ -228,6 +268,118 @@ let out;
   has('open: the open address with a # is loaded again too', out, 'state fresh');
 }
 
+// ---------------------------------------------------------------- 9. text is read as a person reads the line (A1)
+{
+  out = await s.call('open', { url: `${base}/reading` });
+  has('reading: the text lines join the pieces of one line without added spaces', out, 'Shopping Cart (3)', 'Total: $46.00', '$12.50');
+  lacks('reading: …and never as pieces', out, 'Shopping Cart ( 3 )', 'Total: $ 46 .00', '$ 12.50');
+  lacks('reading: a text line never runs two blocks together', out, 'Sizesmall', 'smalllarge', 'upperlower');
+  out = await act([
+    { do: 'expect_text', value: 'Shopping Cart (3)' },
+    { do: 'expect_text', value: 'Total: $46.00' },
+    { do: 'expect_text', value: 'Saved' },
+    { do: 'expect_text', value: '$12.50' },
+    { do: 'expect_text', value: 'Price: €9.99' },
+    { do: 'expect_text', value: 'alpha beta' },
+    { do: 'expect_text', value: 'gamma delta' },
+    { do: 'expect_text', value: 'epsilon zeta' },
+    { do: 'expect_text', value: 'eta theta' },
+    { do: 'expect_text', value: 'iota kappa' },
+    { do: 'expect_text', value: 'lambda mu' },
+    { do: 'expect_text', within: 'css=.blocks', value: 'alpha beta' },
+    { do: 'expect_text', within: 'css=#cart', value: 'Shopping Cart (3)' },
+  ], { keep_going: true });
+  has('reading: pieces of one line are found as one text, blocks with a space between them', out, /^PASSED 13\/13/);
+  out = await act([{ do: 'expect_no_text', value: 'Shopping Cart (3)', timeout: 300 }]);
+  has('reading: expect_no_text finds a line in pieces (no false pass)', out, /^FAILED at step 1\/1/, 'is still present');
+  for (const glued of ['alphabeta', 'gammadelta', 'epsilonzeta', 'etatheta', 'iotakappa', 'lambdamu', 'upperlower', 'Sizesmall']) {
+    out = await act([{ do: 'expect_no_text', value: glued, timeout: 200 }]);
+    has(`reading: two blocks never read as one word ("${glued}")`, out, /^PASSED 1\/1/);
+  }
+  out = await act([{ do: 'expect_no_text', within: 'css=.blocks', value: 'alphabeta', timeout: 200 }]);
+  has('reading: …within a container neither', out, /^PASSED 1\/1/);
+  out = await act([{ do: 'expect_no_text', value: 'faded words here', timeout: 200 }, { do: 'expect_no_text', value: 'typed words here', timeout: 200 }]);
+  has('reading: text that cannot be seen and the value of a field are not page text, as before', out, /^PASSED 2\/2/);
+}
+
+// ---------------------------------------------------------------- 10. expect_text with a target and no value (A2)
+{
+  await s.call('open', { url: `${base}/reading` });
+  out = await act([{ do: 'expect_text', target: 'Shopping Cart (3)' }, { do: 'expect_no_text', target: 'Nothing like this here', timeout: 200 }]);
+  has('no value: a plain target is read as the text to look for, and the line says so', out, /^PASSED 2\/2/,
+    /✓ expect_text "Shopping Cart \(3\)" — no value given: read as the text to look for \(\d+ms\)/, /✓ expect_no_text "Nothing like this here" — no value given: read as the text to look for/);
+  let r = await timed([{ do: 'expect_no_text', target: 'Shopping Cart (3)', timeout: 300 }]);
+  has('no value: …and fails as such when the text is there', r.out, /^FAILED at step 1\/1/, 'is still present', 'no value given: read as the text to look for');
+  r = await timed([{ do: 'expect_text', target: 'css=#cart' }]);
+  has('no value: a selector target still needs a value, and the error says what is missing', r.out, /^FAILED at step 1\/1/, '"expect_text" needs "value": the text to look for in "css=#cart"');
+  check('no value: …at once', r.ms < 2500, `${r.ms}ms`);
+  const ref = /(e\d+) textbox "Note"/.exec(await s.call('snapshot'))?.[1];
+  r = await timed([{ do: 'expect_no_text', target: ref }]);
+  has('no value: so does a ref', r.out, /^FAILED at step 1\/1/, `"expect_no_text" needs "value": the text to look for in "${ref}"`);
+}
+
+// ---------------------------------------------------------------- 11. targets agents write: a regex, a listing line, an element name (A4)
+{
+  await s.call('open', { url: `${base}/targets` });
+  out = await act([{ do: 'expect_visible', target: '/lamp 40w/i' }, { do: 'click', target: '/^Lamp \\d+W$/' }, { do: 'expect_text', value: 'lamp clicked' },
+    { do: 'fill', target: '/e-?mail/i', value: 'a@example.test' }, { do: 'expect_value', target: 'E-mail address', value: 'a@example.test' }]);
+  has('regex: a target written /…/flags is matched as a regular expression', out, /^PASSED 5\/5/);
+  lacks('regex: …as asked, not as a loose match', out, 'not an exact match');
+  let r = await timed([{ do: 'click', target: '/^Remove/' }]);
+  has('regex: several matches follow the same rules (a destructive label is not guessed)', r.out, /^FAILED at step 1\/1/, 'Not executed');
+  r = await timed([{ do: 'expect_visible', target: '/lamp(/' }]);
+  has('regex: a pattern that is not valid fails and says so', r.out, /^FAILED at step 1\/1/, /not a valid regular expression/);
+  check('regex: …at once', r.ms < 2500, `${r.ms}ms`);
+  r = await timed([{ do: 'expect_hidden', target: '/lamp(/' }]);
+  has('regex: …also where it would pass by not being found', r.out, /^FAILED at step 1\/1/, /not a valid regular expression/);
+
+  out = await act([{ do: 'click', target: 'button "Products"' }, { do: 'expect_text', value: 'products open' },
+    { do: 'click', target: 'e999 button "Products" [expanded]' }, { do: 'expect_visible', target: 'h1 "Catalogue"' }]);
+  has('listing line: a line copied from the listing finds that control by role and name', out, /^PASSED 4\/4/);
+  lacks('listing line: …as an exact match', out, 'not an exact match');
+  out = await act([{ do: 'click', target: 'link "Help"' }, { do: 'expect_text', value: 'literal' }]);
+  has('listing line: an element whose own name is the whole string wins', out, /^PASSED 2\/2/);
+
+  out = await act([{ do: 'expect_visible', target: 'main' }]);
+  has('element name: a structural tag that nothing has as its name is taken as that element, and the line says so', out, /^PASSED 1\/1/,
+    '✓ expect_visible "main" (taken as the <main> element: nothing has that name)');
+  lacks('element name: …before a loose match far down the page', out, 'Main street store');
+  out = await act([{ do: 'expect_visible', target: 'some-widget' }]);
+  has('element name: a custom element name too', out, /^PASSED 1\/1/, '(taken as the <some-widget> element: nothing has that name)');
+  const shot = await s.raw('screenshot', { target: 'some-widget' });
+  check('element name: a screenshot of a custom element is taken', shot.content.some((c) => c.type === 'image'), JSON.stringify(shot.content.filter((c) => c.type === 'text')));
+  has('element name: …and says what it took', shot.content.filter((c) => c.type === 'text').map((c) => c.text).join('\n'), 'taken as the <some-widget> element: nothing has that name');
+  out = await act([{ do: 'swipe', target: 'main', value: 'up 50' }]);
+  has('element name: a swipe on "main" takes the <main> element', out, /^PASSED 1\/1/, '(taken as the <main> element: nothing has that name)');
+  out = await act([{ do: 'expect_visible', target: 'desk' }]);
+  lacks('element name: a word that is no element name is matched as before', out, 'taken as');
+}
+
+// ---------------------------------------------------------------- 12. a click on a label whose own control lies over it (A5)
+{
+  await s.call('open', { url: `${base}/filters` });
+  let r = await timed([{ do: 'click', target: 'green' }, { do: 'expect_text', value: 'green true' }]);
+  has('label: a click on a label whose checkbox lies over it ticks the box, and says so', r.out, /^PASSED 2\/2/, /✓ click "green" \(\d+ms\)\n\s*↳ clicked the checkbox that lies over its label/);
+  check('label: …without waiting out the timeout', r.ms < 2500, `${r.ms}ms`);
+  r = await timed([{ do: 'click', target: 'blue' }, { do: 'expect_text', value: 'blue true' }]);
+  has('label: the same for a label joined by for=', r.out, /^PASSED 2\/2/, '↳ clicked the checkbox that lies over its label');
+  check('label: …at once too', r.ms < 2500, `${r.ms}ms`);
+  r = await timed([{ do: 'click', target: 'orange' }, { do: 'expect_text', value: 'tile clicked' }]);
+  has('label: an element around the target that lies over it takes the click, and the line says where the click went', r.out, /^PASSED 2\/2/, /↳ the click went to the element around it \(<div class="tile">\), which lies over it/);
+  check('label: …at once', r.ms < 2500, `${r.ms}ms`);
+  r = await timed([{ do: 'click', target: 'red', timeout: 800 }]);
+  has('label: something foreign on top is still a failure that names it', r.out, /^FAILED at step 1\/1/, '"red" is covered by <span class="promo"');
+  // the other steps that go by pointer, and the other way round: a label that lies over its own control
+  r = await timed([{ do: 'uncheck', target: 'green' }, { do: 'expect_text', value: 'green false' }, { do: 'check', target: 'green' }, { do: 'expect_text', value: 'green true' }]);
+  has('label: uncheck and check go to the checkbox over the label too', r.out, /^PASSED 4\/4/, '↳ unchecked the checkbox that lies over its label', '↳ checked the checkbox that lies over its label');
+  check('label: …at once', r.ms < 2500, `${r.ms}ms`);
+  r = await timed([{ do: 'hover', target: 'blue' }]);
+  has('label: a hover goes there as well', r.out, /^PASSED/, '↳ hovered the checkbox that lies over its label');
+  r = await timed([{ do: 'click', target: 'css=#grey' }, { do: 'expect_text', value: 'grey true' }]);
+  has('label: a checkbox under its own label is ticked by a click on it', r.out, /^PASSED 2\/2/);
+  check('label: …at once', r.ms < 2500, `${r.ms}ms`);
+}
+
 // ---------------------------------------------------------------- 8. the description says the dialog values and the new step
 {
   const { tools } = await s.c.listTools();
@@ -249,8 +401,13 @@ let out;
     { do: 'expect_value', target: 'Disk', value: '0.6' }, { do: 'expect_value', target: 'Size', value: 'M' },
     { do: 'expect_value', target: 'Notes', value: 'Call back' },
     { do: 'expect_text', value: 'Shopping cart (1)' }, { do: 'expect_text', target: 'css=.cart', value: 'Shopping cart (1)' },
-    { do: 'rightclick', target: 'Row 3' }, { do: 'expect_text', value: 'menu for row' }]);
-  has('flow: the journey passes', out, /^PASSED 14\/14/);
+    { do: 'rightclick', target: 'Row 3' }, { do: 'expect_text', value: 'menu for row' },
+    { do: 'goto', value: `${base}/reading` }, { do: 'expect_text', value: 'Shopping Cart (3)' }, { do: 'expect_text', value: '$12.50' },
+    { do: 'expect_text', target: 'Saved' },
+    { do: 'goto', value: `${base}/targets` }, { do: 'click', target: '/^Lamp \\d+W$/' }, { do: 'expect_text', value: 'lamp clicked' },
+    { do: 'click', target: 'button "Products"' }, { do: 'expect_text', value: 'products open' }, { do: 'expect_visible', target: 'main' },
+    { do: 'goto', value: `${base}/filters` }, { do: 'click', target: 'green' }, { do: 'expect_text', value: 'green true' }]);
+  has('flow: the journey passes', out, /^PASSED 27\/27/);
   has('flow: saved', await s.call('flow', { action: 'save', name: 'truth' }), 'Saved');
   has('flow: a replay does the same', await s.call('flow', { action: 'run', name: 'truth' }), '1/1 flows passed');
   const spec = await s.call('flow', { action: 'export', name: 'truth' });
@@ -260,6 +417,10 @@ let out;
   has('export: an editable element that is no input is asserted by its text', spec, '.toHaveText(new RegExp("Call\\\\s*back"))');
   has('export: a goto to the open address with a # loads it again', spec, 'page.reload()');
   lacks('export: no step is left out', spec, 'fastqa:unsupported step');
+  has('export: a regex target is a RegExp in the spec', spec, '{ name: /^Lamp \\d+W$/ }');
+  has('export: a listing line is its role and name, an element name its tag', spec, `getByRole('button', { name: "Products", exact: true })`, 'page.locator("main")');
+  has('export: a target with no value is the text to look for', spec, 'getByText("Saved")');
+  has('export: a label under its own checkbox is clicked as fastqa clicks it', spec, /await fq\.act\(page\.getByText\("green", \{ exact: true \}\)[^\n]*"click"/);
   writeFileSync(path.join(s.dir, 'playwright.config.mjs'), `export default { testDir: './tests', reporter: 'line', use: { launchOptions: { executablePath: ${JSON.stringify(process.env.FASTQA_CHROME || '')} || undefined } } };`);
   const run = await promisify(exec)(`node "${path.resolve('node_modules/@playwright/test/cli.js')}" test -c "${s.dir}/playwright.config.mjs"`, { cwd: s.dir, env: { ...process.env, NODE_PATH: path.resolve('node_modules') } })
     .then((x) => ({ ok: true, text: x.stdout }), (e) => ({ ok: false, text: `${e.stdout}${e.stderr}` }));

@@ -50,6 +50,13 @@ const pages = {
   root.innerHTML = '<div class="bar"><p>Privacy settings: this site uses cookies.</p><button data-testid="uc-more-button">More</button> <button data-testid="uc-deny-all-button">Deny</button> <button data-testid="uc-accept-all-button">Accept All</button></div>';
   root.querySelector('[data-testid=uc-deny-all-button]').onclick = () => decide('rejected');
   root.querySelector('[data-testid=uc-accept-all-button]').onclick = () => decide('accepted');`),
+  // a banner built from web components: its buttons are <x-button> hosts inside the banner's shadow root, and each
+  // draws a <button><slot></slot></button>, so the label a person reads comes through the slot
+  slotted: shell('Cookies slotted', `<x-consent data-banner></x-consent>`,
+    `if (!customElements.get('x-button')) customElements.define('x-button', class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<button type="button"><slot></slot></button>'; } });
+  const root = document.querySelector('x-consent').attachShadow({ mode: 'open' });
+  root.innerHTML = '<style>.bar{position:fixed;left:0;right:0;bottom:0;background:#222;color:#fff;padding:12px}</style><div class="bar"><p>We use cookies to improve this site.</p><x-button data-consent="rejected">Reject all</x-button> <x-button>Settings</x-button> <x-button data-consent="accepted">Accept all</x-button></div>';
+  root.querySelectorAll('x-button[data-consent]').forEach((b) => b.addEventListener('click', () => decide(b.dataset.consent)));`),
   // buttons built the way large shops build them: a nearly transparent <input> over a styled label, named by aria-labelledby
   overlay: shell('Cookies overlay', `<form data-banner id="cos-banner" class="bar" role="dialog" onsubmit="return false"><p>Cookies und Werbeoptionen: wenn du zustimmst, verwenden wir Cookies.</p><p style="max-height:40px;overflow:auto">${'Wir verwenden Cookies und ähnliche Technologien für Dienste und Werbung. '.repeat(40)}</p>
 <span class="a-button" style="position:relative;display:inline-block;padding:6px"><input id="sp-cc-rejectall-link" type="submit" aria-labelledby="l-no" data-consent="rejected" style="position:absolute;inset:0;opacity:.01"><span id="l-no" class="a-button-text">Ablehnen</span></span>

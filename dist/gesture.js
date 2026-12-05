@@ -324,9 +324,14 @@ export function movedLine(r, capMs) {
         parts.push(`no scroll position changed ${checked}`);
     if (!parts.length) {
         parts.push(`nothing scrolled: the scroll positions are as before the swipe ${checked}`);
-        const els = ['the element', r.parents ? `its ${r.parents} parent element${r.parents > 1 ? 's' : ''}` : '', r.kids ? `${r.kids} element${r.kids > 1 ? 's' : ''} inside it` : ''].filter(Boolean);
+        // only what was measured, and never a count below one: the body is not measured itself (parents is -1 then)
+        const els = [r.parents >= 0 ? 'the element' : '', r.parents > 0 ? `its ${r.parents} parent element${r.parents > 1 ? 's' : ''}` : '', r.kids > 0 ? `${r.kids} element${r.kids > 1 ? 's' : ''} inside it` : ''].filter(Boolean);
         const list = els.length > 1 ? `${els.slice(0, -1).join(', ')} and ${els[els.length - 1]}` : els[0];
-        parts.push(`${list} kept ${els.length > 1 ? 'their' : 'its'} place and size${r.hasValue ? ', its value did not change' : ''}; nothing else on the page was checked`);
+        const many = (r.parents >= 0 ? 1 : 0) + Math.max(0, r.parents) + Math.max(0, r.kids) > 1;
+        if (list)
+            parts.push(`${list} kept ${many ? 'their' : 'its'} place and size${r.hasValue ? ', its value did not change' : ''}; nothing else on the page was checked`);
+        else
+            parts.push('nothing else on the page was checked');
     }
     if (r.moving)
         parts.push(`still moving ${capMs}ms after the step settled`);

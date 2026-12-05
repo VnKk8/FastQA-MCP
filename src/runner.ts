@@ -138,7 +138,9 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
   };
   // what a target found only by a loose match turned out to be: said on the step's line (see Session.resolve)
   let took = '';
-  const resolve: Session['resolve'] = async (...a) => { const r = await session.resolve(...a); if (r.loose) took = r.loose; return r; };
+  // what a target was taken as when it is read as something other than a name (an element name): said on the line too
+  let taken = '';
+  const resolve: Session['resolve'] = async (...a) => { const r = await session.resolve(...a); if (r.loose) took = r.loose; if (r.taken) taken = ` (${r.taken})`; return r; };
   try {
     // `within` is a hard limit: a step that cannot honour it refuses it instead of ignoring it
     if (s.within && (!WITHIN_STEPS.test(s.do) || (/^(press|wait)$/.test(s.do) && !s.target))) throw new Error(`"within" is not supported by "${s.do}"${s.target ? '' : ' without a target'}`);
@@ -200,7 +202,14 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
         const menu = s.do === 'rightclick' ? r.loc.evaluate(menuInPage, timeout + 1000).catch(() => undefined) : undefined;
         // Playwright's own act, unless the control never holds still and stays over one spot: then it is acted on while it
         // moves, and the step says so (see moving.ts). A recording of that keeps the same code, for replay and export alike.
-        const moving = (await pointerAct(r.loc, s.do, timeout)).moving;
+        const { moving, over } = await pointerAct(r.loc, s.do, timeout);
+        // its own control, label or an element around it lay over it: the act went to that element, as a person's does
+        if (over) {
+          facts.push(over.how === 'control' ? `${ACTED[s.do]} the ${over.what} that lies over its label`
+            : over.how === 'label' ? `${ACTED[s.do]} the label that lies over its ${over.what}`
+            // an element around it took the act: said as where the act went, not as an act on the target
+            : `the ${({ dblclick: 'double click', rightclick: 'right-click' } as Record<string, string>)[s.do] ?? s.do} went to the element around it (${over.what}), which lies over it`);
+        }
         if (moving) {
           facts.push(`${ACTED[s.do]} while it was moving (${moving.endless ? `an animation that never ends moves it about ${moving.px}px`
             : `it moves about ${moving.px}px and did not hold still in the ${timeout} ms the ${s.do} waited`})`);
@@ -213,7 +222,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
             : 'not seen whether the page handled it';
         }
         const act = s.do === 'rightclick' ? "click({ button: 'right' })" : `${s.do}()`;
-        recorded = { ...s, target: r.record, frame: r.frame, ...keep(r), code: moving ? `await fq.act(${r.code}, ${q(s.do)}${s.timeout !== undefined ? `, ${timeout}` : ''});` : `await ${r.code}.${act};` };
+        recorded = { ...s, target: r.record, frame: r.frame, ...keep(r), code: moving || over ? `await fq.act(${r.code}, ${q(s.do)}${s.timeout !== undefined ? `, ${timeout}` : ''});` : `await ${r.code}.${act};` };
         break;
       }
       case 'swipe': {
@@ -373,6 +382,15 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
         break;
       }
       case 'expect_text': case 'expect_no_text': {
+        // A target and no value: plain text as the target is the text to look for on the whole page (agents write it so),
+        // and the line says it was read so. A ref or a selector names an element: then the value is what is missing.
+        let asText = '';
+        if ((s.value === undefined || s.value === '') && s.target?.trim()) {
+          const t = s.target.trim();
+          if (/^e\d+$/.test(t) || looksLikeSelector(t)) throw new Error(`"${s.do}" needs "value": the text to look for in ${q(t)}`);
+          s = { ...s, target: undefined, value: t };
+          asText = 'no value given: read as the text to look for';
+        }
         const text = need(s, 'value');
         const want = s.do === 'expect_text';
         if (!want) validPattern(text);
@@ -407,13 +425,16 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
           return !!hit === want;
         }, timeout);
         if (!ok && noBox) throw new Error(`no container shows ${q(s.within)}, so ${q(text)} could not be checked within it`);
-        if (!ok) throw new Error(want ? `text ${q(text)} not found${s.within ? ` within ${q(s.within)}` : ''}. Visible text starts: ${q(sample.slice(0, 300))}` : `text ${q(text)} is still present${s.within ? ` within ${q(s.within)}` : ''}`);
+        const read = asText ? ` (${asText})` : '';
+        if (!ok) throw new Error(want ? `text ${q(text)} not found${s.within ? ` within ${q(s.within)}` : ''}${read}. Visible text starts: ${q(sample.slice(0, 300))}` : `text ${q(text)} is still present${s.within ? ` within ${q(s.within)}` : ''}${read}`);
+        note = asText;
         const sc = Session.codePrefix(hitChain);
         // Playwright's getByText reads an element's text without the space a line break makes ("Shopping cart<br>(1)" is
         // "Shopping cart(1)"), where the step sees one: in the spec, white space in a plain value matches any white space
         // or none, so the spec finds what the step found
         const tx = isRe(text) || !/\s/.test(text.trim()) ? regexOrString(text) : `new RegExp(${q(escapeRe(oneSpace(text).trim()).replace(/ /g, '\\s*'))})`;
-        recorded = { ...s, frame: hitChain ?? (Array.isArray(s.frame) ? s.frame : undefined) };
+        recorded = { ...s, ...(asText && tmpl?.target ? { value: tmpl.target } : {}), frame: hitChain ?? (Array.isArray(s.frame) ? s.frame : undefined) };
+        if (asText) delete recorded.target;
         recorded.code = s.within && !s.target
           ? `// fastqa:unsupported ${s.do} ${q(text)} within ${q(s.within)} (container text check; enforced by fastqa replay only)`
           : want
@@ -635,12 +656,13 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
       default:
         throw new Error(`Unknown step "${s.do}". Valid: ${STEP_KINDS.join(', ')}`);
     }
-    if (recorded && tmpl?.value !== undefined && s.do !== 'dialog') recorded.value = tmpl.value;
-    return { ok: true, ms: Date.now() - t0, line: `✓ ${label}${tookPart(took)}${note ? ' — ' + note : ''} (${Date.now() - t0}ms)`, recorded, facts, after };
+    // a value read from the target (expect_text with no value) is kept as recorded above
+    if (recorded && tmpl?.value !== undefined && tmpl.value !== '' && s.do !== 'dialog') recorded.value = tmpl.value;
+    return { ok: true, ms: Date.now() - t0, line: `✓ ${label}${tookPart(took)}${taken}${note ? ' — ' + note : ''} (${Date.now() - t0}ms)`, recorded, facts, after };
   } catch (e: any) {
     const full = String(e?.message || e);
     const msg = full.split('\n')[0].replace(/^locator\.\w+: /, '');
-    return { ok: false, ms: Date.now() - t0, line: `✗ ${label}${tookPart(took)} — ${msg}`, facts: [...facts, ...await explain(full, s, target)] };
+    return { ok: false, ms: Date.now() - t0, line: `✗ ${label}${tookPart(took)}${taken} — ${msg}`, facts: [...facts, ...await explain(full, s, target)] };
   }
 }
 

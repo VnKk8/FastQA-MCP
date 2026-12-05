@@ -8,6 +8,7 @@ import { madeDir, removeMadeDirs } from './upload.js';
 import { probeInit, mergeProbes, type ProbeData } from './probe.js';
 import { watchMotion } from './motion.js';
 import { oneLine } from './util/text.js';
+import { looksLikeSelector } from './util/selector.js';
 import type { PermissionCheck } from './permissions.js';
 
 /** value: what expect_value reads, a field or a control with a state or a number (a checkbox, a switch, a progress bar) */
@@ -931,8 +932,8 @@ export class Session {
   /** Visible text across the page, its open shadow roots and all visible iframes, tagged by frame chain. */
   async deepTexts(): Promise<Array<{ chain: string[]; text: string }>> {
     const page = this.page!;
-    const out = [{ chain: [] as string[], text: await page.evaluate(deepTextInPage).catch(() => '') }];
-    for (const fr of await this.listFrames()) out.push({ chain: fr.chain, text: await fr.frame.evaluate(deepTextInPage).catch(() => '') });
+    const out = [{ chain: [] as string[], text: String(await page.evaluate(deepTextInPage, undefined).catch(() => '')) }];
+    for (const fr of await this.listFrames()) out.push({ chain: fr.chain, text: String(await fr.frame.evaluate(deepTextInPage, undefined).catch(() => '')) });
     return out;
   }
 
@@ -973,7 +974,7 @@ export class Session {
    *  - anything else         -> semantic: label / placeholder / role+name / text, chosen by intent
    */
   async resolve(target: string, intent: Intent, timeout = DEFAULT_TIMEOUT, frame?: string | string[], o: { within?: string; identity?: Identity } = {}):
-    Promise<{ loc: Locator; record: string; code: string; frame?: string[]; identity?: Identity; within?: string; warn?: string; loose?: string }> {
+    Promise<{ loc: Locator; record: string; code: string; frame?: string[]; identity?: Identity; within?: string; warn?: string; loose?: string; taken?: string }> {
     const t = target.trim();
     const strict = this.strictNow ?? this.cfg?.strictLocators ?? false;
     const fr = (c?: string[]) => (c && c.length ? c : undefined);
@@ -1010,7 +1011,9 @@ export class Session {
         const pre = Session.codePrefix(chain);
         const base = this.candidates(sc, t, intent);
         for (let k = 0; k < base.length; k++) {
-          if (/exact: true|getByTestId|page\.locator/.test(base[k][1]) !== exactPass) continue;
+          if (exactCand(base[k]) !== exactPass) continue;
+          // what the strategy that found it says of itself (an element name taken as the element)
+          const taken = base[k][2]?.note ? { taken: base[k][2]!.note } : {};
           const found = within ? this.inside(sc, pre, within, t, intent, k) : { loc: base[k][0], code: pre + base[k][1].slice(4), record: undefined };
           const v = found.loc.filter({ visible: true });
           const n = await v.count().catch((e) => this.lookupError(e, t, within, frame));
@@ -1063,10 +1066,10 @@ export class Session {
             // the exported code counts all matches of the strategy, hidden ones too
             const at = (await found.loc.count().catch(() => n)) === n ? seen.i
               : await loc.evaluate((el, all) => all.indexOf(el), await found.loc.elementHandles()).catch(() => seen.i);
-            return { loc, record: t, code: `${found.code}.nth(${at})`, frame: fr(chain), ...(found.record ? { within: found.record } : {}), warn: inViewLine(t, n, seen), ...(loose ? { loose: await loose(loc) } : {}) };
+            return { loc, record: t, code: `${found.code}.nth(${at})`, frame: fr(chain), ...(found.record ? { within: found.record } : {}), warn: inViewLine(t, n, seen), ...(loose ? { loose: await loose(loc) } : {}), ...taken };
           }
           const code = !raw ? `${found.code}.first()` : found.code;
-          return { loc: v.first(), record: t, code, frame: fr(chain), ...(found.record ? { within: found.record } : {}), ...(o.identity ? { identity: o.identity } : {}), ...(loose ? { loose: await loose(v.first()) } : {}) };
+          return { loc: v.first(), record: t, code, frame: fr(chain), ...(found.record ? { within: found.record } : {}), ...(o.identity ? { identity: o.identity } : {}), ...(loose ? { loose: await loose(v.first()) } : {}), ...taken };
         }
       }
       await sleep(100);
@@ -1178,7 +1181,8 @@ export class Session {
   async withinTexts(within: string, frame?: string | string[]): Promise<Array<{ chain: string[]; text: string }>> {
     const out: Array<{ chain: string[]; text: string }> = [];
     for (const chain of await this.scopesFor(frame)) {
-      const texts = await this.box(this.scope(chain), within).loc.allInnerTexts().catch((e) => { const bad = invalidSelector(e, within, ' in within'); if (bad) throw bad; return [] as string[]; });
+      // read as the whole page is read (deepTextInPage): a line in pieces is one text, two blocks never one word
+      const texts = await this.box(this.scope(chain), within).loc.evaluateAll(deepTextInPage).then((x) => x as string[]).catch((e) => { const bad = invalidSelector(e, within, ' in within'); if (bad) throw bad; return [] as string[]; });
       for (const text of texts) out.push({ chain, text });
     }
     return out;
@@ -1376,14 +1380,25 @@ export class Session {
     return `"${t}" matches ${n} elements and strict mode will not pick one. Use a ref: ${list}${more}`;
   }
 
-  private candidates(sc: Page | FrameLocator | Locator, t: string, intent: Intent): Array<[Locator, string]> {
+  /**
+   * The strategies a target is looked up by, in order: [locator, its code, exact (counts in the first pass; by default
+   * read from the code), note (said on the step's line when this strategy found it)]. Three forms besides a name are
+   * understood, each told from the target's text alone, so an ordinary target gets the same strategies as before and no
+   * extra lookup: a regular expression (/…/flags), a line copied from the listing (button "Products"), and one lowercase
+   * word that is an element name (main, some-widget), taken as that element only when nothing has it as its exact name.
+   */
+  private candidates(sc: Page | FrameLocator | Locator, t: string, intent: Intent): Cand[] {
     if (/^testid=/.test(t)) { const id = t.slice(7); return [[sc.getByTestId(id), `page.getByTestId(${JSON.stringify(id)})`]]; }
     if (/^(css=|xpath=|role=|text=|#|\[|\.|\/\/)/.test(t)) {
       const sel = t.replace(/^css=/, '');
       return [[sc.locator(sel), `page.locator(${JSON.stringify(sel)})`]];
     }
+    const re = regexTarget(t);
+    if (re) return regexCandidates(sc, re, intent);
     const s = JSON.stringify(t);
-    const c: Array<[Locator, string]> = [];
+    const c: Cand[] = [];
+    const line = listingLine(t);
+    const VALUE_ROLES = ['checkbox', 'radio', 'switch', 'progressbar', 'meter', 'slider', 'spinbutton'] as const;
     if (intent === 'fill' || intent === 'value') {
       c.push(
         [sc.getByLabel(t, { exact: true }), `page.getByLabel(${s}, { exact: true })`],
@@ -1392,7 +1407,8 @@ export class Session {
         [sc.getByRole('combobox', { name: t, exact: true }), `page.getByRole('combobox', { name: ${s}, exact: true })`],
       );
       // a control whose value is a state or a number, named by its text or label (a switch "Night mode", a progress bar)
-      if (intent === 'value') for (const r of ['checkbox', 'radio', 'switch', 'progressbar', 'meter', 'slider', 'spinbutton'] as const) c.push([sc.getByRole(r, { name: t, exact: true }), `page.getByRole('${r}', { name: ${s}, exact: true })`]);
+      if (intent === 'value') for (const r of VALUE_ROLES) c.push([sc.getByRole(r, { name: t, exact: true }), `page.getByRole('${r}', { name: ${s}, exact: true })`]);
+      if (line) c.push(this.lineCandidate(sc, line));
       c.push(
         [sc.getByLabel(t), `page.getByLabel(${s})`],
         [sc.getByPlaceholder(t), `page.getByPlaceholder(${s})`],
@@ -1405,10 +1421,29 @@ export class Session {
       // the snapshot names a control by its title before its text (<button title="Lift hours">Lift closed</button>), and
       // the accessible name is the text: the name the snapshot shows must find it too
       c.push([sc.getByTitle(t, { exact: true }), `page.getByTitle(${s}, { exact: true })`]);
+      // a line copied from the listing, then an element name: after every exact match of the whole target, before any loose one
+      if (line) c.push(this.lineCandidate(sc, line));
+      if (ELEMENT_NAME.test(t) && (t.includes('-') || STRUCTURAL.has(t))) {
+        c.push([sc.locator(t), `page.locator(${s})`, { exact: true, note: `taken as the <${t}> element: nothing has that name` }]);
+      }
       for (const r of ['button', 'link'] as const) c.push([sc.getByRole(r, { name: t }), `page.getByRole('${r}', { name: ${s} })`]);
       c.push([sc.getByText(t), `page.getByText(${s})`]);
     }
     return c;
+  }
+
+  /** A listing line's control: by role and exact name (a name the listing cut with "…" by its start), or by its text. */
+  private lineCandidate(sc: Page | FrameLocator | Locator, l: { role: string; name: string }): Cand {
+    const q = JSON.stringify;
+    const clipped = l.name.endsWith('…');
+    const name = clipped ? l.name.slice(0, -1) : l.name;
+    const ex = clipped ? '' : ', exact: true';
+    const h = /^h([1-6])$/.exec(l.role);
+    if (h) return [sc.getByRole('heading', { name, level: Number(h[1]), exact: !clipped }), `page.getByRole('heading', { name: ${q(name)}, level: ${h[1]}${ex} })`];
+    if (l.role === 'file') return [sc.getByLabel(name, { exact: !clipped }).and(this.page!.locator('input[type=file]')), `page.getByLabel(${q(name)}${clipped ? '' : ', { exact: true }'}).and(page.locator("input[type=file]"))`];
+    if (LINE_ROLES.has(l.role)) return [sc.getByRole(l.role as any, { name, exact: !clipped }), `page.getByRole('${l.role}', { name: ${q(name)}${ex} })`];
+    // a status, an alert, a dialog or a control without a role of its own is listed with its text
+    return [sc.getByText(name, { exact: !clipped }), `page.getByText(${q(name)}${clipped ? '' : ', { exact: true }'})`];
   }
 
   /**
@@ -1449,6 +1484,55 @@ export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Targets written as Playwright selectors (raw), as opposed to the text of a control (semantic). */
 const RAW_SELECTOR = /^(testid=|css=|xpath=|role=|text=|#|\[|\.|\/\/)/;
+
+/** A lookup strategy: locator, its code, and, when the code alone does not say it, whether it is exact; a note for the step's line. */
+type Cand = [Locator, string, { exact?: boolean; note?: string }?];
+/** Whether a strategy counts as an exact match (the first pass of Session.resolve). */
+const exactCand = (c: Cand) => c[2]?.exact ?? /exact: true|getByTestId|page\.locator/.test(c[1]);
+
+/**
+ * A target written as a regular expression, /…/flags (// starts XPath). Undefined for any other target. A pattern that
+ * is not valid is a final error: it can never match, and waiting for it would end in a false "not found".
+ */
+function regexTarget(t: string): RegExp | undefined {
+  const m = /^\/(?!\/)([\s\S]+)\/([dgimsuyv]*)$/.exec(t);
+  if (!m) return undefined;
+  try { return new RegExp(m[1], m[2].replace(/[gy]/g, '')); }
+  catch (e) {
+    throw new TargetResolutionError(`target ${JSON.stringify(t)} is not a valid regular expression (${String((e as Error).message).replace(/^Invalid regular expression: /, '')}). Fix it, or write the text without the surrounding slashes`);
+  }
+}
+/** A regular expression matched against the same names and texts a plain target is matched against; every one counts as asked for. */
+function regexCandidates(sc: Page | FrameLocator | Locator, re: RegExp, intent: Intent): Cand[] {
+  const r = String(re); const c: Cand[] = []; const ex = { exact: true };
+  const role = (x: string) => c.push([sc.getByRole(x as any, { name: re }), `page.getByRole('${x}', { name: ${r} })`, ex]);
+  if (intent === 'fill' || intent === 'value') {
+    c.push([sc.getByLabel(re), `page.getByLabel(${r})`, ex], [sc.getByPlaceholder(re), `page.getByPlaceholder(${r})`, ex]);
+    for (const x of ['textbox', 'combobox', ...(intent === 'value' ? ['checkbox', 'radio', 'switch', 'progressbar', 'meter', 'slider', 'spinbutton'] : [])]) role(x);
+  } else {
+    for (const x of ['button', 'link', 'tab', 'menuitem', 'checkbox', 'radio', 'switch', 'option', 'combobox']) role(x);
+    c.push([sc.getByLabel(re), `page.getByLabel(${r})`, ex], [sc.getByText(re), `page.getByText(${r})`, ex], [sc.getByTitle(re), `page.getByTitle(${r})`, ex]);
+  }
+  return c;
+}
+/** Roles a listing line can name that a role locator finds by name. */
+const LINE_ROLES = new Set(['button', 'link', 'textbox', 'searchbox', 'checkbox', 'radio', 'switch', 'combobox', 'listbox', 'option', 'slider', 'spinbutton', 'tab', 'menuitem', 'heading']);
+/** Words the listing begins a line with besides those roles: a heading level, a message, a file input. */
+const LINE_WORDS = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'status', 'alert', 'dialog', 'file']);
+/**
+ * A line copied from the listing: `button "Products"`, also with its ref in front (`e12 button "Products"`) and what
+ * the listing prints after the name (`[expanded]`, `="value"`). The first word must be one the listing uses: a role, or
+ * the tag a control without a role of its own is listed by. Undefined for any other target.
+ */
+function listingLine(t: string): { role: string; name: string } | undefined {
+  const m = /^(?:e\d+\s+)?([a-z][a-z0-9]*(?:-[a-z0-9]+)*)\s+"((?:[^"\\]|\\.)+)"(?:\s[\s\S]*)?$/.exec(t);
+  if (!m || !(LINE_ROLES.has(m[1]) || LINE_WORDS.has(m[1]) || looksLikeSelector(m[1]))) return undefined;
+  try { return { role: m[1], name: JSON.parse(`"${m[2]}"`) }; } catch { return undefined; }
+}
+/** One lowercase word that can be an element name. */
+const ELEMENT_NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+/** Element names that mark a part of the page, taken as the element when nothing has the word as its name. Custom element names (with a hyphen) are too. */
+const STRUCTURAL = new Set(['main', 'nav', 'header', 'footer', 'aside', 'section', 'article', 'form', 'table', 'dialog', 'body', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
 /** Roles a role locator understands (the snapshot's own "file" is not one). */
 const ARIA_ROLES = new Set(['button', 'link', 'textbox', 'searchbox', 'checkbox', 'radio', 'switch', 'combobox', 'listbox', 'option', 'slider', 'spinbutton', 'tab', 'menuitem', 'heading', 'dialog']);
 /** A recorded selector that only says where an element was (nth-of-type path), not what it is. */
@@ -1486,7 +1570,15 @@ function nameInPage(el: Element): string {
   const role = el.getAttribute('role') || (tag === 'input' ? (/^(checkbox|radio)$/.test(type) ? type : pressable ? 'button' : type === 'range' ? 'slider' : type === 'number' ? 'spinbutton' : 'textbox') : implicit[tag]) || 'text';
   const by = (el.getAttribute('aria-labelledby') || '').split(/\s+/).map((id) => el.ownerDocument.getElementById(id)?.textContent || '').join(' ').trim();
   const field = /^(input|textarea|select)$/.test(tag) && !pressable;
-  const name = el.getAttribute('aria-label') || by || (field ? e.labels?.[0]?.textContent || el.getAttribute('placeholder') : pressable ? e.value : e.innerText) || el.getAttribute('title') || el.getAttribute('alt') || '';
+  // text in the flat tree: a label that comes through a slot (<button><slot></slot></button>) is not in innerText
+  const flat = (n: Node): string => {
+    if (n.nodeType === 3) return n.textContent || '';
+    if (n.nodeType !== 1 || /^(SCRIPT|STYLE|TEMPLATE)$/.test((n as Element).tagName)) return '';
+    const x = n as Element; const slot = x.tagName === 'SLOT' ? (x as HTMLSlotElement).assignedNodes() : [];
+    return Array.from(x.shadowRoot ? x.shadowRoot.childNodes : slot.length ? slot : x.childNodes, flat).join('');
+  };
+  const text = field || pressable ? '' : e.innerText || flat(el);
+  const name = el.getAttribute('aria-label') || by || (field ? e.labels?.[0]?.textContent || el.getAttribute('placeholder') : pressable ? e.value : text) || el.getAttribute('title') || el.getAttribute('alt') || '';
   const n = String(name).replace(/\s+/g, ' ').trim();
   return `${role} ${JSON.stringify(n.length > 40 ? n.slice(0, 39) + '…' : n)}`;
 }

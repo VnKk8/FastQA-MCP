@@ -24,6 +24,72 @@ export function snapshotInPage(opts) {
         const r = el.getBoundingClientRect();
         return r.width > 0 && r.height > 0;
     };
+    /**
+     * Text as a person reads it: the reader of deepTextInPage (kept the same: each function runs serialized on its own),
+     * with a limit. max: stop once that many characters are read. own: only the element's own text nodes (its child
+     * elements are boundaries, not read), without the visibility check, which the caller makes for the element.
+     */
+    const readText = (start, max = Infinity, own = false) => {
+        let out = '';
+        const pend = [];
+        let lastEl = null;
+        let lastShown = false;
+        const shown = (el) => {
+            if (el !== lastEl) {
+                const e = el;
+                lastEl = el;
+                lastShown = !e?.checkVisibility || e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+            }
+            return lastShown;
+        };
+        const block = (el) => {
+            if (el.tagName === 'BR')
+                return true;
+            const d = getComputedStyle(el).display;
+            return !(d.startsWith('inline') || d.startsWith('ruby') || d === 'contents' || d === 'none');
+        };
+        const add = (t) => {
+            // white space collapsed as it is read, so that `max` counts what the reader gets
+            t = t.replace(/\s+/g, ' ');
+            if (t[0] === ' ' && (!out || out.endsWith(' ')))
+                t = t.slice(1);
+            if (!t)
+                return;
+            if (out && pend.length && !out.endsWith(' ') && t[0] !== ' ' && (pend.length > 32 || pend.some(block)))
+                out += ' ';
+            pend.length = 0;
+            out += t;
+        };
+        const walk = (node) => {
+            const el = node.nodeType === 1 ? node : null;
+            const sr = own ? null : el?.shadowRoot;
+            const assigned = !sr && el?.tagName === 'SLOT' ? el.assignedNodes() : undefined;
+            const kids = sr ? sr.childNodes : assigned?.length ? assigned : node.childNodes;
+            for (let i = 0; i < kids.length && out.length <= max; i++) {
+                const child = kids[i];
+                if (child.nodeType === 3) {
+                    const t = child.textContent || '';
+                    if (t && (own || shown(child.parentElement ?? (child.parentNode?.host ?? null))))
+                        add(t);
+                }
+                else if (child.nodeType === 1) {
+                    const c = child;
+                    const tag = c.tagName;
+                    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE')
+                        continue;
+                    if (pend.length <= 32)
+                        pend.push(c);
+                    if (own || tag === 'INPUT' || tag === 'TEXTAREA')
+                        continue;
+                    walk(c);
+                    if (pend.length <= 32)
+                        pend.push(c);
+                }
+            }
+        };
+        walk(start);
+        return out.replace(/\s+/g, ' ').trim();
+    };
     const roleOf = (el) => {
         const explicit = el.getAttribute('role');
         if (explicit)
@@ -101,6 +167,11 @@ export function snapshotInPage(opts) {
         const txt = el.innerText || el.textContent || '';
         if (txt.trim())
             return clip(txt);
+        // a label that comes through a slot (<button><slot></slot></button> in a web component): innerText and textContent
+        // of the button are empty, the text a person reads is the slot's
+        const slotted = readText(el, 80);
+        if (slotted)
+            return clip(slotted);
         if (img)
             return clip(img.getAttribute('alt') || '');
         return '';
@@ -238,22 +309,27 @@ export function snapshotInPage(opts) {
         throw new Error('the document has no body yet: the page is still navigating');
     // A root that matches nothing (or is not a selector) is said to the caller: listing the whole page in its place
     // would pass for the part that was asked for.
-    let found = document.body;
+    // A root selector lists every element it matches, in document order, each with what is inside it; one that lies in an
+    // earlier match is in that one's listing already. Each root is listed itself as well: a heading or a status line has
+    // nothing inside it, and a root such as "h1" would otherwise list nothing.
+    let roots = [document.body];
     let rootProblem;
     if (opts.root) {
         try {
-            found = document.querySelector(opts.root);
-            if (!found)
+            roots = [];
+            for (const m of Array.from(document.querySelectorAll(opts.root)))
+                if (!roots.length || !roots[roots.length - 1].contains(m))
+                    roots.push(m);
+            if (!roots.length)
                 rootProblem = 'missing';
         }
         catch {
-            found = null;
+            roots = [];
             rootProblem = 'invalid';
         }
     }
-    if (!found)
+    if (!roots.length)
         return { items: [], truncated: false, url: location.href, title: document.title, maxRef: w.__fq.n, page: { forms: 0, fields: 0, required: 0, captcha: false }, texts: [], rootProblem };
-    const root = found;
     const items = [];
     const seenText = new Set();
     let truncated = false;
@@ -270,9 +346,13 @@ export function snapshotInPage(opts) {
             walk(child);
         }
     };
-    walk(root);
-    if (root.shadowRoot)
-        walk(root.shadowRoot);
+    for (const root of roots) {
+        if (opts.root)
+            all.push(root);
+        walk(root);
+        if (root.shadowRoot)
+            walk(root.shadowRoot);
+    }
     // A control without a native tag or a role of its own: an <a> without href (the page numbers of a pagination), an
     // element with an onclick attribute, one that takes focus. A cheap selector finds the candidates; the computed style
     // is read for these few only, never for every element.
@@ -404,11 +484,8 @@ export function snapshotInPage(opts) {
                 break;
             if (!el.matches(BLOCKS))
                 continue;
-            let own = '';
-            for (const n of Array.from(el.childNodes))
-                if (n.nodeType === 3)
-                    own += ' ' + (n.textContent || '');
-            own = own.replace(/\s+/g, ' ').trim();
+            // read as a person reads the line (readText): "Total: <b>$</b>46" is one piece, two blocks are never one word
+            const own = readText(el, 200, true);
             if (own.length < 2)
                 continue;
             scanned++;
@@ -424,7 +501,7 @@ export function snapshotInPage(opts) {
                 if (covered.has(row))
                     continue;
                 covered.add(row);
-                const cells = Array.from(row.children).filter((c) => visible(c)).map((c) => clip(c.textContent || '', 60)).filter(Boolean);
+                const cells = Array.from(row.children).filter((c) => visible(c)).map((c) => clip(readText(c, 61), 60)).filter(Boolean);
                 const line = cells.join(' ');
                 if (line.length <= 120)
                     say(line);
@@ -433,7 +510,7 @@ export function snapshotInPage(opts) {
                         say(c);
                 continue;
             }
-            const whole = (el.textContent || '').replace(/\s+/g, ' ').trim();
+            const whole = readText(el, 201);
             // a container with a stray word of its own does not speak for everything below it
             if (whole.length <= 200) {
                 covered.add(el);
@@ -697,32 +774,78 @@ export function domSettleInPage(args) {
         setTimeout(() => done(false), args.maxMs);
     });
 }
-// Visible text of the page including open shadow roots (innerText does not cross shadow boundaries).
-export function deepTextInPage() {
-    const out = [];
-    const skip = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
-    const walk = (node) => {
-        for (const child of Array.from(node.childNodes)) {
-            if (child.nodeType === 3) {
-                const p = child.parentElement;
-                const t = (child.textContent || '').trim();
-                if (t && (!p?.checkVisibility || p.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })))
-                    out.push(t);
+/**
+ * Visible text as a person reads it, including open shadow roots in the order they are drawn (the flat tree: a host's
+ * shadow root, and what its slots show), which innerText does not give. Pieces of one line (inline elements, text nodes
+ * side by side, as frameworks render "$" and "12.50") join with exactly the white space the page has between them;
+ * a boundary between blocks, a <br>, table cells, list items, flex and grid items is a space. Visible text only (the
+ * element's checkVisibility with opacity); no script, style or template, no value of an input or textarea. Any run of
+ * white space is one space.
+ * Cheap: an element's display is read only where two pieces of text meet with no white space between them (most
+ * boundaries have some), and visibility once per element that holds text.
+ * Without an argument: the whole page. With elements (evaluateAll): the text of each.
+ */
+export function deepTextInPage(els) {
+    const read = (start) => {
+        let out = '';
+        /** elements entered or left since the last text: a boundary between two pieces if one of them is not inline */
+        const pend = [];
+        let lastEl = null;
+        let lastShown = false;
+        const shown = (el) => {
+            if (el !== lastEl) {
+                const e = el;
+                lastEl = el;
+                lastShown = !e?.checkVisibility || e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
             }
-            else if (child.nodeType === 1) {
-                const el = child;
-                if (skip.has(el.tagName))
-                    continue;
-                if (el.shadowRoot)
-                    walk(el.shadowRoot);
-                if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')
-                    continue;
-                walk(el);
+            return lastShown;
+        };
+        const block = (el) => {
+            if (el.tagName === 'BR')
+                return true;
+            const d = getComputedStyle(el).display;
+            return !(d.startsWith('inline') || d.startsWith('ruby') || d === 'contents' || d === 'none');
+        };
+        const add = (t) => {
+            if (out && pend.length && !/\s$/.test(out) && !/^\s/.test(t) && (pend.length > 32 || pend.some(block)))
+                out += ' ';
+            pend.length = 0;
+            out += t;
+        };
+        const walk = (node) => {
+            const el = node.nodeType === 1 ? node : null;
+            // the flat tree: a host's shadow root in place of its children; a slot's assigned nodes, or its own content
+            const sr = el?.shadowRoot;
+            const assigned = !sr && el?.tagName === 'SLOT' ? el.assignedNodes() : undefined;
+            const kids = sr ? sr.childNodes : assigned?.length ? assigned : node.childNodes;
+            for (let i = 0; i < kids.length; i++) {
+                const child = kids[i];
+                if (child.nodeType === 3) {
+                    const t = child.textContent || '';
+                    if (t && shown(child.parentElement ?? (child.parentNode?.host ?? null)))
+                        add(t);
+                }
+                else if (child.nodeType === 1) {
+                    const c = child;
+                    const tag = c.tagName;
+                    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE')
+                        continue;
+                    if (pend.length <= 32)
+                        pend.push(c);
+                    if (tag === 'INPUT' || tag === 'TEXTAREA')
+                        continue;
+                    walk(c);
+                    if (pend.length <= 32)
+                        pend.push(c);
+                }
             }
-        }
+        };
+        walk(start);
+        return out.replace(/\s+/g, ' ').trim();
     };
-    walk(document.body || document.documentElement);
-    return out.join(' ').replace(/\s+/g, ' ');
+    if (els)
+        return els.map((e) => read(e));
+    return read(document.body || document.documentElement);
 }
 // Runs on an <iframe> element in its parent document: a stable selector + human label for it.
 export function iframeInfoInPage(el) {

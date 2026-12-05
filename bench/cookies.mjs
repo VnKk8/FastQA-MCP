@@ -43,6 +43,16 @@ const { has, lacks, check, done } = suite('cookies');
   out = await open('/cookies/shadow', 'reject');
   has('banner inside shadow DOM: reject', out, 'consent: rejected', 'clicked "Deny"');
 
+  out = await open('/cookies/slotted', 'reject');
+  has('banner of web components, label through a slot (nested shadow roots): reject', out, 'consent: rejected', 'clicked "Reject all"');
+  out = await open('/cookies/slotted', 'accept');
+  has('banner of web components, label through a slot: accept', out, 'consent: accepted', 'clicked "Accept all"');
+  out = await open('/cookies/slotted?delay=0');
+  has('banner of web components: its buttons are listed with their names', out, /e\d+ button "Reject all"/, /e\d+ button "Settings"/, /e\d+ button "Accept all"/);
+  lacks('…never as a button without a name', out, /e\d+ button\n/);
+  out = await s.call('act', { steps: [{ do: 'click', target: 'reject all' }, { do: 'expect_text', value: 'consent: rejected' }] });
+  has('banner of web components: a loose match says the name of what it took', out, /^PASSED 2\/2/, '→ button "Reject all" (not an exact match)');
+
   out = await open('/cookies/overlay', 'accept');
   has('a nearly transparent input over a label: accept, reported with the label people see', out, 'consent: accepted', 'clicked "Akzeptieren"');
   out = await open('/cookies/overlay', 'reject');
