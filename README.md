@@ -385,6 +385,7 @@ Environment variables in the client's `env` / `environment` block. All optional.
 | `FASTQA_VIEWPORT` | `1280x800` | Browser window size. |
 | `FASTQA_COOKIES` | `keep` | `accept` or `reject` answers the cookie banner on every `open`. |
 | `FASTQA_MAX_LINES` | `250` | Most snapshot lines per result. |
+| `FASTQA_AUTO_LINES` | `100` | `open` and `act` list a page of more lines than this by what is on the screen. `off` lists up to `FASTQA_MAX_LINES`. |
 | `FASTQA_FOLD` | on | `off` lists a page in full. By default `act` folds the lines it showed earlier in the session (header, sidebar, footer) into one line. |
 | `FASTQA_SCREENSHOT_SCALE` | on | `off` returns page screenshots at full size. By default they are scaled down to a pixel budget; an element screenshot is never scaled. |
 | `FASTQA_DIR` | `.fastqa` | Where flows, reports, screenshots and `config.json` live. |

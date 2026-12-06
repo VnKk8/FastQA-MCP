@@ -90,10 +90,12 @@ export interface SessionEvent {
 export class AmbiguousTargetError extends Error {}
 
 /** The match that was taken in place of the first one: its place among the matches, how many are in view, and the names. */
-export interface InView { i: number; inView: number; name: string; first: string }
+/** i: -1 when none is in view. off: none is, and the first lies outside the page's edges: `i` is the first a person reaches by scrolling. */
+export interface InView { i: number; inView: number; name: string; first: string; off?: true; /** the first lies outside because it is fixed above or left of the screen */ offFixed?: true }
 
 /** The line a step gets when its target matched several elements and the one in view was taken, not the first. */
 export function inViewLine(target: string, n: number, s: InView): string {
+  if (s.off) return `${JSON.stringify(target)} matches ${n} elements: took the first that scrolling brings into view (the first in the page lies outside ${s.offFixed ? "the screen's edges now, fixed to it" : 'its edges, where no scrolling shows it'})`;
   const q = (x: string) => JSON.stringify(oneLine(x, 40));
   const named = !!s.name && !!s.first && s.name !== s.first;
   return `${JSON.stringify(target)} matches ${n} elements: took ${named ? `${q(s.name)}, ` : ''}the ${s.inView === 1 ? 'only one' : `first of the ${s.inView}`} in view ` +
@@ -177,10 +179,70 @@ function seekPattern(seek: string): { re?: string; flags?: string; text?: string
   if (!text) throw new SeekError('seek needs the text to look for, or a /regular expression/');
   return { text };
 }
+/**
+ * Runs in the page (serialized), for one element or a list of them: for each, whether it lies where no scrolling by a
+ * person brings it onto the screen: wholly above the top of the page or wholly left of its left edge (a closed menu or
+ * drawer moved away by a transform or an offset, a bar kept above the page, a skip link), and how far its outer edge is
+ * from the page's (`by`, px). Playwright calls such an element visible, because it has a box.
+ * Not: a native field, which a page parks there and works through its label; an element in a scroller that is scrolled
+ * or can scroll and whose own box is on the page (a slide that was scrolled away comes back); a page that is not read
+ * left to right and top to bottom, where the page itself may scroll that way. A box fixed to the screen (position
+ * fixed, or inside such a box) does not move when the page scrolls: for it the screen's edges decide (`fixed`). The
+ * listing has the same test (snapshotInPage, `offPage`): each function runs serialized on its own.
+ */
+export function offPageInPage(x: Element | Element[]): Array<{ side: 'above' | 'left'; by: number; fixed?: true } | null> {
+  const root = document.documentElement; const body = document.body;
+  const plain = (e: Element | null) => { if (!e) return true; const c = getComputedStyle(e); return c.direction === 'ltr' && /^horizontal/.test(c.writingMode || 'horizontal-tb'); };
+  const flow = plain(root) && plain(body);
+  // the body's overflow is the viewport's while the root element has none of its own: the body is no scroller then
+  const rc = getComputedStyle(root);
+  const bodyScrolls = rc.overflowX !== 'visible' || rc.overflowY !== 'visible';
+  const up = (e: Element): Element | null => e.parentElement ?? ((e.getRootNode() as ShadowRoot).host ?? null);
+  // fixed to the screen: along its offset parents, one whose own is none (no style read for the others)
+  const pinned = (el: Element): boolean => {
+    let e: Element | null = el;
+    while (e && !(e instanceof HTMLElement)) e = up(e);
+    while (e && e !== body && e !== root) {
+      const op: Element | null = (e as HTMLElement).offsetParent;
+      if (!op) return getComputedStyle(e).position === 'fixed';
+      e = op;
+    }
+    return false;
+  };
+  // where the document begins: the top and left of its root boxes (a page that locks its scrolling while a drawer is
+  // open fixes its body, moved up by the scroll position: what lies above that position is still the page)
+  let origin: { top: number; left: number } | undefined;
+  const one = (el: Element): { side: 'above' | 'left'; by: number; fixed?: true } | null => {
+    const r = el.getBoundingClientRect();
+    if (r.bottom > 0 && r.right > 0) return null;
+    const fixed = pinned(el);
+    if (!origin) { const a = root.getBoundingClientRect(); const b = body ? body.getBoundingClientRect() : a; origin = { top: Math.min(a.top, b.top), left: Math.min(a.left, b.left) }; }
+    const dy = fixed ? 0 : -origin.top; const dx = fixed ? 0 : -origin.left;
+    const above = r.bottom + dy <= 0; const left = r.right + dx <= 0;
+    if ((!above && !left) || !flow || (!r.width && !r.height) || /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) return null;
+    for (let p = up(el); p && p !== root; p = up(p)) {
+      if (p === body && !bodyScrolls) continue;
+      const c = getComputedStyle(p);
+      if (c.overflowX === 'visible' && c.overflowY === 'visible') continue;
+      const b = p.getBoundingClientRect();
+      if (b.bottom - origin.top <= 0 || b.right - origin.left <= 0) continue; // the box that would show it lies outside as well
+      if (p.scrollTop || p.scrollLeft || p.scrollHeight > p.clientHeight + 1 || p.scrollWidth > p.clientWidth + 1) return null;
+    }
+    const f = fixed ? { fixed: true as const } : {};
+    return above ? { side: 'above', by: Math.round(-(r.top + dy)), ...f } : { side: 'left', by: Math.round(-(r.left + dx)), ...f };
+  };
+  return (Array.isArray(x) ? x : [x]).map(one);
+}
+
 /** What a listing of the screen leaves out: lines and frames outside the screen, and the headings they stand under. */
-export interface Outside { outside: number; frames: number; under: string[]; more: number }
-/** A listing compared with the previous one of the same page (Session.diff). */
-export interface Diff { added: string[]; removed: string[]; stood: boolean[]; order?: { from: number; to: number } }
+export interface Outside { outside: number; frames: number; under: string[]; more: number; /** lines on the screen that are not listed */ cut?: number; /** frames on the screen that are not listed */ cutFrames?: number; /** what lies on top and was listed after that cut: "dialog", "frame" */ top?: string[] }
+/**
+ * A listing compared with the previous one of the same page. `pastOn`: lines of the previous listing whose elements are
+ * still shown, past the cut of this one. `past`: lines of the previous listing that the cut of this one may have left
+ * out (known by their text only: a frame's lines), not known to be gone. `back`: lines of this one whose elements lay
+ * past the cut of the previous one, not said to be new; they count as having stood.
+ */
+export interface Diff { added: string[]; removed: string[]; stood: boolean[]; order?: { from: number; to: number }; past?: number; pastOn?: number; back?: number }
 /** A snapshot line without its ref and indentation: what stays the same when a page repeats an element. */
 const lineKey = (l: string) => l.replace(/^\s*(e\d+ )?/, '');
 /** The colour of the boxes that cover masked elements in screenshots. Neutral on purpose: Playwright's default (#FF00FF) reads as a styling bug of the page. */
@@ -202,6 +264,19 @@ export class Session {
   page?: Page;
   /** last snapshot lines (for diffs) and ref -> selector hints (for stale refs + recording) */
   lastLines: string[] = [];
+  /** whether lastLines was cut at the line limit: what stood past it is not known */
+  lastCut = false;
+  /** per line of lastLines: listed after the cut, as part of what lies on top (a dialog, a frame over the screen) */
+  lastTop: boolean[] = [];
+  /** how many of lastLines are the page's own (not its frames'): the lines a later listing's `fate` speaks of */
+  lastMain = 0;
+  /** The listing the next one is compared with (open, act, snapshot of the page). */
+  remember(snap: { items: SnapItem[]; truncated: boolean; main?: number }) {
+    this.lastLines = snap.items.map((i) => i.line);
+    this.lastCut = snap.truncated;
+    this.lastTop = snap.items.map((i) => !!i.top);
+    this.lastMain = snap.main ?? 0;
+  }
   /** When this session opened its first page. Act results say the time since, so a time-boxed test can keep to its budget: the agent has no clock of its own. */
   firstOpenAt?: number;
   hints = new Map<string, { hint: string; code?: string; frame?: string[]; gen?: number; id?: Identity; dup?: number }>();
@@ -545,7 +620,7 @@ export class Session {
       await (maxMs === undefined ? closing : within(closing, maxMs));
     }
     this.context = undefined; this.page = undefined; this.inflight = 0; this.pending.clear(); this.loading.clear();
-    this.lastLines = []; this.hints.clear(); this.consentAsked.clear(); this.events = []; this.leftTo = undefined;
+    this.lastLines = []; this.lastCut = false; this.lastTop = []; this.lastMain = 0; this.hints.clear(); this.consentAsked.clear(); this.events = []; this.leftTo = undefined;
     this.dialogArm = undefined; // an armed prompt answer lives no longer than its context
     await removeMadeDirs(this.madeDirs.splice(0));
   }
@@ -679,14 +754,16 @@ export class Session {
   /**
    * The page as a listing. `o.screen` (the automatic listing of open and act): on a page that the cut shortens, also the
    * lines on the screen now (`screen`), with the frames on the screen; a page that fits is listed as without it.
+   * `o.over`: the screen part is read for a page of more lines than this, and holds at most this many (`items` is still
+   * the page up to `max`, which a diff is made from).
    */
-  async snapshot(mode: 'interactive' | 'full' = 'interactive', root?: string, max = Number(env.FASTQA_MAX_LINES || 250), o: { screen?: boolean } = {}) {
+  async snapshot(mode: 'interactive' | 'full' = 'interactive', root?: string, max = Number(env.FASTQA_MAX_LINES || 250), o: { screen?: boolean; over?: number; mark?: boolean } = {}) {
     const page = this.page!;
     // what lies on top of a long page (an open dialog, a frame over the middle of the screen) is listed after the cut too
     let extra = root ? 0 : ON_TOP_LINES;
     let res: Awaited<ReturnType<typeof snapshotInPage>> | undefined;
     for (let i = 0; i < 3 && !res; i++) {
-      try { res = await page.evaluate(snapshotInPage, { mode, root, max, base: this.refBase, extra, ...(o.screen && !root ? { screen: true } : {}) }); }
+      try { res = await page.evaluate(snapshotInPage, { mode, root, max, base: this.refBase, extra, ...(o.mark && !root ? { mark: true } : {}), ...(o.screen && !root ? { screen: true, ...(o.over && o.over < max ? { screenOver: o.over } : {}) } : {}) }); }
       catch (e) { if (!/context was destroyed|navigat/i.test(String(e))) throw e; await page.waitForLoadState('domcontentloaded').catch(() => {}); }
     }
     if (!res) throw new Error('Page kept navigating; could not take a snapshot');
@@ -697,21 +774,27 @@ export class Session {
     let truncated = res.truncated;
     const top: string[] = res.onTop ? ['dialog'] : [];
     extra -= res.onTop ?? 0;
-    const screen = res.screen ? { ...res.screen, items: [...res.screen.items], frames: 0 } : undefined;
+    const screen = res.screen ? { ...res.screen, items: [...res.screen.items], frames: 0, cutFrames: 0, top: res.screen.top ? ['dialog'] : [] } : undefined;
+    // the lines a frame on top may still take in a screen's listing that has no room left (a dialog on top took some)
+    let screenExtra = ON_TOP_LINES - (res.screen?.top ?? 0);
+    const cap = o.over && o.over < max ? o.over : max;
     // iframes (same- and cross-origin): each visible frame gets its own indented block
     if (!root) {
       /** the frame over the middle of the screen, looked up once the listing is cut (undefined: none) */
       let onTop: string | undefined | null = null;
-      const block = (into: SnapItem[], fr: { chain: string[]; label: string }, r: Awaited<ReturnType<typeof snapshotInPage>>) => {
+      // top: a frame listed after the cut, as what lies on top: compared with the previous listing as itself (Session.diff)
+      const block = (into: SnapItem[], fr: { chain: string[]; label: string }, r: Awaited<ReturnType<typeof snapshotInPage>>, top = false, seen?: 0 | 1) => {
         const indent = '  '.repeat(fr.chain.length);
-        into.push({ line: `${'  '.repeat(fr.chain.length - 1)}frame ${JSON.stringify(fr.label)} [${fr.chain[fr.chain.length - 1]}]` });
-        for (const it of r.items) into.push({ ...it, line: indent + it.line, frame: fr.chain });
+        const t = top ? { top: true as const } : seen !== undefined ? { seen } : {};
+        into.push({ line: `${'  '.repeat(fr.chain.length - 1)}frame ${JSON.stringify(fr.label)} [${fr.chain[fr.chain.length - 1]}]`, ...t });
+        for (const it of r.items) into.push({ ...it, line: indent + it.line, frame: fr.chain, ...t });
       };
       for (const fr of await this.listFrames()) {
         // the screen's listing: a frame on the screen, while there is room; one outside it is counted
-        let mine = -1;
+        let mine = -1; let onScreen = false;
         if (screen) {
-          if (await this.frameOnScreen(fr.frame)) mine = max - screen.items.length - 1;
+          onScreen = await this.frameOnScreen(fr.frame);
+          if (onScreen) mine = cap - screen.items.length - 1;
           else screen.frames++;
         }
         let budget = max - items.length;
@@ -727,26 +810,51 @@ export class Session {
           }
         }
         try {
+          let got: Awaited<ReturnType<typeof snapshotInPage>> | undefined;
           if (listed) {
             const r = await fr.frame.evaluate(snapshotInPage, { mode, max: budget, base: this.refBase });
+            got = r;
             this.refBase = Math.max(this.refBase, r.maxRef);
-            block(items, fr, r);
+            // after a cut listing a frame's lines are new when its element was not in the page then (a payment form that
+            // came in), and came back within the cut when it was. One evaluation, only then.
+            block(items, fr, r, over, o.mark && this.lastCut && !over && fr.chain.length === 1 ? await this.frameWas(fr.frame) : undefined);
             for (const t of r.texts) if (texts.length < 400 && !texts.includes(t)) texts.push(t);
             truncated ||= r.truncated;
             if (over) { extra -= 1 + r.items.length; if (!top.includes('frame')) top.push('frame'); }
-            if (screen && mine >= 0 && mine === budget) { block(screen.items, fr, r); mine = -1; }
+            if (screen && mine >= 0 && mine === budget) { block(screen.items, fr, r, over); onScreen = false; }
           }
-          if (screen && mine > 0) {
+          if (screen && onScreen && mine > 0) {
             const r = await fr.frame.evaluate(snapshotInPage, { mode, max: mine, base: this.refBase });
             this.refBase = Math.max(this.refBase, r.maxRef);
             block(screen.items, fr, r);
+          } else if (screen && onScreen) {
+            // no room left in the screen's listing (a screen that alone holds more lines): the frame that lies over its
+            // middle (a consent form) is still listed after the cut, as a dialog on top is; another frame is counted
+            if (onTop === null) onTop = await this.frameOnTop();
+            if (screenExtra >= 2 && onTop && fr.chain[0] === onTop) {
+              const r = got && over ? got : await fr.frame.evaluate(snapshotInPage, { mode, max: screenExtra - 1, base: this.refBase });
+              this.refBase = Math.max(this.refBase, r.maxRef);
+              block(screen.items, fr, r, true);
+              screenExtra -= 1 + r.items.length;
+              if (!screen.top.includes('frame')) screen.top.push('frame');
+            } else screen.cutFrames++;
           }
         } catch { /* frame navigated or detached mid-snapshot */ }
       }
     }
     // a control without a role of its own has no role a replay could check it by: its identity is not recorded
     for (const it of [...items, ...(screen?.items ?? [])]) if (it.ref && it.hint) this.hints.set(it.ref, { hint: it.hint, code: it.code, frame: it.frame, gen: this.docGen, id: it.plain ? undefined : identityOf(it.line), ...(it.dup ? { dup: it.dup } : {}) });
-    return { items, truncated, url: res.url, title: res.title, page: res.page, texts, top, screen, pics: res.pics, rootProblem: undefined as 'missing' | 'invalid' | undefined };
+    return { items, truncated, url: res.url, title: res.title, page: res.page, texts, top, screen, pics: res.pics, fate: res.fate, main: res.items.length, rootProblem: undefined as 'missing' | 'invalid' | undefined };
+  }
+
+  /** Whether a frame's element was in the page at the previous marked listing (1) or not (0); undefined: not known. */
+  private async frameWas(frame: Frame): Promise<0 | 1 | undefined> {
+    const el = await frame.frameElement().catch(() => undefined);
+    if (!el) return undefined;
+    try {
+      const had = await el.evaluate((e) => { const s = (window as any).__fq?.framesBefore as WeakSet<Node> | undefined; return s ? s.has(e) : undefined; });
+      return had === undefined ? undefined : had ? 1 : 0;
+    } catch { return undefined; } finally { await el.dispose().catch(() => {}); }
   }
 
   /** Whether a frame's element lies on the screen, at least in part. */
@@ -893,9 +1001,15 @@ export class Session {
     const o = res.outside;
     if (o) {
       const n = (k: number, w: string) => `${k} ${w}${k === 1 ? '' : 's'}`;
-      const what = `${n(o.outside, 'more line')}${o.frames ? ` and ${n(o.frames, 'frame')}` : ''}`;
+      const fr = o.frames ? n(o.frames, 'frame') : '';
+      // a screen that alone holds more lines than the listing gives: the rest of it, then what lies outside it
+      const rest = [o.outside ? (fr ? n(o.outside, 'line') : String(o.outside)) : '', fr].filter(Boolean).join(' and ');
+      const here = [o.cut ? n(o.cut, 'more line') : '', o.cutFrames ? n(o.cutFrames, o.cut ? 'frame' : 'more frame') : ''].filter(Boolean).join(' and ');
+      const what = here ? `${here} on the screen${rest ? ` and ${rest} outside it` : ''}`
+        : `${n(o.outside, 'more line')}${fr ? ` and ${fr}` : ''} outside the screen`;
       const under = o.under.length ? `, under ${o.under.map((h) => JSON.stringify(h)).join(', ')}${o.more ? ` (+${o.more} more)` : ''}` : '';
-      return `\n… ${what} outside the screen${under}: snapshot {seek:"text"} finds one line; snapshot lists the page`;
+      const top = o.top?.length ? `the ${o.top.join(' and ')} on top ${o.top.length > 1 ? 'are' : 'is'} listed; ` : '';
+      return `\n… ${what}${under}: ${top}snapshot {seek:"text"} finds one line; snapshot lists the page`;
     }
     if (!res.truncated) return '';
     const top = res.top?.length ? `the ${res.top.join(' and ')} on top ${res.top.length > 1 ? 'are' : 'is'} listed; ` : '';
@@ -974,12 +1088,20 @@ export class Session {
    * TargetResolutionError instead of counting as hidden. A ref whose element was re-rendered counts the same control (its
    * recorded selector and role and name) in its place.
    */
-  async visibleCount(target: string, frame?: string | string[], within?: string): Promise<number> {
+  async visibleCount(target: string, frame?: string | string[], within?: string, seen?: { off: number }): Promise<number> {
     const page = this.page;
     if (!page || page.isClosed()) throw new TargetResolutionError('the page is closed');
     const t = target.trim();
+    if (seen) seen.off = 0;
     const count = async (loc: Locator) => {
-      try { return await loc.filter({ visible: true }).count(); }
+      // what has a box but lies outside the page's own edges, where no scrolling shows it, is not visible to a person
+      // (offPageInPage): counted apart, in `seen.off`. One evaluation, as the count was.
+      try {
+        const off = await loc.filter({ visible: true }).evaluateAll(offPageInPage);
+        const out = off.filter(Boolean).length;
+        if (seen && out) seen.off = out;
+        return off.length - out;
+      }
       catch (e) {
         const msg = String((e as Error)?.message ?? e).split('\n')[0].replace(/^locator\.\w+: /, '');
         const bad = invalidSelector(e, t);
@@ -1082,21 +1204,39 @@ export class Session {
    * stood: per new line, whether it was there before. order: when the lines that are there before and after stand in
    * another order, the span of the new listing from the first of them that moved to the last.
    */
-  diff(newLines: string[]): Diff {
+  diff(now: Array<Pick<SnapItem, 'line' | 'top' | 'seen'>>, cut: { before?: boolean; now?: boolean; fate?: Array<0 | 1 | 2> } = {}): Diff {
+    const newLines = now.map((i) => i.line);
     const strip = (l: string) => l.replace(/^e\d+ /, '');
     const keys = (ls: string[]) => { const seen = new Map<string, number>(); return ls.map((l) => { const k = strip(l); const n = (seen.get(k) ?? 0) + 1; seen.set(k, n); return `${n}\u0000${k}`; }); };
     const kb = keys(this.lastLines); const ka = keys(newLines);
     const inB = new Set(kb); const inA = new Set(ka);
     const stood = ka.map((k) => inB.has(k));
-    const added = newLines.filter((_, i) => !stood[i]);
-    const removed = this.lastLines.filter((_, i) => !inA.has(kb[i]));
+    // A listing cut at its line limit says nothing of what lies past the cut. A menu that opens above the rows of a long
+    // page pushes its last rows past the cut, and they were said to be gone; when it closes they come back and were said
+    // to be new. So a line of the page whose element lay past the previous cut is not said to be new (`seen` 1), and one
+    // whose element is still shown past this cut is not said to be gone (`fate` 1): both are counted. What lies on top
+    // (a dialog, listed after the cut) is new or gone as itself. A frame's lines have no element known here: of a cut
+    // listing, those after the last line both listings hold are counted.
+    const fate = cut.fate && cut.fate.length === this.lastMain ? cut.fate : undefined;
+    let lastKept = -1; kb.forEach((k, i) => { if (inA.has(k) && !this.lastTop[i]) lastKept = i; });
+    let lastOld = -1; ka.forEach((k, i) => { if (inB.has(k) && !now[i].top) lastOld = i; });
+    const unknownNew = (i: number) => !!cut.before && !stood[i] && !now[i].top && (now[i].seen !== undefined ? now[i].seen === 1 : i > lastOld);
+    const gone = (i: number) => !inA.has(kb[i]);
+    const known = (i: number) => (fate && i < fate.length ? fate[i] : undefined);
+    const stillPast = (i: number) => gone(i) && known(i) === 1;
+    const unknownGone = (i: number) => !!cut.now && gone(i) && !this.lastTop[i] && known(i) === undefined && i > lastKept;
+    const added = newLines.filter((_, i) => !stood[i] && !unknownNew(i));
+    const removed = this.lastLines.filter((_, i) => gone(i) && !unknownGone(i) && !stillPast(i));
+    const past = this.lastLines.filter((_, i) => unknownGone(i)).length;
+    const pastOn = this.lastLines.filter((_, i) => stillPast(i)).length;
+    const back = newLines.filter((_, i) => unknownNew(i)).length;
     // the lines on the page before and after: in their old order, and where each stands now
     const was = kb.filter((k) => inA.has(k));
     const at: number[] = [];
     stood.forEach((s, i) => { if (s) at.push(i); });
     let first = -1; let last = -1;
     at.forEach((i, j) => { if (ka[i] !== was[j]) { if (first < 0) first = j; last = j; } });
-    return { added, removed, stood, ...(first >= 0 ? { order: { from: at[first], to: at[last] } } : {}) };
+    return { added, removed, stood: stood.map((s, i) => s || unknownNew(i)), ...(first >= 0 ? { order: { from: at[first], to: at[last] } } : {}), ...(past ? { past } : {}), ...(pastOn ? { pastOn } : {}), ...(back ? { back } : {}) };
   }
 
   /**
@@ -1108,7 +1248,7 @@ export class Session {
    *  - anything else         -> semantic: label / placeholder / role+name / text, chosen by intent
    */
   async resolve(target: string, intent: Intent, timeout = DEFAULT_TIMEOUT, frame?: string | string[], o: { within?: string; identity?: Identity } = {}):
-    Promise<{ loc: Locator; record: string; code: string; frame?: string[]; identity?: Identity; within?: string; warn?: string; loose?: string; taken?: string }> {
+    Promise<{ loc: Locator; record: string; code: string; frame?: string[]; identity?: Identity; within?: string; warn?: string; loose?: string; taken?: string; many?: Locator }> {
     const t = target.trim();
     const strict = this.strictNow ?? this.cfg?.strictLocators ?? false;
     const fr = (c?: string[]) => (c && c.length ? c : undefined);
@@ -1195,7 +1335,14 @@ export class Session {
           // (another slide of a carousel, an item far up a list, a field in a closed drawer) and another is in view, that
           // one is the target, and the step says so. A selector, or a step that carries a recorded identity, keeps the
           // first match. One evaluation, only when there are several matches.
-          const seen = n > 1 && !raw && !o.identity ? await this.firstInView(v) : undefined;
+          let seen = n > 1 && !raw && !o.identity ? await this.firstInView(v) : undefined;
+          // none in view, and the first lies outside the page's edges (the copy of a link in a closed drawer): the first a
+          // person reaches by scrolling is the target. One more evaluation, only then.
+          if (seen && seen.i < 0) {
+            const offs = await v.evaluateAll(offPageInPage).catch(() => [] as ReturnType<typeof offPageInPage>);
+            const j = offs[0] ? offs.findIndex((x) => x === null) : -1;
+            seen = j > 0 ? { ...seen, i: j, off: true, ...(offs[0]?.fixed ? { offFixed: true as const } : {}) } : undefined;
+          }
           // found only by a loose strategy (a name or text that merely contains the target, in any letter case): what was
           // taken is said, since it may not be what was meant ("EN" finds "Open chat"). One evaluation, only then.
           const loose = exactPass ? undefined : (l: Locator) => l.evaluate(nameInPage).catch(() => 'an element');
@@ -1207,7 +1354,8 @@ export class Session {
             return { loc, record: t, code: `${found.code}.nth(${at})`, frame: fr(chain), ...(found.record ? { within: found.record } : {}), warn: inViewLine(t, n, seen), ...(loose ? { loose: await loose(loc) } : {}), ...taken };
           }
           const code = !raw ? `${found.code}.first()` : found.code;
-          return { loc: v.first(), record: t, code, frame: fr(chain), ...(found.record ? { within: found.record } : {}), ...(o.identity ? { identity: o.identity } : {}), ...(loose ? { loose: await loose(v.first()) } : {}), ...taken };
+          // many: all matches, when there are several (expect_visible looks at the others when the first lies outside the page)
+          return { loc: v.first(), record: t, code, frame: fr(chain), ...(found.record ? { within: found.record } : {}), ...(o.identity ? { identity: o.identity } : {}), ...(loose ? { loose: await loose(v.first()) } : {}), ...taken, ...(n > 1 ? { many: v } : {}) };
         }
       }
       if (kinds) throw new AmbiguousTargetError(await this.describeAmbiguous(kinds.v, kinds.n, t, kinds.chain, 'kind'));
@@ -1435,7 +1583,7 @@ export class Session {
    */
   /**
    * Among several visible matches, the first one a person has in view, when the first match is out of view. Undefined
-   * when the first match is in view or none is: then the first match stays the target.
+   * when the first match is in view; `i` -1 when none is (the caller then looks whether the first lies outside the page).
    * In view: the centre of the element is inside the viewport and inside every parent that cuts its content off (a
    * scroller, a clipping box), or the element is what is painted at its centre. The second test keeps an element that a
    * clipping parent does not cut off at all (an absolutely placed menu) from being taken for hidden.
@@ -1469,7 +1617,7 @@ export class Session {
       const some = els.slice(0, 200);
       if (!some.length || inView(some[0])) return undefined;
       const seen = some.map((el, i) => (inView(el) ? i : -1)).filter((i) => i > 0);
-      return seen.length ? { i: seen[0], inView: seen.length, name: name(some[seen[0]]), first: name(some[0]) } : undefined;
+      return seen.length ? { i: seen[0], inView: seen.length, name: name(some[seen[0]]), first: name(some[0]) } : { i: -1, inView: 0, name: '', first: name(some[0]) };
     }).catch(() => undefined);
   }
 

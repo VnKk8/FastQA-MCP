@@ -302,6 +302,7 @@ function judge(session, watched, windows, events) {
         // the events of this step and of the passive steps after it, until the next watched step
         const evs = events.slice(i, nextProbed[i]).flat();
         const until = gaps.length ? gaps[gaps.length - 1].at : ownAt >= 0 ? windows[ownAt].at : w.endedAt;
+        let others;
         out.push({
             action: w.action, requests: session.obs.requestsOf(w.action.actionId), bodyKey: session.obs.bodyKey,
             navigatedTo: w.navigatedTo, newPage: w.newPage, events: evs,
@@ -313,6 +314,9 @@ function judge(session, watched, windows, events) {
             before: ownAt > 0 && windows[ownAt - 1].kind === 'gap' ? windows[ownAt - 1].data : undefined,
             last: gaps.length ? gaps[gaps.length - 1].data : undefined,
             watchedMs: Math.max(0, until - w.executedAt),
+            // read once, for a click that looks dead: from the action's start (a beacon its handler sends) until it was judged,
+            // on the observer's clock. The fact line and the finding read the same list
+            others: () => (others ??= session.obs.othersOf(w.action.actionId, w.action.startedMs, session.obs.now() - (Date.now() - until))),
         });
     });
     return out;

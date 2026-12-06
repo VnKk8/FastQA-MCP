@@ -1,4 +1,4 @@
-import { deadClick, failed } from './quality/effects.js';
+import { deadClick, deadClickSent, failed } from './quality/effects.js';
 const q = JSON.stringify;
 const clip = (s, n) => { s = s.replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
 export const FACT = '  ↳ ';
@@ -73,8 +73,10 @@ export function effectLine(e, own, gone) {
             parts.push(`nothing sent: the browser blocked the form. Invalid: ${fields}${p.invalid.length > 4 ? `, +${p.invalid.length - 4} more` : ''}`);
         }
     }
-    if (deadClick(e))
-        parts.push(`no effect within ${e.watchedMs}ms: no request, no page change`);
+    if (deadClick(e)) {
+        const s = deadClickSent(e);
+        parts.push(`no effect within ${e.watchedMs}ms: ${s.none}, no page change${s.meanwhile}`);
+    }
     return parts.length ? FACT + parts.join(' · ') : undefined;
 }
 /** Snapshot elements whose name is close to a target that matched nothing: "button \"Login\" e12". */

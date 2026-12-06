@@ -238,19 +238,22 @@ let out;
   const CUT = '… (truncated; snapshot {seek:"text"} finds one line; root=<css> lists a part)';
   out = await s.call('open', { url: `${base}/long-dialog` });
   has('long page, dialog at the end: the dialog is listed with its controls', out, /e\d+ button "Accept all"/, /e\d+ button "Reject all"/, 'h2 "Your privacy"');
-  has('…and the truncation line says it is included', out, '… (truncated; the dialog on top is listed; snapshot {seek:"text"} finds one line; root=<css> lists a part)');
+  // 300 buttons in a row all stand on the screen: its first 100 lines are listed and the rest counted (1.0.12)
+  has('…and the line under the listing says it is included', out, /… \d+ more lines on the screen, under "Front page": the dialog on top is listed; snapshot \{seek:"text"\} finds one line; snapshot lists the page/);
   lacks('…a closed dialog is not', out, 'Closed dialog button');
   out = await act([{ do: 'click', target: 'Accept all' }, { do: 'expect_text', value: 'accepted' }]);
   has('…and it can be acted on', out, /^PASSED 2\/2/);
 
   out = await s.call('open', { url: `${base}/long-frame` });
   has('long page, dialog in a frame: the frame on top is listed with its controls', out, /frame "Privacy choices"/, /e\d+ button "Accept all"/, /e\d+ link "More options"/);
-  has('…and the truncation line says it is included', out, '… (truncated; the frame on top is listed; snapshot {seek:"text"} finds one line; root=<css> lists a part)');
+  has('…and the line under the listing says it is included, and counts the other frame', out, /… \d+ more lines and 1 frame on the screen, under "Front page": the frame on top is listed; snapshot \{seek:"text"\} finds one line; snapshot lists the page/);
   lacks('…a frame that is not on top stays cut', out, 'Buy now ad');
 
   out = await s.call('open', { url: `${base}/long` });
-  has('long page without a dialog: truncated as before', out, CUT, /e\d+ button "Story 2\d\d"/);
-  lacks('…nothing more', out, 'on top');
+  has('long page without a dialog: its first 100 lines and a count', out, 'button "Story 99"', /… 201 more lines on the screen, under "Front page": snapshot \{seek:"text"\} finds one line; snapshot lists the page/);
+  lacks('…nothing more', out, 'on top', 'button "Story 100"');
+  out = await s.call('snapshot', {});
+  has('…and snapshot is cut as before', out, CUT, /e\d+ button "Story 2\d\d"/);
 
   out = await s.call('open', { url: `${base}/short-dialog` });
   has('short page with a dialog: listed as before', out, 'dialog "Newsletter Subscribe"', /e\d+ button "Subscribe"/);

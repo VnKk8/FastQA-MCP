@@ -5,7 +5,7 @@ import { runStep, bind, labelOf } from './runner.js';
 import type { Observer } from './observation/observer.js';
 import { summarize, type QualityBlock } from './quality/summary.js';
 import type { PolicyOutcome } from './quality/engine.js';
-import type { ActionRecord, Association, Finding } from './observation/types.js';
+import type { ActionRecord, Association, Finding, RequestRecord } from './observation/types.js';
 import type { SessionEvent } from './session.js';
 import { INTERACTIVE, NAVIGATES } from './correlation/actions.js';
 import { framesStart, framesRead, framesLine } from './frames.js';
@@ -281,6 +281,7 @@ function judge(session: Session, watched: Array<Watched | undefined>, windows: P
     // the events of this step and of the passive steps after it, until the next watched step
     const evs = events.slice(i, nextProbed[i]).flat();
     const until = gaps.length ? gaps[gaps.length - 1].at : ownAt >= 0 ? windows[ownAt].at : w.endedAt;
+    let others: RequestRecord[] | undefined;
     out.push({
       action: w.action, requests: session.obs.requestsOf(w.action.actionId), bodyKey: session.obs.bodyKey,
       navigatedTo: w.navigatedTo, newPage: w.newPage, events: evs,
@@ -292,6 +293,9 @@ function judge(session: Session, watched: Array<Watched | undefined>, windows: P
       before: ownAt > 0 && windows[ownAt - 1].kind === 'gap' ? windows[ownAt - 1].data : undefined,
       last: gaps.length ? gaps[gaps.length - 1].data : undefined,
       watchedMs: Math.max(0, until - w.executedAt),
+      // read once, for a click that looks dead: from the action's start (a beacon its handler sends) until it was judged,
+      // on the observer's clock. The fact line and the finding read the same list
+      others: () => (others ??= session.obs.othersOf(w.action.actionId, w.action.startedMs, session.obs.now() - (Date.now() - until))),
     });
   });
   return out;

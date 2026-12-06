@@ -38,7 +38,7 @@ function retriedIn(all, key) {
 }
 const changedIn = (p) => !!p && (p.mutations > 0 || p.scrolled || p.changed || p.invalid.length > 0 || p.messages.length > 0 || p.texts.length > 0 || p.marked > 0);
 /**
- * A click on a button or link that did nothing at all while it was watched: no request, no navigation, no DOM change,
+ * A click on a button or link that did nothing at all while it was watched: no call to the site, no navigation, no DOM change,
  * no change to form values or popovers, no dialog, download, file picker or scroll. Links that leave the page by other
  * means (download, mailto:, tel:, blob:) and same-page links are never judged.
  */
@@ -54,7 +54,42 @@ export function deadClick(e) {
         || (c.tag === 'a' && !!c.href);
     if (!control)
         return false;
-    return !e.requests.length && !e.navigatedTo && !e.newPage && !e.events.length && !changedIn(p) && !changedIn(e.gap);
+    return !e.requests.length && !e.navigatedTo && !e.newPage && !e.events.length && !changedIn(p) && !changedIn(e.gap)
+        && !(e.others?.() ?? []).some((r) => mayBeOwn(r, e.action.actionId));
+}
+/**
+ * A call to the site this action may have sent: it started while another action still had calls in flight, so the
+ * observer tied it to neither alone. A click that may have sent a call is not called dead.
+ */
+const mayBeOwn = (r, id) => r.tracked && r.firstParty && (r.association.candidateActionIds?.length ?? 0) > 1
+    && r.association.candidateActionIds.includes(id);
+/**
+ * What a dead click sent, said the same in its fact line and its finding: "no request" only when nothing at all was
+ * requested in its time. Else no call to the site, and the other requests named by kind: a beacon or a pixel is no
+ * visible effect, so the click is still judged, but the line never says that nothing was sent.
+ */
+export function deadClickSent(e) {
+    const o = e.others?.() ?? [];
+    if (!o.length)
+        return { none: 'no request', meanwhile: '' };
+    const id = e.action.actionId;
+    const call = (r) => r.tracked && r.firstParty;
+    // a call to the site among them is not the click's (that one makes it no dead click): named as the observer judged it,
+    // another action's, or background traffic (a poll the observer recognised, with this click its only candidate)
+    const kind = (r) => {
+        if (!r.firstParty)
+            return `third-party ${r.resourceType}`;
+        if (!call(r))
+            return r.resourceType;
+        const a = r.association;
+        const theirs = a.actionId ? a.actionId !== id : !!a.candidateActionIds && !a.candidateActionIds.includes(id);
+        return `${r.resourceType} ${theirs ? 'of another action' : 'that looks like background traffic'}`;
+    };
+    const kinds = [...new Set(o.map(kind))];
+    return {
+        none: `no call to the site (fetch, XHR)${o.some(call) ? ' tied to it' : ''}`,
+        meanwhile: `; ${o.length} other request${o.length === 1 ? '' : 's'} meanwhile (${kinds.join(', ')})`,
+    };
 }
 /**
  * Groups of identical submissions (same method, URL and body) sent by the one action, none of which failed. Requests that
@@ -215,7 +250,8 @@ export function stuckLoading(e) {
     // without the window before the action (it could not be read) an indicator may have been there already: no judgement
     if (!own.length || !e.before || !e.requests.length || !e.requests.every(settled))
         return [];
-    const before = new Set(e.before?.busy ?? []);
+    // what was shown before, on the screen or outside it: an action that scrolls an old indicator into view did not start it
+    const before = new Set([...(e.before?.busy ?? []), ...(e.before?.busyShown ?? [])]);
     const last = new Set(e.last?.busy ?? []);
     return own.filter((id) => !before.has(id) && last.has(id));
 }

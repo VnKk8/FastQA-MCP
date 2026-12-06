@@ -207,8 +207,8 @@ server.registerTool('open', {
   const steps = [{ do: 'goto', value: url }, ...(choice ? [{ do: 'cookies', value: choice }] : [])];
   const b = await runBatch(session, steps, { kind: 'open', settleMs: 2000, onRecorded: (r) => { session.tape.push(r); } });
   if (!b.ok) return text(session, b.lines[b.lines.length - 1] + tag(lane) + qaTail(qualityOf(session.obs, b.requestsBefore, undefined, undefined, true)), structured(b, undefined));
-  const snap = await session.snapshot('interactive', undefined, undefined, { screen: true });
-  session.lastLines = snap.items.map((i) => i.line);
+  const snap = await session.snapshot('interactive', undefined, undefined, { screen: true, over: AUTO_LINES, mark: true });
+  session.remember(snap);
   noteSnapshot(session.obs, snap.url, session.lastLines);
   session.pictureLine(snap.url, snap.pics, false); // a page's first listing says nothing of its pictures, it remembers them
   const page = listing(session, snap, false);
@@ -265,6 +265,25 @@ function busyLine(session: Session): string {
   return session.obs?.quality.enabled ? line : '';
 }
 
+/**
+ * The automatic listing of open and act: a page of more lines than this is listed by what is on its screen, with one
+ * line for the rest. Measured on real sites: a results page of 170 lines was 8,500 characters in every result that
+ * arrived on it, and the lines far down were asked for by name, not read from the listing. `snapshot` lists the page.
+ * FASTQA_AUTO_LINES=<n> sets it; "off": only a page the listing cuts at 250 lines is listed by its screen, as before 1.0.12.
+ */
+const AUTO_LINES = (() => {
+  const v = (process.env.FASTQA_AUTO_LINES || '').trim();
+  if (/^(off|0|false|no)$/i.test(v)) return undefined;
+  const n = Math.floor(Number(v));
+  return Number.isFinite(n) && n > 0 ? n : 100;
+})();
+/** Lines of a "changes" listing that are gone: the first of a block that went away (a dialog that closed), the rest counted. */
+const GONE_LINES = 20;
+/** "1 line", "22 lines" */
+const lines_ = (n: number) => `${n} line${n === 1 ? '' : 's'}`;
+/** The line limit of a listing (FASTQA_MAX_LINES), as the changes name it. */
+const MAX_LINES = Number(process.env.FASTQA_MAX_LINES || 250);
+
 /** FASTQA_FOLD=off: a new page is always listed in full, as 1.0.7 did. */
 const FOLD = !/^(off|0|false|no)$/i.test((process.env.FASTQA_FOLD || '').trim());
 /**
@@ -275,7 +294,7 @@ const FOLD = !/^(off|0|false|no)$/i.test((process.env.FASTQA_FOLD || '').trim())
  */
 function listing(session: Session, snap: Parameters<typeof Session.render>[0] & { screen?: Outside & { items: SnapItem[] } }, fold: boolean, same?: Diff): string {
   const shown = snap.screen ? { ...snap, items: snap.screen.items, top: [], outside: snap.screen } : snap;
-  if (fold && FOLD) return session.renderFolded(shown, session.redactor, same?.removed, snap.screen && same ? session.diff(shown.items.map((i) => i.line)) : same);
+  if (fold && FOLD) return session.renderFolded(shown, session.redactor, same?.removed, snap.screen && same ? session.diff(shown.items, { before: session.lastCut }) : same);
   session.noteShown(shown.items.map((i) => i.line));
   return Session.render(shown, session.redactor);
 }
@@ -322,7 +341,7 @@ server.registerTool('act', {
     'scroll turns the mouse wheel over a target or the page ("down 600", "top"). ' +
     'Stops at the first failing step and then returns the page so you can recover. ' +
     'Otherwise returns only what changed on the page (+ added / - removed lines). ' +
-    'expect_* steps are QA assertions that poll until they pass or time out; actions already wait for the page to settle, so do not add fixed waits. expect_request checks an API call happened with the right status, ' +
+    'expect_* steps are QA assertions that poll until they pass or time out; actions already wait for the page to settle, so do not add fixed waits. expect_request checks an API call happened with the right status (when no call or page matches, an image, script or beacon that does is judged, and the step says so), ' +
     'expect_no_errors fails on JS errors / 5xx since the batch started, expect_accessible runs a WCAG check. ' +
     'The result ends with a "QA:" line: issues fastqa noticed by itself (failed first-party calls, JS exceptions). ' +
     'They are leads, not confirmed bugs: check them with evidence before reporting success; do not blindly repeat steps with side effects.',
@@ -351,7 +370,7 @@ server.registerTool('act', {
   // after a failed step the page may not be readable (a goto that timed out on a page with no body yet): the failure is
   // still returned, with the page said to be unreadable, instead of an error that hides the step's own line
   let unread = '';
-  const snap = await session.snapshot('interactive', undefined, undefined, { screen: lists }).catch((e) => {
+  const snap = await session.snapshot('interactive', undefined, undefined, { screen: lists, over: AUTO_LINES, mark: true }).catch((e) => {
     if (!failed) throw e;
     unread = String(e?.message ?? e).split('\n')[0].replace(/^page\.evaluate: (Error: )?/, '');
     return { items: [], truncated: false, url: session.page!.url(), title: '', page: undefined, texts: [], pics: undefined, rootProblem: undefined } as unknown as Awaited<ReturnType<Session['snapshot']>>;
@@ -367,7 +386,7 @@ server.registerTool('act', {
   }
   // on the same page, the listing compared with its previous one: what is gone ("- e12 button …"), what was not there
   // before and what stands in a new order
-  const same = stripHash(snap.url) === stripHash(urlBefore) ? session.diff(lines) : undefined;
+  const same = stripHash(snap.url) === stripHash(urlBefore) ? session.diff(snap.items, { before: session.lastCut, now: snap.truncated, fate: snap.fate }) : undefined;
   let tail = '';
   let shot = '';
   if (failed) {
@@ -393,18 +412,24 @@ server.registerTool('act', {
   } else if (snapshot === 'diff' && !same) {
     tail = '\n--- navigated, new page ---\n' + listing(session, snap, true); // a diff across pages is noise
   } else if (snapshot === 'diff' && same) {
-    const { removed, stood, order: o } = same;
+    const { removed, stood, order: o, past, pastOn, back } = same;
     // the lines in a new order are given in it, new ones among them; the other new lines as before
     const added = lines.filter((_, i) => !stood[i] && !(o && i >= o.from && i <= o.to));
     const order = Session.orderLines(lines, same);
     session.noteShown(same.added);
     const urlLine = `url: ${session.redactor.pageUrl(snap.url)}`;
+    // lines that the cut of one of the two listings left out are counted, not said to be gone or new
+    const cutLines = [
+      ...(pastOn ? [`… ${lines_(pastOn)} of the previous listing now ${pastOn === 1 ? 'stands' : 'stand'} past the ${MAX_LINES}-line cut, still on the page`] : []),
+      ...(past ? [`… ${lines_(past)} of the previous listing now ${past === 1 ? 'stands' : 'stand'} past the ${MAX_LINES}-line cut: not known whether ${past === 1 ? 'it is' : 'they are'} still on the page`] : []),
+      ...(back ? [`… ${lines_(back)} came back within the ${MAX_LINES}-line cut`] : []),
+    ];
     tail = '\n--- changes ---\n' + urlLine + '\n' +
-      (added.length || removed.length || order.length
-        ? [...removed.slice(0, 60).map((l) => '- ' + l), ...added.slice(0, 120).map((l) => '+ ' + l), ...order].join('\n')
+      (added.length || removed.length || order.length || cutLines.length
+        ? [...removed.slice(0, GONE_LINES).map((l) => '- ' + l), ...(removed.length > GONE_LINES ? [`- … ${removed.length - GONE_LINES} more lines are gone`] : []), ...added.slice(0, 120).map((l) => '+ ' + l), ...order, ...cutLines].join('\n')
         : '(no visible changes)');
   }
-  session.lastLines = lines;
+  session.remember(snap);
   if (checksOnly) tail = shot + tail;
   const before = stopped && b.softFailed ? ` · ${b.softFailed} check${b.softFailed === 1 ? '' : 's'} failed before it` : '';
   const head = stopped
@@ -451,16 +476,24 @@ server.registerTool('snapshot', {
     // only the lines that match: they count as shown; the page's listing for the next diff stays as it was
     let found: Awaited<ReturnType<Session['seek']>>;
     try { found = await session.seek(seek, root); } catch (e) { if (e instanceof SeekError) return text(session, e.message); throw e; }
+    // a root that matches nothing (a page without <main>): a seek gives few lines wherever it looks, so the whole page
+    // is searched and the result says so, instead of an error that costs one more call
+    let wide = '';
+    if (found.rootProblem === 'missing') {
+      found = await session.seek(seek);
+      wide = `root ${JSON.stringify(root)} matches nothing on this page: the whole page was searched\n`;
+      root = undefined;
+    }
     if (found.rootProblem) return text(session, rootSaid(found.rootProblem));
     const lines = found.items.map((i) => i.line);
     session.noteShown(lines);
-    if (!lines.length) return text(session, `no line matches ${JSON.stringify(seek)}${root ? ` in ${JSON.stringify(root)}` : ''} (${found.searched} lines searched; hidden text is not listed)`);
+    if (!lines.length) return text(session, `${wide}no line matches ${JSON.stringify(seek)}${root ? ` in ${JSON.stringify(root)}` : ''} (${found.searched} lines searched; hidden text is not listed)`);
     const more = found.matched - (found.given ?? 0);
-    return text(session, lines.join('\n') + (more > 0 ? `\n… ${more} more line${more === 1 ? '' : 's'} match: a narrower pattern or root gives the rest` : ''));
+    return text(session, wide + lines.join('\n') + (more > 0 ? `\n… ${more} more line${more === 1 ? '' : 's'} match: a narrower pattern or root gives the rest` : ''));
   }
-  const snap = await session.snapshot(mode, root);
+  const snap = await session.snapshot(mode, root, undefined, { mark: !root && mode === 'interactive' });
   if (snap.rootProblem) return text(session, rootSaid(snap.rootProblem));
-  if (!root && mode === 'interactive') { session.lastLines = snap.items.map((i) => i.line); noteSnapshot(session.obs, snap.url, session.lastLines); }
+  if (!root && mode === 'interactive') { session.remember(snap); noteSnapshot(session.obs, snap.url, session.lastLines); }
   if (!root) session.pictureLine(snap.url, snap.pics, false);
   return text(session, listing(session, snap, false));
 }));

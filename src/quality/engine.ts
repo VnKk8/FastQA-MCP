@@ -4,7 +4,7 @@ import type { Association, Finding, Misread, Observation, RequestRecord, Severit
 import { sevRank } from '../observation/types.js';
 import type { Config } from '../config.js';
 import { endpointMatches, jsonPointer } from '../util/paths.js';
-import { deadClick, duplicates, keyedRetries, silentFailures, falseSuccess, falseFailure, stuckLoading, type ActionEffects, type Judging } from './effects.js';
+import { deadClick, deadClickSent, duplicates, keyedRetries, silentFailures, falseSuccess, falseFailure, stuckLoading, type ActionEffects, type Judging } from './effects.js';
 import { oneLine } from '../util/text.js';
 import { NO_SOURCE } from './explain.js';
 
@@ -30,7 +30,7 @@ export const RULES = [
   { id: 'DUPLICATE-SUBMIT', version: 2, description: 'One action sent the same submission (method, URL and body) more than once' },
   // an idempotency key marks the client's intent, not the backend's behaviour: reported as a lead to verify (info)
   { id: 'KEYED-RETRY', version: 1, description: 'One action sent the same idempotency key more than once: possibly a safe retry, not verified that only one operation took effect' },
-  { id: 'DEAD-CLICK', version: 1, description: 'A click on a button or link changed nothing while it was watched: no request, navigation, DOM or form change, dialog, download or picker' },
+  { id: 'DEAD-CLICK', version: 1, description: 'A click on a button or link changed nothing while it was watched: no call to the site, navigation, DOM or form change, dialog, download or picker' },
   { id: 'BROKEN-IMAGE', version: 1, description: 'A first-party image arrived but could not be shown (its request did not fail)' },
   { id: 'FALSE-SUCCESS', version: 1, description: 'A submission of the action failed, yet right after it the page showed a success message and no error' },
   { id: 'FALSE-FAILURE', version: 1, description: 'Every call of the action succeeded at HTTP level, yet right after it the page showed an error message (2xx is not proof of business success)' },
@@ -279,7 +279,7 @@ export class QualityEngine {
     if (stuck.length) {
       this.report({
         ruleId: 'STUCK-LOADING', severity: 'low', association: assoc, signature: e.action.label, confidence: 'medium',
-        title: `${e.action.label}: a loading indicator was still shown after all its calls finished`,
+        title: `${e.action.label}: a loading indicator was still shown after all its calls finished${(() => { const what = stuck.map((id) => e.last?.busyWhat?.[id] ?? e.probe?.busyWhat?.[id]).filter(Boolean).slice(0, 2).join(', '); return what ? `: ${what}` : ''; })()}`,
         actual: `${stuck.length} progress indicator(s) still visible ${e.watchedMs}ms after the action, after its calls had an outcome`, expected: 'the indicator goes away when the operation ends',
       });
     }
@@ -308,9 +308,10 @@ export class QualityEngine {
       });
     }
     if (deadClick(e)) {
+      const s = deadClickSent(e);
       this.report({
         ruleId: 'DEAD-CLICK', severity: 'low', association: assoc, signature: e.action.label, confidence: 'medium',
-        title: `${e.action.label} had no visible effect`, actual: 'no request, no navigation, no DOM change, no dialog, no scroll', expected: 'a visible reaction to the click',
+        title: `${e.action.label} had no visible effect`, actual: `${s.none}, no navigation, no DOM change, no dialog, no scroll${s.meanwhile}`, expected: 'a visible reaction to the click',
       });
     }
   }

@@ -49,6 +49,7 @@ export async function pointerAct(target, kind, timeout) {
     const scan = (el, look) => {
         const up = (n) => n.assignedSlot || n.parentElement || (n.getRootNode && n.getRootNode().host) || null;
         let over;
+        let list;
         if (look) {
             const doc = el.ownerDocument;
             const view = doc.defaultView;
@@ -90,6 +91,15 @@ export async function pointerAct(target, kind, timeout) {
                             if (n === top)
                                 over = { how: 'around', what: `<${top.tagName.toLowerCase()}${top.id ? ` id="${top.id}"` : ''}${typeof top.className === 'string' && top.className.trim() ? ` class="${top.className.trim().slice(0, 60)}"` : ''}>` };
                         }
+                        // a list that is not its own lies over it: the label of a list drawn in the page's own style, with the
+                        // native <select> transparent on top. Its ref (when a listing gave it one) and its first options. A list a
+                        // person sees (in a bar that stays on top while the page scrolls) is not that: Playwright scrolls the
+                        // target out from under it, as it does for any element in the way.
+                        if (!over && top.tagName === 'SELECT' && Number(view.getComputedStyle(top).opacity) < 0.05) {
+                            const clean = (t) => String(t ?? '').replace(/\s+/g, ' ').trim().slice(0, 40);
+                            const all = Array.from(top.options);
+                            list = { ref: top.getAttribute('data-fq') || '', options: all.slice(0, 8).map((o) => clean(o.label || o.text)), more: Math.max(0, all.length - 8) };
+                        }
                     }
                 }
             }
@@ -120,7 +130,7 @@ export async function pointerAct(target, kind, timeout) {
                     finite = Math.max(finite, (Number(t.endTime) - Number(a.currentTime || 0)) / Math.abs(a.playbackRate || 1) || 0);
             }
         }
-        return { cycle, finite: Math.max(0, finite), over };
+        return { cycle, finite: Math.max(0, finite), over, list };
     };
     // In the page: the element's box on every frame for o.ms. Document coordinates, so scrolling the page is not movement.
     // early: stop as soon as it stood still for three frames, or its boxes no longer share an area. Gives { done: what it
@@ -279,10 +289,12 @@ export async function pointerAct(target, kind, timeout) {
             return {};
         // the iframe elements around it, innermost first (none for a control of the page itself)
         const around = [];
-        const self = await target.elementHandle({ timeout: 500 });
+        // the target is a locator, or the element itself (a check held for its step)
+        const self = typeof target.elementHandle === 'function' ? await target.elementHandle({ timeout: 500 }) : target;
         for (let fr = await self.ownerFrame(); fr && fr.parentFrame(); fr = fr.parentFrame())
             around.push(await fr.frameElement());
-        await self.dispose().catch(() => { });
+        if (self !== target)
+            await self.dispose().catch(() => { });
         let why = 'element is not stable';
         try {
             for (;;) {
@@ -340,11 +352,27 @@ export async function pointerAct(target, kind, timeout) {
         throw new Error(`Timeout ${timeout}ms exceeded.\nCall log:\n  - ${why}`);
     };
     const a = await target.evaluate(scan, true, { timeout: Math.min(timeout, 300) }).catch(() => null);
+    // A list lies over it (the visible label of a list drawn in the page's own style): a click there opens the browser's
+    // own list, which no later step can choose from, and Playwright would wait its whole timeout for the label to be
+    // uncovered. Refused at once, with the step that chooses from that list.
+    if (a && a.list && kind !== 'hover' && kind !== 'rightclick') {
+        const names = `${a.list.options.map((o) => JSON.stringify(o)).join(' | ')}${a.list.more ? ` (+${a.list.more} more)` : ''}`;
+        const how = a.list.ref ? `{"do":"select","target":${JSON.stringify(a.list.ref)},"value":"…"}` : 'a select step on that list (a snapshot gives its ref)';
+        throw new Error(`a list (<select>) lies over it, as on pages that draw a list in their own style: a ${kind} cannot choose from it, and nothing was done. Use ${how}; it has: ${names}`);
+    }
     // its own control, label or an element around it lies on top of it, and it stands still: the act goes to the point a
     // person's would, where that element takes it (Playwright's own act would wait its whole timeout for the element to be
     // uncovered). `force` skips the hit test that would refuse it; the element on top was checked above, and not disabled.
     if (a && a.over && !a.cycle) {
-        await act({ force: true, timeout });
+        // a failure after the act went through that element still says where it went (fqOver)
+        try {
+            await act({ force: true, timeout });
+        }
+        catch (e) {
+            if (e && typeof e === 'object')
+                e.fqOver = a.over;
+            throw e;
+        }
         return { over: a.over };
     }
     let spent = false; // part of the wait went into watching: Playwright gets the rest

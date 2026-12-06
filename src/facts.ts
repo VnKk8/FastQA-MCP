@@ -2,7 +2,7 @@
 // call the agent would otherwise make (evidence, snapshot, a retry) and appears only when there is something to say.
 import type { RequestRecord } from './observation/types.js';
 import type { SessionEvent } from './session.js';
-import { deadClick, failed, type ActionEffects } from './quality/effects.js';
+import { deadClick, deadClickSent, failed, type ActionEffects } from './quality/effects.js';
 
 const q = JSON.stringify;
 const clip = (s: string, n: number) => { s = s.replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
@@ -69,7 +69,7 @@ export function effectLine(e: ActionEffects, own: SessionEvent[], gone: Set<stri
       parts.push(`nothing sent: the browser blocked the form. Invalid: ${fields}${p.invalid.length > 4 ? `, +${p.invalid.length - 4} more` : ''}`);
     }
   }
-  if (deadClick(e)) parts.push(`no effect within ${e.watchedMs}ms: no request, no page change`);
+  if (deadClick(e)) { const s = deadClickSent(e); parts.push(`no effect within ${e.watchedMs}ms: ${s.none}, no page change${s.meanwhile}`); }
   return parts.length ? FACT + parts.join(' · ') : undefined;
 }
 

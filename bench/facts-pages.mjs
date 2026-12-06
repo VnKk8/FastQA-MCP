@@ -74,12 +74,20 @@ document.getElementById('loud').onclick = async () => {
 const send = () => fetch('/api/facts/order', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"item":"mug","qty":1}' });
 document.getElementById('twice').onclick = () => { send(); send(); document.getElementById('st').textContent = 'Ordered'; };
 document.getElementById('once').onclick = async () => { await send(); document.getElementById('st').textContent = 'Ordered once'; };`),
-  // a button with no handler, one that works, and a same-page link
+  // a button with no handler, one that works, a same-page link, and one that only sends a beacon (no visible effect,
+  // yet a request was sent)
   dead: () => shell('Facts dead', `<h1>Buttons</h1>
 <button type="button">Does nothing</button>
 <button type="button" id="works">Show details</button>
+<button type="button" id="beacon">Send a beacon</button>
+<button type="button" id="archive">Load archive</button>
+<button type="button" id="quiet">Send quietly</button>
 <a href="#top">Back to top</a>
-<div id="out"></div>`, `document.getElementById('works').onclick = () => { document.getElementById('out').textContent = 'Details shown'; };`),
+<div id="out"></div>`, `document.getElementById('works').onclick = () => { document.getElementById('out').textContent = 'Details shown'; };
+document.getElementById('beacon').onclick = () => navigator.sendBeacon('/api/facts/ok', 'clicked');
+// a slow call still in flight when the next click sends its own: that one cannot be tied to the next click alone
+document.getElementById('archive').onclick = () => fetch('/api/slow?ms=2500');
+document.getElementById('quiet').onclick = () => fetch('/api/facts/ok', { method: 'POST', body: '{"q":1}' });`),
   // a confirmation that shows for 400 ms and is gone before any snapshot
   toast: () => shell('Facts toast', `<h1>Profile</h1><button type="button" id="save">Save profile</button>`, `
 document.getElementById('save').onclick = async () => {

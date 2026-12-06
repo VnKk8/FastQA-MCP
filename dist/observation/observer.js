@@ -172,6 +172,32 @@ export class Observer {
     /** the answers whose body may be read for an excerpt: kept only while payload capture is on */
     responses = new WeakMap();
     /** True when an action's request index hit its bound: requests of that action beyond it are not in requestsOf. */
+    /**
+     * The requests of the kinds that are not tracked (images, scripts, styles, fonts, media, beacons), started at or after
+     * `fromMs` (this observer's clock), in the order they started: what expect_request judges when no call or page matches.
+     */
+    untrackedSince(fromMs) {
+        const out = [];
+        for (const r of this.requests.values())
+            if (!r.tracked && r.startedMs >= fromMs)
+                out.push(r);
+        return out;
+    }
+    /**
+     * The requests that started from `fromMs` to `toMs` (this observer's clock), other than the action's own calls to the
+     * site: images, scripts, beacons, calls to other sites, calls to the site not tied to it alone. A scan of the retained
+     * requests, made only for a click that looks dead.
+     */
+    othersOf(actionId, fromMs, toMs) {
+        const out = [];
+        for (const r of this.requests.values()) {
+            if (r.startedMs < fromMs || r.startedMs > toMs)
+                continue;
+            if (!(r.tracked && r.firstParty && r.association.actionId === actionId))
+                out.push(r);
+        }
+        return out;
+    }
     truncatedFor(actionId) { return (this.byAction.get(actionId)?.length ?? 0) >= MAX_PER_ACTION; }
     /** what is known about the environment (fastqa version, browser, device); goes into summaries and bug drafts */
     environment = {};

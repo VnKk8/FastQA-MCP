@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { closest, pageLine, reasonOf, effectLine, eventText } from '../dist/facts.js';
-import { deadClick, duplicates, feedback, silentFailures } from '../dist/quality/effects.js';
+import { deadClick, deadClickSent, duplicates, feedback, silentFailures } from '../dist/quality/effects.js';
 
 const snap = ['url: x', 'h1 "Welcome"', 'e12 button "Login"', 'e13 link "Sign in with email"', 'e14 button "Help"', 'e15 textbox "Email" [required] type:email', '  e16 button "Log out"'];
 
@@ -103,4 +103,30 @@ test('effect line: failed calls first, at most three groups, nothing to say mean
   assert.equal(effectLine(eff({ probe: probe({ mutations: 2, messages: [msg] }) }), [], new Set()), undefined, 'still visible: in the snapshot already');
   assert.match(effectLine(eff(), [], new Set()), /no effect within 150ms: no request, no page change$/);
   assert.match(effectLine(eff({ probe: probe({ mutations: 1 }) }), [{ kind: 'download', text: 'r.csv' }], new Set()), /download "r\.csv" started$/);
+});
+
+test('dead click: "no request" only when none was sent; requests meanwhile are named, the click is still dead', () => {
+  const other = (id, method, resourceType, o = {}) => req({ id, method, resourceType, tracked: false, firstParty: true, ...o });
+  const sent = [other('R-9', 'POST', 'ping'), other('R-10', 'GET', 'image'), other('R-11', 'GET', 'image')];
+  const line = effectLine(eff({ others: () => sent }), [], new Set());
+  assert.match(line, /no effect within 150ms: no call to the site \(fetch, XHR\), no page change; 3 other requests meanwhile \(ping, image\)$/);
+  assert.doesNotMatch(line, /no request/);
+  assert.match(effectLine(eff({ others: () => [] }), [], new Set()), /no effect within 150ms: no request, no page change$/);
+  assert.equal(deadClick(eff({ others: () => sent })), true, 'a beacon or a pixel is not a visible effect');
+  // the finding says the same as the line next to the step
+  assert.deepEqual(deadClickSent(eff({ others: () => [sent[0]] })), { none: 'no call to the site (fetch, XHR)', meanwhile: '; 1 other request meanwhile (ping)' });
+  assert.deepEqual(deadClickSent(eff()), { none: 'no request', meanwhile: '' });
+  // a call to another site, a call of another action, and one the observer took for background traffic (this click its
+  // only candidate) are named as what the observer judged them
+  const third = other('R-12', 'POST', 'fetch', { tracked: true, firstParty: false });
+  const theirs = other('R-13', 'POST', 'xhr', { tracked: true, association: { actionId: 'A-0', confidence: 'inferred', reason: '' } });
+  const poll = other('R-14', 'GET', 'fetch', { tracked: true, association: { candidateActionIds: ['A-1'], confidence: 'ambiguous', reason: 'endpoint fires periodically' } });
+  assert.deepEqual(deadClickSent(eff({ others: () => [third, theirs, poll] })),
+    { none: 'no call to the site (fetch, XHR) tied to it', meanwhile: '; 3 other requests meanwhile (third-party fetch, xhr of another action, fetch that looks like background traffic)' });
+  assert.equal(deadClick(eff({ others: () => [third, theirs, poll] })), true, 'none of these is the click\'s');
+  // a call to the site the click may have sent (another action still had calls in flight, so it was tied to neither
+  // alone): the click is not judged dead
+  const maybe = other('R-15', 'POST', 'fetch', { tracked: true, association: { candidateActionIds: ['A-1', 'A-0'], confidence: 'ambiguous', reason: 'A-0 still had requests in flight' } });
+  assert.equal(deadClick(eff({ others: () => [maybe] })), false);
+  assert.equal(effectLine(eff({ others: () => [maybe] }), [], new Set()), undefined);
 });

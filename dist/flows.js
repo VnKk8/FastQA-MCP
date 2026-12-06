@@ -244,6 +244,8 @@ const HELPER = `
 function fastqa(page: import('@playwright/test').Page) {
   type Ev = { kind: 'http' | 'console' | 'pageerror'; text: string; method?: string; url?: string; status?: number };
   const log: Ev[] = [];
+  /** the other requests (images, scripts, beacons…): judged when no call or page matches */
+  const other: Ev[] = [];
   const ctx = page.context();
   const open = new Set<unknown>();
   ctx.on('request', (r) => { if (!r.serviceWorker()) open.add(r); });
@@ -252,11 +254,14 @@ function fastqa(page: import('@playwright/test').Page) {
     const r = res.request();
     open.delete(r);
     if (r.serviceWorker()) return;
-    if (['fetch', 'xhr', 'document'].includes(r.resourceType())) log.push({ kind: 'http', method: r.method(), url: r.url(), status: res.status(), text: \`\${res.status()} \${r.method()} \${r.url()}\` });
+    const ev: Ev = { kind: 'http', method: r.method(), url: r.url(), status: res.status(), text: \`\${res.status()} \${r.method()} \${r.url()}\` };
+    if (['fetch', 'xhr', 'document'].includes(r.resourceType())) log.push(ev); else if (other.push(ev) > 2000) other.shift();
   });
   ctx.on('requestfailed', (r) => {
     open.delete(r);
-    if (!r.serviceWorker() && !/ERR_ABORTED/.test(r.failure()?.errorText ?? '')) log.push({ kind: 'http', method: r.method(), url: r.url(), status: 0, text: \`FAILED \${r.method()} \${r.url()}\` });
+    if (r.serviceWorker() || /ERR_ABORTED/.test(r.failure()?.errorText ?? '')) return;
+    const ev: Ev = { kind: 'http', method: r.method(), url: r.url(), status: 0, text: \`FAILED \${r.method()} \${r.url()}\` };
+    if (['fetch', 'xhr', 'document'].includes(r.resourceType())) log.push(ev); else if (other.push(ev) > 2000) other.shift();
   });
   ctx.on('console', (m) => {
     if (m.type() === 'error' && !/Failed to load resource/.test(m.text()) && !/favicon/.test(m.location()?.url || '')) log.push({ kind: 'console', text: m.text() });
@@ -273,7 +278,9 @@ function fastqa(page: import('@playwright/test').Page) {
       const m = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\\s+(.+)$/i.exec(spec);
       const method = m?.[1].toUpperCase(); const urlPart = m ? m[2] : spec;
       const okStatus = (st: number) => /^\\dxx$/i.test(want) ? Math.floor(st / 100) === Number(want[0]) : /^<\\d+$/.test(want) ? st > 0 && st < Number(want.slice(1)) : st === Number(want);
-      const hits = () => log.filter((e) => e.kind === 'http' && (!method || e.method === method) && matches(e.url!, urlPart));
+      const match = (e: Ev) => e.kind === 'http' && (!method || e.method === method) && matches(e.url!, urlPart);
+      // no call or page matches: the other requests that do are judged (fastqa replay does the same)
+      const hits = () => { const h = log.filter(match); return h.length ? h : other.filter(match); };
       // the latest matching response decides (fastqa replay narrows further, to the latest action's requests)
       await expect.poll(() => { const h = hits(); return h.length > 0 && okStatus(h[h.length - 1].status!); }, { timeout, message: \`expect_request \${spec} \${want} — seen: \${hits().map((h) => h.text).slice(-3).join(' ; ') || 'no matching request'}\` }).toBe(true);
     },

@@ -15,14 +15,105 @@ export function snapshotInPage(opts) {
         return s.length > n ? s.slice(0, n - 1) + '…' : s;
     };
     const q = (s) => JSON.stringify(s);
+    // A native control made transparent itself (not by a parent) that still takes the pointer is what the person uses: a
+    // list, a checkbox or a slider laid over a label drawn in the page's own style. At least 8 px each way: one of a
+    // single pixel is only kept out of sight, and its label is what is clicked. A transparent text field is not listed.
+    const SEE_THROUGH = 'select,input[type=checkbox],input[type=radio],input[type=range]';
     const visible = (el) => {
         const anyEl = el;
-        if (typeof anyEl.checkVisibility === 'function') {
-            if (!anyEl.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }))
+        let through = false;
+        if (typeof anyEl.checkVisibility === 'function' && !anyEl.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) {
+            if (!el.matches(SEE_THROUGH) || !anyEl.checkVisibility({ checkVisibilityCSS: true }))
                 return false;
+            const up = el.parentElement;
+            if (up && !up.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }))
+                return false;
+            if (getComputedStyle(el).pointerEvents === 'none')
+                return false;
+            through = true;
         }
         const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0;
+        if (through ? r.width < 8 || r.height < 8 : !(r.width > 0 && r.height > 0))
+            return false;
+        return !offPage(el, r);
+    };
+    // Wholly above the top of the page or left of its left edge, where no scrolling by a person brings it onto the screen
+    // (a closed menu or drawer moved away, a skip link): not listed. The page begins where its root boxes begin: a page
+    // that locks its scrolling while a drawer is open fixes its body, moved up by the scroll position, and what lies
+    // above that position is still the page. A box fixed to the screen (position fixed, or inside such a box) is listed:
+    // a page may bring it back when it is scrolled (a header it hides while it is scrolled down), and a listing that
+    // dropped it would say its lines are gone. expect_visible and expect_hidden judge it by the screen's edges
+    // (offPageInPage in session.ts, kept the same otherwise: a native field, a scroller around it that could bring it
+    // back, and a page not read left to right and top to bottom leave the element as it was). Almost every element fails
+    // the first comparison, and nothing more is read.
+    let flow;
+    let bodyScrolls = false;
+    let origin;
+    const fixedUp = new Map();
+    /** whether the element is fixed to the screen: along its offset parents, one whose own is none (no style read for the others) */
+    const pinned = (el) => {
+        let e = el;
+        while (e && !(e instanceof HTMLElement))
+            e = e.parentElement ?? (e.getRootNode().host ?? null);
+        const path = [];
+        let got = false;
+        while (e && e !== document.body && e !== document.documentElement) {
+            const known = fixedUp.get(e);
+            if (known !== undefined) {
+                got = known;
+                break;
+            }
+            path.push(e);
+            const op = e.offsetParent;
+            if (!op) {
+                got = getComputedStyle(e).position === 'fixed';
+                break;
+            }
+            e = op;
+        }
+        for (const p of path)
+            fixedUp.set(p, got);
+        return got;
+    };
+    const offPage = (el, r) => {
+        if (r.bottom > 0 && r.right > 0)
+            return false;
+        if (/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName))
+            return false;
+        const root = document.documentElement;
+        const body = document.body;
+        if (!origin) {
+            const a = root.getBoundingClientRect();
+            const b = body ? body.getBoundingClientRect() : a;
+            origin = { top: Math.min(a.top, b.top), left: Math.min(a.left, b.left) };
+        }
+        if (r.bottom - origin.top > 0 && r.right - origin.left > 0)
+            return false;
+        if (pinned(el))
+            return false;
+        if (flow === undefined) {
+            const plain = (e) => { if (!e)
+                return true; const c = getComputedStyle(e); return c.direction === 'ltr' && /^horizontal/.test(c.writingMode || 'horizontal-tb'); };
+            flow = plain(root) && plain(body);
+            const rc = getComputedStyle(root);
+            bodyScrolls = rc.overflowX !== 'visible' || rc.overflowY !== 'visible';
+        }
+        if (!flow)
+            return false;
+        const up = (e) => e.parentElement ?? (e.getRootNode().host ?? null);
+        for (let p = up(el); p && p !== root; p = up(p)) {
+            if (p === body && !bodyScrolls)
+                continue;
+            const c = getComputedStyle(p);
+            if (c.overflowX === 'visible' && c.overflowY === 'visible')
+                continue;
+            const b = p.getBoundingClientRect();
+            if (b.bottom - origin.top <= 0 || b.right - origin.left <= 0)
+                continue;
+            if (p.scrollTop || p.scrollLeft || p.scrollHeight > p.clientHeight + 1 || p.scrollWidth > p.clientWidth + 1)
+                return false;
+        }
+        return true;
     };
     /**
      * Text as a person reads it: the reader of deepTextInPage (kept the same: each function runs serialized on its own),
@@ -163,6 +254,9 @@ export function snapshotInPage(opts) {
         const title = el.getAttribute('title') || el.getAttribute('alt');
         if (title)
             return clip(title);
+        // a list without a label has no name: its options are what it offers, and its line lists them
+        if (tag === 'select')
+            return '';
         const img = el.querySelector('img[alt]');
         const txt = el.innerText || el.textContent || '';
         if (txt.trim())
@@ -371,6 +465,37 @@ export function snapshotInPage(opts) {
     // inside it (a clickable card is clicked by its link, listed as before) or around it; of two nested ones, the inner.
     const parentOf = (e) => e.parentElement ?? (e.getRootNode().host || null);
     const pointer = (e) => !!e && getComputedStyle(e).cursor === 'pointer';
+    // A container with a control's role around a field (a search dialog whose whole box is a "button" that a click beside
+    // the form closes; a combobox role on the wrapper of its input) is no control that ends the listing: a real button
+    // holds no field. What is inside it is listed as on any page, after its own line. The same for one around two or
+    // more links or buttons that are shown (a navigation panel whose box has a button's role): a control that holds
+    // several controls is a region, and a person chooses among what is in it. One link or button inside stays part of
+    // its line, as a card with its own button does.
+    const ENTRY = 'input:not([type=hidden]):not([type=button]):not([type=submit]):not([type=reset]):not([type=image]):not([type=checkbox]):not([type=radio]):not([type=file]),textarea,select,[contenteditable=""],[contenteditable=true]';
+    const PRESSED = 'a[href],button';
+    const shells = new Set();
+    for (const e of interactive) {
+        if (!e.firstElementChild || e.matches('input,textarea,select,[contenteditable=""],[contenteditable=true]'))
+            continue;
+        const inner = e.querySelectorAll(`${ENTRY},${PRESSED}`);
+        let pressed = 0;
+        for (let i = 0; i < inner.length; i++) {
+            const field = !inner[i].matches(PRESSED);
+            if (!visible(inner[i]))
+                continue;
+            if (field || ++pressed > 1) {
+                shells.add(e);
+                break;
+            }
+        }
+    }
+    /** the control an element lies in: the nearest one around it that is not such a container */
+    const ctlAround = (el) => {
+        let a = el.parentElement?.closest(INTERACTIVE) ?? null;
+        while (a && shells.has(a))
+            a = a.parentElement?.closest(INTERACTIVE) ?? null;
+        return a;
+    };
     const plain = new Set();
     for (const e of maybe)
         if ((e.hasAttribute('onclick') || (pointer(e) && !pointer(parentOf(e)))) && visible(e))
@@ -381,7 +506,7 @@ export function snapshotInPage(opts) {
             if (plain.has(up))
                 holds.add(up);
     for (const e of plain) {
-        const around = e.parentElement?.closest(INTERACTIVE);
+        const around = ctlAround(e);
         if (holds.has(e) || (around && visible(around)) || Array.from(e.querySelectorAll(INTERACTIVE)).some((x) => visible(x)))
             plain.delete(e);
     }
@@ -425,7 +550,7 @@ export function snapshotInPage(opts) {
             return null;
         if (isI) {
             // skip interactive elements nested in another interactive element (e.g. span[role=button] inside <a>)
-            const parentI = el.parentElement?.closest(INTERACTIVE);
+            const parentI = ctlAround(el);
             if (!fileInput && parentI && interactive.has(parentI) && visible(parentI))
                 return null;
             const c = { el, ctl: true, body: '' };
@@ -451,7 +576,7 @@ export function snapshotInPage(opts) {
         const own = Array.from(el.childNodes).filter((n) => n.nodeType === 3).map((n) => n.textContent || '').join(' ').trim();
         if (own.length < 2)
             return null;
-        if (el.closest(INTERACTIVE) || el.closest(INFO))
+        if (ctlAround(el) || el.closest(INFO))
             return null;
         const txt = clip(el.innerText || own, 100);
         // a short value is listed every time it occurs: three products at one price are three prices, and a sort by price
@@ -521,11 +646,11 @@ export function snapshotInPage(opts) {
             if (hay.length < 2 || hay.length > 200)
                 continue;
             const m = find(hay);
-            if (!m || el.closest(INTERACTIVE) || el.closest(INFO) || !visible(el))
+            if (!m || ctlAround(el) || el.closest(INFO) || !visible(el))
                 continue;
             let inCtl = false;
             for (let up = parentOf(el); up && !inCtl; up = parentOf(up))
-                inCtl = plain.has(up) || interactive.has(up);
+                inCtl = plain.has(up) || (interactive.has(up) && !shells.has(up));
             if (inCtl)
                 continue;
             hits.push({ c: { el, ctl: false, body: '', label: '·', txt: clip(hay, 100) }, hay, at: m[0], len: m[1], pieces: true });
@@ -584,9 +709,24 @@ export function snapshotInPage(opts) {
         }
         return { items, truncated: false, url: location.href, title: document.title, maxRef: w.__fq.n, page: { forms: 0, fields: 0, required: 0, captcha: false }, texts: [], seek: { searched, matched } };
     }
+    // A listing cut at its line limit says nothing of what lies past the cut. Its next listing (`mark`) is compared with it
+    // by element: a line whose element lay past that cut may only have come within it (a menu above it closed), and a
+    // line whose element is still shown past this cut only moved; anything else is new or gone. What lies on top (a
+    // dialog) is listed after the cut, and is new or gone as itself.
+    const prev = opts.mark ? w.__fq.prev : undefined;
+    const before = prev ? new Set(prev.els) : undefined;
+    const seenOf = (el) => (!prev ? undefined : before.has(el) ? 2 : prev.past?.has(el) && !el.closest(TOP) ? 1 : 0);
+    const mark = (it, el, top) => { if (top)
+        it.top = true; const s = seenOf(el); if (s !== undefined)
+        it.seen = s; return it; };
+    const els = []; // the element of each line of `items`
+    let cutAt = -1; // where in `all` the cut fell
     const main = { seen: new Set(), files: 0, mode: opts.mode, build: true, hay: false };
-    for (const el of all) {
+    for (let i = 0; i < all.length; i++) {
+        const el = all[i];
         if (items.length >= opts.max) {
+            if (cutAt < 0)
+                cutAt = i;
             truncated = true;
             tops ??= opts.extra ? all.filter((e) => e.matches(TOP) && visible(e)) : [];
             if (!tops.length || items.length >= opts.max + (opts.extra ?? 0))
@@ -595,24 +735,49 @@ export function snapshotInPage(opts) {
                 continue;
         }
         const c = lineOf(el, main);
-        if (c)
-            items.push(give(c));
+        if (c) {
+            items.push(mark(give(c), c.el, cutAt >= 0));
+            els.push(c.el);
+        }
     }
     const onTop = truncated && items.length > opts.max ? items.length - opts.max : 0;
-    if (main.files > MAX_HIDDEN_FILES)
+    if (main.files > MAX_HIDDEN_FILES) {
         items.push({ line: `… ${main.files - MAX_HIDDEN_FILES} more hidden file inputs` });
+        els.push(null);
+    }
+    let fate;
+    if (opts.mark) {
+        // past the cut: only what a listing could have shown there (a control the page hides until a filter shows it was
+        // not there for a person, and is new when it comes), and a hidden file input, which is listed
+        const fileIn = (e) => e.tagName === 'INPUT' && e.type === 'file';
+        const shown = (e) => fileIn(e) || e.checkVisibility?.({ checkVisibilityCSS: true }) !== false;
+        const pastNow = cutAt >= 0 ? new WeakSet(all.slice(cutAt).filter(shown)) : null;
+        if (prev) {
+            const listed = new Set(els);
+            fate = prev.els.map((el) => (!el ? 0 : listed.has(el) ? 2 : el.isConnected && pastNow?.has(el) && (visible(el) || fileIn(el)) ? 1 : 0));
+        }
+        w.__fq.prev = { els, past: pastNow };
+        // the frames of the page: a frame listed after a cut listing is new when its element was not in the page then
+        w.__fq.framesBefore = w.__fq.frames;
+        w.__fq.frames = new WeakSet(all.filter((e) => e.tagName === 'IFRAME' || e.tagName === 'FRAME'));
+    }
     // The automatic listing of a page that was cut: the lines on the screen now, in document order, and how many lie
     // outside it, under which headings (those of the highest levels first, at most six, in document order). When the
-    // screen alone holds more than `max` lines, the listing is cut as above. A line's box is read only for elements that
-    // have a line; a control's name and state only for those on the screen.
+    // screen alone holds more lines than the listing gives (a dense page), its first lines are listed and the rest of it
+    // is counted (`cut`); what lies on top (an open dialog, usually at the end of the document) is still listed then, in
+    // at most `extra` lines. A line's box is read only for elements that have a line; a control's name and state only for
+    // those that are listed.
     let screen;
-    if (opts.screen && truncated) {
+    const cap = opts.screenOver ?? opts.max;
+    if (opts.screen && (truncated || items.length > cap)) {
         const W = innerWidth;
         const H = innerHeight;
         const p = { seen: new Set(), files: 0, mode: opts.mode, build: false, hay: false };
         const shown = [];
         let outside = 0;
-        let full = false;
+        let cut = 0;
+        let topLines = 0;
+        let over; // what lies on top, looked up once the screen's listing is full
         const cur = ['', '', '']; // the latest h1, h2 and h3 above the element
         const heads = [];
         const known = new Set();
@@ -628,25 +793,33 @@ export function snapshotInPage(opts) {
             }
             const r = el.getBoundingClientRect();
             if (r.bottom > 0 && r.right > 0 && r.top < H && r.left < W) {
-                if (shown.length >= opts.max) {
-                    full = true;
-                    break;
+                let take = shown.length < cap;
+                let topped = false;
+                if (!take && topLines < (opts.extra ?? 0)) {
+                    over ??= tops ?? all.filter((e) => e.matches(TOP) && visible(e));
+                    if (over.some((t) => t.contains(el))) {
+                        take = true;
+                        topped = true;
+                        topLines++;
+                    }
                 }
-                if (c.ctl)
-                    control(c, false);
-                shown.push(give(c));
-                continue;
+                if (take) {
+                    if (c.ctl)
+                        control(c, false);
+                    shown.push(mark(give(c), c.el, topped));
+                    continue;
+                }
+                cut++;
             }
-            outside++;
+            else
+                outside++;
             cur.forEach((t, k) => { if (t && !known.has(`${k}${t}`)) {
                 known.add(`${k}${t}`);
                 heads.push({ t, level: k + 1, i: heads.length });
             } });
         }
-        if (!full) {
-            const under = [...heads].sort((a, b) => a.level - b.level || a.i - b.i).slice(0, 6).sort((a, b) => a.i - b.i).map((h) => clip(h.t, 30));
-            screen = { items: shown, outside, under, more: heads.length - under.length };
-        }
+        const under = [...heads].sort((a, b) => a.level - b.level || a.i - b.i).slice(0, 6).sort((a, b) => a.i - b.i).map((h) => clip(h.t, 30));
+        screen = { items: shown, outside, under, more: heads.length - under.length, cut, top: topLines };
     }
     // What the page says apart from its controls: one line per visible block of text, a short table row as one line so a
     // label stays with its value ("Grand total 120.49 EUR"). Collected in every mode and never part of `items`: the
@@ -677,7 +850,7 @@ export function snapshotInPage(opts) {
             for (; up && !inside; up = up.parentElement)
                 inside = covered.has(up);
             // a control's own text is its name, which its line already carries
-            if (inside || el.closest(INTERACTIVE) || !visible(el))
+            if (inside || (interactive.has(el) && !shells.has(el)) || ctlAround(el) || !visible(el))
                 continue;
             const row = el.closest('tr');
             if (row) {
@@ -779,7 +952,7 @@ export function snapshotInPage(opts) {
             pics.push({ alt: clip(img.alt || '', 60), file: clip(file, 60), src: src.slice(0, 300), x: Math.round(r.left + scrollX), y: Math.round(r.top + scrollY), w: Math.round(r.width), h: Math.round(r.height) });
         }
     }
-    return { items, truncated, url: location.href, title: document.title, maxRef: w.__fq.n, page, texts, ...(onTop ? { onTop } : {}), ...(screen ? { screen } : {}), ...(pics ? { pics } : {}) };
+    return { items, truncated, url: location.href, title: document.title, maxRef: w.__fq.n, page, texts, ...(onTop ? { onTop } : {}), ...(screen ? { screen } : {}), ...(pics ? { pics } : {}), ...(fate ? { fate } : {}) };
 }
 // Resolves when the DOM has been quiet for `quietMs`, or after `maxMs`.
 /**
