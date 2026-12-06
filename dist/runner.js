@@ -254,6 +254,51 @@ function nearLines(pool, expected) {
     return out;
 }
 /**
+ * For a text that was not found and is a value more than words: an amount, a date, a share. The lines of the page that
+ * hold a value of the same form, which is the text with other digits in it: "$138.00" is "$" and a number, and the
+ * page's "$92.00", "$7.99" and "$199.99" are what the check was about. A value that stands on a line of its own gets
+ * the line before it as its label ("Grand Total $199.99"). Nothing for a pattern, for a bare number (every number of
+ * the page has its form) and for a text without a digit.
+ */
+function shapeLines(pool, expected, max = 8, chars = 320) {
+    if (/^\/.+\/[dgimsuy]*$/.test(expected))
+        return [];
+    const want = oneSpace(expected).trim();
+    const pieces = want.split(/(\d[\d.,]*\d|\d)/);
+    if (pieces.length < 2 || !pieces.filter((_, i) => i % 2 === 0).join('').replace(/\s/g, ''))
+        return [];
+    const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s*');
+    let shape;
+    try {
+        shape = new RegExp(`${pieces[0] ? '' : '(?<![\\d.,])'}${pieces.map((p, i) => (i % 2 ? '(?:\\d[\\d.,]*\\d|\\d)' : esc(p))).join('')}${pieces[pieces.length - 1] ? '' : '(?!\\d)'}`, 'u');
+    }
+    catch {
+        return [];
+    }
+    const lines = pool.flatMap((t) => t.split('\n')).map((l) => oneSpace(l).trim()).filter(Boolean);
+    const out = [];
+    let used = 0;
+    for (let k = 0; k < lines.length && out.length < max; k++) {
+        const line = lines[k];
+        const m = shape.exec(line);
+        if (!m)
+            continue;
+        // alone on its line: the line before it is its label, when that line has words
+        const alone = !/[\p{L}\d]/u.test(line.replace(m[0], ''));
+        const label = alone && k > 0 && /\p{L}/u.test(lines[k - 1]) && !shape.test(lines[k - 1]) ? lines[k - 1] : '';
+        const start = line.length <= MATCH_CHARS ? 0 : Math.max(0, Math.min(m.index - 20, line.length - MATCH_CHARS));
+        const own = `${start ? '…' : ''}${line.slice(start, start + MATCH_CHARS).trim()}${start + MATCH_CHARS < line.length ? '…' : ''}`;
+        const part = label ? `${label.length > 40 ? '…' + label.slice(-39) : label} ${own}` : own;
+        if (out.includes(part))
+            continue;
+        if (used + part.length > chars)
+            break;
+        out.push(part);
+        used += part.length;
+    }
+    return out;
+}
+/**
  * FQA-23: for an assertion that passes when something is NOT found, a value written as a regex must be one: a syntax
  * error would otherwise turn into a substring search for the pattern's own text, which is never found, and pass.
  */
@@ -308,16 +353,52 @@ async function severalNote(many) {
     return ` (the first of ${got.n} matches${got.other ? `, ${state(got.first)}; ${got.other.ref || 'another'} is ${state(got.other.off)}` : ''})`;
 }
 /** In the page: true for a choice that shows it is chosen now: a checked radio button (or the label of one), a selected option, tab or row. */
-function selectedInPage(x) {
+function clickedInPage(x) {
     const el = x.tagName === 'LABEL' && x.control ? x.control : x;
     const role = el.getAttribute('role') || '';
-    if (el.tagName === 'INPUT' && el.type === 'radio')
-        return !!el.checked;
-    if (/^(radio|menuitemradio)$/.test(role))
-        return el.getAttribute('aria-checked') === 'true';
-    if (/^(option|tab|treeitem|row|gridcell)$/.test(role))
-        return el.getAttribute('aria-selected') === 'true';
-    return false;
+    const selected = el.tagName === 'INPUT' && el.type === 'radio' ? !!el.checked
+        : /^(radio|menuitemradio)$/.test(role) ? el.getAttribute('aria-checked') === 'true'
+            : /^(option|tab|treeitem|row|gridcell)$/.test(role) ? el.getAttribute('aria-selected') === 'true' : false;
+    // The click submits a form: the text fields of that form which a snapshot has listed, by their ref, with what they
+    // hold now. That is what the form is sent with (forms.ts). Never a password, a hidden field or a card field.
+    const by = x.closest('button,input');
+    if (!by || !by.form || !(by.tagName === 'BUTTON' ? by.type === 'submit' : by.type === 'submit' || by.type === 'image'))
+        return { selected };
+    const form = [];
+    const all = by.form.elements;
+    let unlisted = 0; // such fields that no listing has given a ref: the page was reached, or the form put into it, since
+    for (let i = 0; i < all.length && i < 300 && form.length < 40; i++) {
+        const f = all[i];
+        const ref = f.getAttribute('data-fq');
+        const text = f.tagName === 'TEXTAREA' || (f.tagName === 'INPUT' && !/^(hidden|password|submit|button|image|reset|checkbox|radio|file|range|color)$/.test(f.type));
+        if (!text || /^cc-|password/.test(f.getAttribute('autocomplete') || ''))
+            continue;
+        if (ref)
+            form.push({ ref, v: String(f.value ?? '').slice(0, 80) });
+        else if (f.value)
+            unlisted++;
+    }
+    return { selected, ...(form.length ? { form } : {}), ...(unlisted ? { unlisted } : {}) };
+}
+/**
+ * In the page: which of these fields (by ref) the page marks as wrong now: aria-invalid, the browser's :invalid, or a
+ * class that says so on the field or on one of the two elements around it. What a refusal is about, when it has no
+ * words for it (forms.ts).
+ */
+export function markedInPage(refs) {
+    const BAD = /(^|[\s_-])(error|invalid|danger|wrong)([\s_-]|$)/i;
+    return refs.filter((ref) => {
+        const el = document.querySelector(`[data-fq="${ref}"]`);
+        if (!el)
+            return false;
+        if (el.getAttribute('aria-invalid') === 'true' || el.matches(':invalid'))
+            return true;
+        let x = el;
+        for (let i = 0; i < 3 && x && x.tagName !== 'FORM'; i++, x = x.parentElement)
+            if (BAD.test(String(x.getAttribute('class') ?? '')))
+                return true;
+        return false;
+    });
 }
 /**
  * In the page: where a visible element is, for the line of a check that passed. On the screen when a click at its centre
@@ -395,6 +476,8 @@ export async function runStep(session, s, tmpl, o = {}) {
     const facts = [];
     let after;
     let entered;
+    let submitted;
+    let listed;
     let target; // the element the step acted on, to explain a failure
     // the container limit and the recorded identity go with every target lookup, and back into the recording
     const opt = { within: s.within, identity: s.id };
@@ -550,7 +633,19 @@ export async function runStep(session, s, tmpl, o = {}) {
                 // act on the box itself (checkHeld): its click is not looked up and sent again to the box drawn in its place.
                 // A choice that shows it is chosen (an option, a tab, a radio button): read before the click, so a click that
                 // changes nothing is not taken for a page that does not answer. One evaluation.
-                const was = s.do === 'click' ? await r.loc.evaluate(selectedInPage, undefined, { timeout: 300 }).catch(() => false) : false;
+                // The same evaluation reads what a form is sent with, when the click submits one.
+                let before = s.do === 'click' ? await r.loc.evaluate(clickedInPage, undefined, { timeout: 300 }).catch(() => undefined) : undefined;
+                // A form that holds values in fields no listing has shown: the page was reached, or the form put into it, in
+                // this batch (open, fill and send in one call is how agents work). One listing gives its fields their refs.
+                if (before?.unlisted && !o.replay) {
+                    const snap = await session.snapshot('interactive').catch(() => undefined);
+                    if (snap) {
+                        listed = snap.items.map((i) => i.line);
+                        before = await r.loc.evaluate(clickedInPage, undefined, { timeout: 300 }).catch(() => before);
+                    }
+                }
+                const was = !!before?.selected;
+                submitted = before?.form;
                 const held = s.do === 'check' || s.do === 'uncheck' ? await checkHeld(r.loc, s.do, timeout, session.signal) : undefined;
                 const replaced = !!held && 'replaced' in held;
                 if (replaced)
@@ -1027,7 +1122,10 @@ export async function runStep(session, s, tmpl, o = {}) {
                 if (!ok && want) {
                     // on the whole page: the lines nearest to what was asked for (a count that differs by a few, another
                     // wording), which is what the next call would have been made to read. One more look, only on this failure.
-                    const near = s.target || s.within ? [] : nearLines((await session.deepTexts(true).catch(() => [])).map((x) => x.text), text);
+                    const lines = s.target || s.within ? [] : (await session.deepTexts(true).catch(() => [])).map((x) => x.text);
+                    // …or, for a value (an amount, a date), the page's values of the same form with their labels
+                    const byWords = nearLines(lines, text);
+                    const near = byWords.length ? byWords : shapeLines(lines, text);
                     // the text is the name of an element (a picture link's alt text, a button's label) and not shown as text: said,
                     // with the element, since a check of the name is what was meant. One more look, only on this failure
                     const named = s.target || s.within || isRe(text) ? [] : await session.namedOnly(text).catch(() => []);
@@ -1423,7 +1521,7 @@ export async function runStep(session, s, tmpl, o = {}) {
         // a value read from the target (expect_text with no value) is kept as recorded above
         if (recorded && tmpl?.value !== undefined && tmpl.value !== '' && s.do !== 'dialog')
             recorded.value = tmpl.value;
-        return { ok: true, ms: Date.now() - t0, line: `✓ ${label}${tookPart(took)}${taken}${nth ?? ''}${whole}${note ? ' — ' + note : ''} (${Date.now() - t0}ms)`, recorded, facts, after, ...(entered ? { entered } : {}) };
+        return { ok: true, ms: Date.now() - t0, line: `✓ ${label}${tookPart(took)}${taken}${nth ?? ''}${whole}${note ? ' — ' + note : ''} (${Date.now() - t0}ms)`, recorded, facts, after, ...(entered ? { entered } : {}), ...(submitted ? { submitted } : {}), ...(listed ? { listed } : {}) };
     }
     catch (e) {
         const full = String(e?.message || e);

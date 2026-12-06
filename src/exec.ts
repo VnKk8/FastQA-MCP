@@ -1,7 +1,7 @@
 // The one place where steps are executed. MCP `open` / `act`, MCP `flow run` and the CLI all go through runBatch,
 // so action scopes, observation, detection and policy behave identically with and without a model.
 import { Session, sleep, type Step, type RecordedStep } from './session.js';
-import { runStep, bind, labelOf, type StepResult } from './runner.js';
+import { runStep, bind, labelOf, markedInPage, type StepResult } from './runner.js';
 import type { Observer } from './observation/observer.js';
 import { summarize, type QualityBlock } from './quality/summary.js';
 import type { PolicyOutcome } from './quality/engine.js';
@@ -9,10 +9,11 @@ import type { ActionRecord, Association, Finding, RequestRecord } from './observ
 import type { SessionEvent } from './session.js';
 import { INTERACTIVE, NAVIGATES } from './correlation/actions.js';
 import { framesStart, framesRead, framesLine } from './frames.js';
-import { PROBED, failed, deadClick, deadSubmit, silentFailures, stuckLoading, toldOf, type ActionEffects, type Judging } from './quality/effects.js';
+import { PROBED, failed, deadClick, deadSubmit, formSent, silentFailures, stuckLoading, toldOf, type ActionEffects, type Judging } from './quality/effects.js';
 import { mergeProbes, EMPTY_SRC, type ProbeData } from './probe.js';
 import { effectLine, eventText, FACT } from './facts.js';
 import { keptLine, emptied, type Held } from './kept.js';
+import { sentIdeas, type SentField, type Refusal } from './forms.js';
 
 /** How long after its action a suspected silent failure or dead click is watched before it is judged (only then). */
 const SUSPECT_WAIT_MS = 1000;
@@ -90,6 +91,8 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
   };
   // what the batch set, by control: the last entry of a control is the one a later step is expected to leave in it
   const entered = new Map<string, { i: number; e: NonNullable<StepResult['entered']> }>();
+  // the forms a click of this batch submitted: what each was sent with, and the listing its fields are named in
+  const submits = new Map<number, { fields: SentField[]; lines: string[] }>();
   const earlier = session.takeEvents(); // between the previous batch and this one
   const assertions: Assertions = { passed: 0, failed: 0 };
   let ok = true; let failedAt: number | undefined; let cancelled = false; let softFailed = 0;
@@ -133,6 +136,9 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
         obs.actions.executed(action); // what follows is the settle phase
         const executedAt = Date.now();
         stepOk = r.ok;
+        if (r.ok && r.submitted && o.facts) submits.set(i, { fields: r.submitted, lines: r.listed ?? session.lastLines });
+        // what the agent wrote itself (not the value of a {{placeholder}}): see sentIdeas
+        if (r.ok && o.facts && (step.do === 'fill' || step.do === 'type') && step.value && !/\{\{\w+\}\}/.test(step.value) && session.typed.size < 2000) session.typed.add(step.value.trim());
         if (r.ok && r.entered) entered.set(JSON.stringify([r.recorded?.target ?? step.target, r.recorded?.frame ?? step.frame, r.recorded?.within ?? step.within]), { i, e: r.entered });
         lines.push(o.number ? `${String(i + 1).padStart(2)}. ${r.line}` : r.line);
         facts[i] = (r.facts ?? []).map((f) => FACT + f);
@@ -208,6 +214,9 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
         let last = -1;
         for (let j = watched.length - 1; j > i && last < 0; j--) if (watched[j] && READ_AFTER.test(steps[j].do)) last = j;
         if (last < 0) return undefined; // no such step ran after it (it failed, or the batch ended before it)
+        // the batch itself went to a page after the value was set (goto, back): the control there is that page's own,
+        // at its start, even when the address is the same. Only what the save itself made of the page is read.
+        if (steps.some((x, j) => j > i && j < lines.length && NAVIGATES.test(x.do))) return undefined;
         const now = await e.read().catch(() => undefined);
         if (!now) return undefined;
         // the step is named by its control, not by a bare ref: click "Update" says more than click "e12"
@@ -265,12 +274,24 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
     // otherwise judged again, so a late request or message still shows in the facts
     const effects = judged && judged.gen === generation() ? judged.all : judge(session, watched, windows, events);
     const byStep = new Map(effects.map((e) => [e.action.actionId, e]));
+    // the fields of a submitted form that the page marks as wrong now: what a refusal without words is about (forms.ts)
+    const marks = new Map<number, Set<string>>();
+    for (const [i, sub] of submits) marks.set(i, new Set(await session.page?.evaluate(markedInPage, sub.fields.map((f) => f.ref)).catch(() => [] as string[]) ?? []));
+    const refusalOf = (e: ActionEffects, marked: Set<string>): Refusal => {
+      const ps = [e.probe, e.gap].filter((p): p is ProbeData => !!p);
+      return { said: ps.flatMap((p) => [...p.messages.map((m) => m.text), ...p.texts, ...(p.toned ?? []).map((t) => t.text), ...p.invalid.map((x) => x.message)]), invalid: ps.flatMap((p) => p.invalid.map((x) => x.name)), marked };
+    };
     text = [
       ...(earlier.length ? [`${FACT}before this batch: ${earlier.map(eventText).join(' · ')}`] : []),
       ...lines.flatMap((l, i) => {
         const w = watched[i];
         const e = w ? byStep.get(w.action.actionId) : undefined;
-        const eff = e && !NAVIGATES.test(e.action.do) ? effectLine(e, events[i] ?? [], goneAfter(windows, i)) : undefined;
+        const said = e && !NAVIGATES.test(e.action.do) ? effectLine(e, events[i] ?? [], goneAfter(windows, i)) : undefined;
+        // a click that submitted a form: what its fields still wait for, once the form went out (forms.ts)
+        const sub = submits.get(i);
+        let more: string[] = [];
+        if (sub && e) try { more = sentIdeas(sub.lines, sub.fields, formSent(e) ? 'sent' : deadSubmit(e) ? 'silent' : 'refused', session.ideasSaid, session.sentWith, session.typed, formSent(e) ? undefined : refusalOf(e, marks.get(i) ?? new Set())); } catch { /* probe data the page tampered with: no ideas */ }
+        const eff = more.length ? (said ? `${said} · ${more.join(' · ')}` : FACT + more.join(' · ')) : said;
         const own = !eff && events[i]?.length ? `${FACT}${events[i].map(eventText).join(' · ')}` : undefined;
         return [l, ...(facts[i] ?? []), ...(eff ? [eff] : []), ...(own ? [own] : [])];
       }),

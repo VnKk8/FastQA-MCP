@@ -1,14 +1,15 @@
 // The one place where steps are executed. MCP `open` / `act`, MCP `flow run` and the CLI all go through runBatch,
 // so action scopes, observation, detection and policy behave identically with and without a model.
 import { sleep } from './session.js';
-import { runStep, bind, labelOf } from './runner.js';
+import { runStep, bind, labelOf, markedInPage } from './runner.js';
 import { summarize } from './quality/summary.js';
 import { INTERACTIVE, NAVIGATES } from './correlation/actions.js';
 import { framesStart, framesRead, framesLine } from './frames.js';
-import { PROBED, failed, deadClick, deadSubmit, silentFailures, stuckLoading, toldOf } from './quality/effects.js';
+import { PROBED, failed, deadClick, deadSubmit, formSent, silentFailures, stuckLoading, toldOf } from './quality/effects.js';
 import { mergeProbes, EMPTY_SRC } from './probe.js';
 import { effectLine, eventText, FACT } from './facts.js';
 import { keptLine, emptied } from './kept.js';
+import { sentIdeas } from './forms.js';
 /** How long after its action a suspected silent failure or dead click is watched before it is judged (only then). */
 const SUSPECT_WAIT_MS = 1000;
 /** Steps after which the page is given a bounded moment to settle (the 0.3 set, plus cookies, upload, swipe, scroll and back). */
@@ -46,6 +47,8 @@ export async function runBatch(session, steps, o) {
     };
     // what the batch set, by control: the last entry of a control is the one a later step is expected to leave in it
     const entered = new Map();
+    // the forms a click of this batch submitted: what each was sent with, and the listing its fields are named in
+    const submits = new Map();
     const earlier = session.takeEvents(); // between the previous batch and this one
     const assertions = { passed: 0, failed: 0 };
     let ok = true;
@@ -98,6 +101,11 @@ export async function runBatch(session, steps, o) {
                 obs.actions.executed(action); // what follows is the settle phase
                 const executedAt = Date.now();
                 stepOk = r.ok;
+                if (r.ok && r.submitted && o.facts)
+                    submits.set(i, { fields: r.submitted, lines: r.listed ?? session.lastLines });
+                // what the agent wrote itself (not the value of a {{placeholder}}): see sentIdeas
+                if (r.ok && o.facts && (step.do === 'fill' || step.do === 'type') && step.value && !/\{\{\w+\}\}/.test(step.value) && session.typed.size < 2000)
+                    session.typed.add(step.value.trim());
                 if (r.ok && r.entered)
                     entered.set(JSON.stringify([r.recorded?.target ?? step.target, r.recorded?.frame ?? step.frame, r.recorded?.within ?? step.within]), { i, e: r.entered });
                 lines.push(o.number ? `${String(i + 1).padStart(2)}. ${r.line}` : r.line);
@@ -204,6 +212,10 @@ export async function runBatch(session, steps, o) {
                         last = j;
                 if (last < 0)
                     return undefined; // no such step ran after it (it failed, or the batch ended before it)
+                // the batch itself went to a page after the value was set (goto, back): the control there is that page's own,
+                // at its start, even when the address is the same. Only what the save itself made of the page is read.
+                if (steps.some((x, j) => j > i && j < lines.length && NAVIGATES.test(x.do)))
+                    return undefined;
                 const now = await e.read().catch(() => undefined);
                 if (!now)
                     return undefined;
@@ -277,12 +289,29 @@ export async function runBatch(session, steps, o) {
         // otherwise judged again, so a late request or message still shows in the facts
         const effects = judged && judged.gen === generation() ? judged.all : judge(session, watched, windows, events);
         const byStep = new Map(effects.map((e) => [e.action.actionId, e]));
+        // the fields of a submitted form that the page marks as wrong now: what a refusal without words is about (forms.ts)
+        const marks = new Map();
+        for (const [i, sub] of submits)
+            marks.set(i, new Set(await session.page?.evaluate(markedInPage, sub.fields.map((f) => f.ref)).catch(() => []) ?? []));
+        const refusalOf = (e, marked) => {
+            const ps = [e.probe, e.gap].filter((p) => !!p);
+            return { said: ps.flatMap((p) => [...p.messages.map((m) => m.text), ...p.texts, ...(p.toned ?? []).map((t) => t.text), ...p.invalid.map((x) => x.message)]), invalid: ps.flatMap((p) => p.invalid.map((x) => x.name)), marked };
+        };
         text = [
             ...(earlier.length ? [`${FACT}before this batch: ${earlier.map(eventText).join(' · ')}`] : []),
             ...lines.flatMap((l, i) => {
                 const w = watched[i];
                 const e = w ? byStep.get(w.action.actionId) : undefined;
-                const eff = e && !NAVIGATES.test(e.action.do) ? effectLine(e, events[i] ?? [], goneAfter(windows, i)) : undefined;
+                const said = e && !NAVIGATES.test(e.action.do) ? effectLine(e, events[i] ?? [], goneAfter(windows, i)) : undefined;
+                // a click that submitted a form: what its fields still wait for, once the form went out (forms.ts)
+                const sub = submits.get(i);
+                let more = [];
+                if (sub && e)
+                    try {
+                        more = sentIdeas(sub.lines, sub.fields, formSent(e) ? 'sent' : deadSubmit(e) ? 'silent' : 'refused', session.ideasSaid, session.sentWith, session.typed, formSent(e) ? undefined : refusalOf(e, marks.get(i) ?? new Set()));
+                    }
+                    catch { /* probe data the page tampered with: no ideas */ }
+                const eff = more.length ? (said ? `${said} · ${more.join(' · ')}` : FACT + more.join(' · ')) : said;
                 const own = !eff && events[i]?.length ? `${FACT}${events[i].map(eventText).join(' · ')}` : undefined;
                 return [l, ...(facts[i] ?? []), ...(eff ? [eff] : []), ...(own ? [own] : [])];
             }),

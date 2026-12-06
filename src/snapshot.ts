@@ -453,7 +453,7 @@ export function snapshotInPage(opts: SnapOptions): { items: SnapItem[]; truncate
    * is matched against. A control gets its ref only when its line is given (`give`), in the order the lines are given.
    */
   type Pass = { seen: Set<string>; files: number; mode: 'interactive' | 'full'; build: boolean; hay: boolean };
-  type Line = { el: Element; ctl: boolean; body: string; role?: string; name?: string; plain?: boolean; label?: string; txt?: string; hay?: string };
+  type Line = { el: Element; ctl: boolean; body: string; role?: string; name?: string; plain?: boolean; label?: string; txt?: string; hay?: string; /** the element whose text the line shows, when not `el` (a table row) */ at?: Element };
   /** a control's role, name and state, as its line shows them */
   const control = (c: Line, hay: boolean) => {
     const role = roleOf(c.el);
@@ -508,9 +508,42 @@ export function snapshotInPage(opts: SnapOptions): { items: SnapItem[]; truncate
     }
     return { el, ctl: false, body: `· ${q(txt)}`, label: '·', txt, ...(p.hay ? { hay: readText(el, 1000) } : {}) };
   };
+  // Text the page shows struck through (an old price beside the new one, a task that is done) reads like any other
+  // text once it is a line of a listing, and a sort by price read from such lines looks wrong. The line says so, from
+  // what the browser draws: the line of the element or of one around it, which is not drawn through a box of its own
+  // (inline-block, floated, positioned) inside struck text.
+  const struckMemo = new WeakMap<Element, boolean>();
+  const struckAt = (el: Element): boolean => {
+    let v = struckMemo.get(el);
+    if (v !== undefined) return v;
+    const cs = getComputedStyle(el);
+    if (cs.textDecorationLine.includes('line-through')) v = true;
+    else {
+      const up = parentOf(el);
+      const ownBox = /^inline-(block|flex|grid|table)$/.test(cs.display) || cs.float !== 'none' || cs.position === 'absolute' || cs.position === 'fixed';
+      v = !ownBox && !!up && struckAt(up);
+    }
+    struckMemo.set(el, v);
+    return v;
+  };
+  /** what follows a text line: ' [struck through]', ' [struck through: "the part"]' when only a part of it is, or '' */
+  const struckOf = (el: Element, shown: string): string => {
+    if (struckAt(el)) return ' [struck through]';
+    if (!el.firstElementChild) return '';
+    const parts: string[] = [];
+    for (const d of Array.from(el.querySelectorAll('*')).slice(0, 40)) {
+      const up = parentOf(d);
+      if (!struckAt(d) || (up && struckAt(up)) || !visible(d)) continue; // the outermost struck element only
+      const t = clip((d as HTMLElement).innerText || d.textContent || '', 40);
+      if (t && !parts.includes(t)) parts.push(t);
+    }
+    if (!parts.length) return '';
+    if (parts.length === 1 && parts[0] === shown) return ' [struck through]';
+    return ` [struck through: ${parts.slice(0, 2).map(q).join(', ')}${parts.length > 2 ? ', …' : ''}]`;
+  };
   /** the line as it is given: a control with its ref, stamped now if it has none */
   const give = (c: Line): SnapItem => {
-    if (!c.ctl) return { line: c.body };
+    if (!c.ctl) return { line: c.label === '·' ? c.body + struckOf(c.at ?? c.el, c.txt ?? '') : c.body };
     let ref = c.el.getAttribute('data-fq');
     if (!ref) { ref = 'e' + (++w.__fq.n); c.el.setAttribute('data-fq', ref); }
     const { hint, code } = hintOf(c.el, c.role!, c.name!, c.plain);
@@ -576,7 +609,7 @@ export function snapshotInPage(opts: SnapOptions): { items: SnapItem[]; truncate
           if (t.length >= 2 && t.length <= 120) {
             if (rowSaid.has(row)) continue;
             rowSaid.add(row);
-            c.body = `· ${q(t)}`; h.hay = ''; // the whole row is shown
+            c.body = `· ${q(t)}`; c.at = row; c.txt = t; h.hay = ''; // the whole row is shown
           }
         }
         // a repeated longer text in pieces is listed once, as a line of the listing is

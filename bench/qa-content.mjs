@@ -9,6 +9,11 @@
 //    no field marked. Not for a page that answers in any way, hides rows, takes the form away or sends a moment later.
 // 3. Test ideas from what a field is for (a phone number of letters), named with their values in the page line, once.
 // 4. A lead about a page that does not exist speaks of the page and the link, not of an endpoint and its inputs.
+// 5. A form that is sent: under the click that sent it, the checks its fields still wait for, and a value it was sent
+//    with that is none of its kind (letters for a phone number). Said once; never for a form that was refused.
+// 6. The plan: the checks the user asked for, passed on once (open {plan}), and the batches that name one of them (act
+//    {plan_item}). A result says what of the plan is checked and what is still open, when that changed. Coverage is
+//    measured against this list only: with no plan, nothing is said, and nothing is guessed from the site.
 // End to end over MCP, against pages served here.
 import http from 'node:http';
 import { connect, suite } from './lib.mjs';
@@ -66,7 +71,48 @@ const pages = {
   // 4. a link to a page that does not exist, and a call the server refuses
   '/links': () => html('Links', `<a href="/missing/maker/">Maker</a> <button type="button" id="b">Load</button>`, `document.getElementById('b').onclick = async () => { await fetch('/api/none', { method: 'POST', body: '{}' }); say('Could not load'); };`),
   '/need': () => html('Need', `<form><label>Full name <input id="fn" required></label> <label>Age <input id="ag" type="number" min="18" required></label> <button>Go</button></form>`),
+  // the same field on two pages, with another limit on each; and a field that has no name at all
+  '/stock-a': () => html('Stock a', `<form><label>Pieces <input type="number" min="1" max="15"></label> <input type="number" min="2" max="9"> <button>Add</button></form>`),
+  '/stock-b': () => html('Stock b', `<form><label>Pieces <input type="number" min="1" max="12"></label> <input type="number" min="3" max="7"> <button>Add</button></form>`),
   '/find': () => html('Find', `<form role="search"><label>Search <input id="s" type="search"></label> <button>Go</button></form>`),
+  // 5. forms that are sent, each with fields of its own names (an idea is named once in a session). `how` handles it.
+  ...Object.fromEntries(Object.entries({
+    '/order': [`<label>Name <input id="nm"></label> <label>Daytime phone <input id="ph"></label> <label>Postcode <input id="zip"></label> <label>Promo code <input id="cp"></label> <label>Billing e-mail <input id="be"></label>`, `f.onsubmit = async (e) => { e.preventDefault(); await fetch('/api/qty', { method: 'POST', body: 'o' }); say('Order received'); };`],
+    '/order-tried': [`<label>Mobile phone <input id="ph"></label> <label>ZIP <input id="zip"></label> <label>Voucher <input id="cp"></label>`, `f.onsubmit = async (e) => { e.preventDefault(); await fetch('/api/qty', { method: 'POST', body: 'o' }); say('Order received'); };`],
+    '/order-plain': [`<label>Telephone <input id="ph" name="t"></label> <label>Post code <input id="zip" name="z"></label>`, '', ' action="/order-done"'],
+    // the opposites: a form that was refused, in whatever way, is not asked for more checks
+    '/order-refuse': [`<label>Contact phone <input id="ph"></label>`, `f.onsubmit = (e) => { e.preventDefault(); say('Please enter a valid phone number'); };`],
+    '/order-fail': [`<label>Work phone <input id="ph"></label>`, `f.onsubmit = async (e) => { e.preventDefault(); await fetch('/api/none', { method: 'POST', body: 'o' }); };`],
+    '/order-error': [`<label>Home phone <input id="ph"></label>`, `f.onsubmit = async (e) => { e.preventDefault(); await fetch('/api/qty', { method: 'POST', body: 'o' }); document.getElementById('st').className = 'error'; say('Error: the order could not be placed'); };`],
+    '/order-need': [`<label>Cell phone <input id="ph"></label> <label>Full name <input id="fn" required></label>`, ''],
+    // a form the page cancels without a word, whatever it holds
+    '/order-dead': [`<label>Office phone <input id="ph"></label> <label>Area postcode <input id="zip"></label>`, `f.onsubmit = (e) => { e.preventDefault(); };`],
+    '/order-var': [`<label>Day phone <input id="ph"></label>`, `f.onsubmit = async (e) => { e.preventDefault(); await fetch('/api/qty', { method: 'POST', body: 'o' }); say('Order received'); };`],
+    '/order-held': [`<label>Name <input id="nm"></label> <label>Evening phone <input id="ph" value="call-me"></label>`, `f.onsubmit = async (e) => { e.preventDefault(); await fetch('/api/qty', { method: 'POST', body: 'o' }); say('Order received'); };`],
+    '/order-secret': [`<label>Login <input id="lg"></label> <label>Password <input id="pw" type="password"></label>`, `f.onsubmit = async (e) => { e.preventDefault(); await fetch('/api/qty', { method: 'POST', body: 'o' }); say('Welcome'); };`],
+    // 5b. forms that no listing has shown: the page is reached inside the batch that fills and sends them
+    '/order-b1': [`<label>Line phone <input id="ph"></label>`, `f.onsubmit = async (e) => { e.preventDefault(); await fetch('/api/qty', { method: 'POST', body: 'o' }); say('Order received'); };`],
+    '/order-b2': [`<label>Desk phone <input id="ph"></label>`, `f.onsubmit = (e) => { e.preventDefault(); };`],
+    '/order-b3': [`<label>Login name <input id="lg"></label> <label>Password <input id="pw" type="password"></label>`, `f.onsubmit = async (e) => { e.preventDefault(); await fetch('/api/qty', { method: 'POST', body: 'o' }); say('Welcome'); };`],
+    '/order-b4': [`<label>Reception phone <input id="ph"></label> <label>Reception e-mail <input id="em"></label>`, `f.onsubmit = async (e) => { e.preventDefault(); await fetch('/api/qty', { method: 'POST', body: 'o' }); say('Order received'); };`],
+    // 5c. a refusal that is about one field and passes over another. This one checks the address only, and sends once it is good.
+    '/order-part': [`<label>Courier phone <input id="ph"></label> <label>Courier postcode <input id="zip"></label> <label>Courier e-mail <input id="em"></label>`,
+      `f.onsubmit = async (e) => { e.preventDefault(); const v = document.getElementById('em').value; const at = v.indexOf('@'); if (at < 1 || v.indexOf('.', at) < 0) { say('Please enter a valid e-mail address'); return; } await fetch('/api/qty', { method: 'POST', body: 'o' }); say('Order received'); };`],
+    // …marks the phone field without a word (aria-invalid), and the same with a class only
+    '/order-mark': [`<label>Porter phone <input id="ph"></label> <label>Porter postcode <input id="zip"></label>`, `f.onsubmit = (e) => { e.preventDefault(); document.getElementById('ph').setAttribute('aria-invalid', 'true'); };`],
+    '/order-class': [`<style>.is-invalid{border:2px solid red}</style><label>Driver phone <input id="ph"></label> <label>Driver postcode <input id="zip"></label>`, `f.onsubmit = (e) => { e.preventDefault(); document.getElementById('ph').className = 'is-invalid'; };`],
+    // the opposites: a refusal that is about no field, and a value of a placeholder
+    '/order-vague': [`<label>Depot phone <input id="ph"></label> <label>Depot postcode <input id="zip"></label>`, `f.onsubmit = (e) => { e.preventDefault(); document.getElementById('st').className = 'error'; say('Error: please correct the form'); };`],
+    '/order-part-var': [`<label>Agent phone <input id="ph"></label> <label>Agent e-mail <input id="em"></label>`, `f.onsubmit = (e) => { e.preventDefault(); say('Please enter a valid e-mail address'); };`],
+  }).map(([path, [fields, how, attrs = '']]) => [path, () => html(`Order ${path.slice(7) || 'form'}`, `<form id="f"${attrs}>${fields} <button id="go">Place order</button></form>`, `const f = document.getElementById('f'); ${how}`)])),
+  // a form that a click puts into the page, filled and sent in the same batch
+  '/order-late': () => html('Order later', `<button type="button" id="start">Start order</button><div id="box"></div>`, `document.getElementById('start').onclick = () => { document.getElementById('box').innerHTML = '<form id="f"><label>Shop phone <input id="ph"></label> <button id="go">Place order</button></form>'; document.getElementById('f').onsubmit = async (e) => { e.preventDefault(); await fetch('/api/qty', { method: 'POST', body: 'o' }); say('Order received'); }; };`),
+  '/order-done': () => html('Order placed', '<p>Thank you for your order</p>'),
+  // fields and a button that are no form: nothing says which fields the button sends
+  '/order-loose': () => html('Order without a form', `<label>Phone number <input id="ph"></label> <button type="button" id="go">Place order</button>`, `document.getElementById('go').onclick = async () => { await fetch('/api/qty', { method: 'POST', body: 'o' }); say('Order received'); };`),
+  // 7. amounts, a date and a share, each as a page writes them: a label on a line of its own, or in the same line
+  '/totals': () => html('Totals', `<div>Cart Subtotal</div><div>$92.00</div><div>Shipping</div><div>$7.99</div><div>Grand Total</div><div>$199.99</div>
+<p>Delivery on 12/06/2026</p><p>In stock: 45%</p><p>You save 1,250.50 €</p><p>Order no 4711</p>`),
   '/secret': () => html('Secret', `<label>Password <input type="password" id="pw"></label> <label>Token <input id="tk"></label> <button type="button" id="sv">Save</button>`, `
   document.getElementById('sv').onclick = () => { document.getElementById('pw').value = 'other-value-1'; document.getElementById('tk').value = 'other-value-2'; say('Saved'); };`),
 };
@@ -80,8 +126,9 @@ const app = http.createServer((req, res) => {
 await new Promise((r) => app.listen(0, '127.0.0.1', r));
 app.keepAliveTimeout = 120_000;
 const base = `http://127.0.0.1:${app.address().port}`;
-const s = await connect({ prefix: 'fq-content-' });
+const s = await connect({ prefix: 'fq-content-', env: { FASTQA_VAR_phoneword: 'letters-only' } });
 const act = (steps, o = {}) => s.call('act', { steps, snapshot: 'none', ...o });
+const FIRST_SEND = `put wrong values into a form's first send, all at once: a form that takes them is a finding in that call, one that refuses them shows which fields it checks`;
 const KEPT = /↳ (holds|shows) "|↳ (un)?checked again/;
 
 // ---------------------------------------------------------------- 1. a value that did not hold
@@ -113,6 +160,15 @@ const KEPT = /↳ (holds|shows) "|↳ (un)?checked again/;
   out = await act([{ do: 'fill', target: 'Quantity', value: '4' }, { do: 'click', target: 'Update' }]);
   has('a value that is kept', out, 'PASSED 2/2');
   lacks('…says nothing', out, KEPT);
+  // The batch itself went to a page after the save: what the control holds there is that page's own start, not what
+  // became of the value. (Seen in a test run: a quantity of 3, "Add to cart", then a goto of the same product page, and
+  // the result said the field held 1, not the 3 entered.)
+  out = await act([{ do: 'fill', target: 'Quantity', value: '4' }, { do: 'click', target: 'Update' }, { do: 'goto', value: `${base}/cart-ok` }]);
+  has('a batch that loads the page again after the save', out, 'PASSED 3/3');
+  lacks('…says nothing of the value: the field is the one of a new page', out, KEPT);
+  out = await act([{ do: 'fill', target: 'Quantity', value: '5' }, { do: 'click', target: 'Update' }, { do: 'goto', value: `${base}/cart` }, { do: 'back' }]);
+  has('…and one that goes away and comes back', out, 'PASSED 4/4');
+  lacks('…says nothing either', out, KEPT);
   await s.call('open', { url: `${base}/cart` });
   out = await act([{ do: 'fill', target: 'Quantity', value: '4' }]);
   lacks('a value with no step after it: nothing has happened to it yet', out, KEPT);
@@ -169,6 +225,10 @@ const KEPT = /↳ (holds|shows) "|↳ (un)?checked again/;
   const NOT_SENT = 'the form was not sent and nothing says why';
   const submit = async (path, steps = [...fillIn, post]) => { await s.call('open', { url: `${base}${path}` }); return act(steps); };
 
+  // How to make those checks at no call of their own: said with the first such idea of a session. (In test runs agents
+  // read the ideas at a checkout and sent good values only: a wrong value in a send of its own costs a call.)
+  const first = (await s.call('open', { url: `${base}/reply` })).split('\n').find((l) => l.startsWith('↳ page: ')) ?? '';
+  has('the first page line of a session that names an idea from what a field is for says how to use it', first, '"Email" ← "user@" (not an e-mail address)', ` — ${FIRST_SEND}`);
   let out = await submit('/reply');
   has('a submission the page cancels: said under the click', out, 'PASSED 4/4', /✓ click "Post Comment"[^\n]*\n {2}↳ the form was not sent and nothing says why: no request, the text of the page is unchanged, no field is marked invalid; its 3 filled fields are as they were\n/);
   has('…and raised as a lead', out, /F-\d+ MEDIUM DEAD-SUBMIT /, 'click "Post Comment"');
@@ -212,6 +272,10 @@ const KEPT = /↳ (holds|shows) "|↳ (un)?checked again/;
   has('a page with a form names its best ideas in the page line: a phone number of letters first', line, '1 form, 8 fields', 'test ideas in evidence view "forms", e.g. "Phone" ← "abc" (not a phone number)');
   has('…a postal code and an address written as plain text fields', line, '"Postal code" ← "abc" (not a postal code)', '"Your e-mail" ← "user@" (not an e-mail address)');
   check('…three at most', line.split(' ← ').length === 4, line);
+  // …in a few words from then on, each time such ideas are named: in a test run the advice came once, on a product page,
+  // and the checkout nine calls later got good values only
+  has('…with where they go, in a few words', line, /\(not an e-mail address\) — put them into the form's first send$/);
+  lacks('…and not the whole advice again: that was said with the first such idea of the session', line, FIRST_SEND);
   lacks('…never a value for a password', line, 'Password');
   out = await s.call('evidence', { view: 'forms' });
   has('the forms view holds them all: a number field with no lower limit, a code that does not exist', out, 'Quantity (', 'no lower limit is declared: zero, a negative number → "0", "-1"', 'Coupon code', '"FAKE123"');
@@ -233,6 +297,17 @@ const KEPT = /↳ (holds|shows) "|↳ (un)?checked again/;
   out = await s.call('open', { url: `${base}/need` });
   has('a limit the page declares is an example: the values at it and just below', out, '2 fields (2 required)', 'e.g. "Age" ← "17", "18" (min 18)');
   lacks('…a required field left empty is not: the line already counts the required fields', out, '(required)');
+  // an idea is named once whatever number it holds: the quantity field of every product page costs its words once,
+  // also when it has no name (it is then listed by its ref, which is another one on every page)
+  out = await s.call('open', { url: `${base}/stock-a` });
+  has('a field with two limits, and one without a name', out, '"Pieces" ← "0", "1" (min 1)', '(max 15)', '← "1", "2" (min 2)');
+  out = await s.call('open', { url: `${base}/stock-b` });
+  lacks('the same field on the next page, with another limit: its ideas are not named again', out, '"Pieces" ← ', '(max 12)');
+  lacks('…nor the idea of the field without a name that was named, although its ref and its limit are other ones', out, '(min 3)');
+  has('…its idea that was not named yet is', out, '← "7", "8" (max 7)');
+  check('…and only that one', (/\n↳ page: [^\n]*/.exec(out)?.[0] ?? '').split(' ← ').length === 2, out);
+  out = await s.call('open', { url: `${base}/stock-a` });
+  lacks('…and then none', /\n↳ page: [^\n]*/.exec(out)?.[0] ?? '', 'e.g.');
 }
 
 // ---------------------------------------------------------------- 4. a lead is worded for what failed: a page, or a call
@@ -245,6 +320,213 @@ const KEPT = /↳ (holds|shows) "|↳ (un)?checked again/;
   out = await act([{ do: 'click', target: 'Load' }]);
   has('a call the server refuses: the lead speaks of the call', out, 'NET-4XX POST /api/none returned 404', 'what the endpoint accepts');
   lacks('…not of a page', out, 'has no page at');
+}
+
+// ---------------------------------------------------------------- 5. a form that is sent: what its fields still wait for
+{
+  const NOT_TRIED = 'not tried in this form yet';
+  const go = { do: 'click', target: 'Place order' };
+  let out = await s.call('open', { url: `${base}/order` });
+  has('the page line names three ideas of the form', out, '"Daytime phone" ← "abc"', '"Postcode" ← "abc"', '"Promo code" ← "FAKE123"');
+  lacks('…and not the fourth', /\n↳ page: [^\n]*/.exec(out)?.[0] ?? '', 'Billing e-mail');
+  out = await act([{ do: 'fill', target: 'Name', value: 'Ann Lee' }, { do: 'fill', target: 'Daytime phone', value: '5555550123' }, { do: 'fill', target: 'Postcode', value: '10001' }, go]);
+  has('a form sent with good values: under the click, with what it sent, the idea of its fields that no line has named yet', out, 'PASSED 4/4',
+    /✓ click "Place order"[^\n]*\n {2}↳ POST \/api\/qty 200[^\n·]* · not tried in this form yet: "Billing e-mail" ← "user@" \(not an e-mail address\)\n/);
+  lacks('…not the ones the page line named: an idea is named once in a session', out, '"Daytime phone" ← ', '"Postcode" ← ', '"Promo code" ← ');
+  lacks('…and nothing is called wrong: the values were good', out, 'sent with');
+  out = await act([go]);
+  has('sent again', out, 'PASSED 1/1', 'POST /api/qty 200');
+  lacks('…nothing more is asked', out, NOT_TRIED);
+
+  // a value that is none of its kind is said, once
+  await s.call('open', { url: `${base}/order-tried` });
+  out = await act([{ do: 'fill', target: 'Mobile phone', value: 'not-a-number' }, { do: 'fill', target: 'ZIP', value: '10001' }, { do: 'fill', target: 'Voucher', value: 'SAVE10' }, go]);
+  has('a form sent with letters for a phone number: said as that, with what to look at', out, 'PASSED 4/4',
+    /↳ POST \/api\/qty 200[^\n·]* · sent with "Mobile phone" = "not-a-number" \(not a phone number\): see whether the answer refuses it\n/);
+  out = await act([go]);
+  lacks('…once', out, 'sent with');
+
+  // sent the plain way: the page goes on, and the line is under the click that left it
+  await s.call('open', { url: `${base}/order-plain` });
+  out = await act([{ do: 'fill', target: 'Telephone', value: 'call me' }, { do: 'fill', target: 'Post code', value: 'xyz' }, go]);
+  has('a form sent the plain way, to another page, with two such values', out, 'PASSED 3/3',
+    /↳ → \/order-done[^\n·]* · sent with "Telephone" = "call me" \(not a phone number\), "Post code" = "xyz" \(not a postal code\): see whether the answer refuses them\n/);
+
+  // the opposites: nothing is said of a form that was refused, of fields that are no form, of a secret
+  for (const [path, what, field, shown] of [
+    ['/order-refuse', 'a form the page refuses with a message, sending nothing', 'Contact phone', 'PASSED 2/2'],
+    ['/order-fail', 'a form whose call the server refuses', 'Work phone', 'POST /api/none 404'],
+    ['/order-error', 'a form that is sent and answered with an error', 'Home phone', 'POST /api/qty 200'],
+    ['/order-loose', 'fields and a button that are no form', 'Phone number', 'POST /api/qty 200'],
+  ]) {
+    await s.call('open', { url: `${base}${path}` });
+    out = await act([{ do: 'fill', target: field, value: 'no-digits' }, go]);
+    has(what, out, shown);
+    lacks('…says nothing of what it held', out, NOT_TRIED, 'sent with', 'it held');
+  }
+  await s.call('open', { url: `${base}/order-secret` });
+  out = await act([{ do: 'fill', target: 'Login', value: 'ann' }, { do: 'fill', target: 'Password', value: 'first-value-1' }, go]);
+  has('a form with a password', out, 'PASSED 3/3', 'POST /api/qty 200');
+  lacks('…names no idea and no value', out, NOT_TRIED, 'sent with', 'first-value-1');
+  // only what the agent typed itself is ever echoed: not the value of a placeholder, not what the page put into a field
+  await s.call('open', { url: `${base}/order-var` });
+  out = await act([{ do: 'fill', target: 'Day phone', value: '{{phoneword}}' }, go]);
+  has('a form sent with the value of a placeholder', out, 'PASSED 2/2', 'POST /api/qty 200');
+  lacks('…does not echo it', out, 'letters-only', 'sent with');
+  await s.call('open', { url: `${base}/order-held` });
+  out = await act([{ do: 'fill', target: 'Name', value: 'Ann Lee' }, go]);
+  has('a form sent with a value the page itself had put into a field', out, 'PASSED 2/2', 'POST /api/qty 200');
+  lacks('…does not echo that either', out, 'call-me', 'sent with');
+
+  // A form that gave no answer at all while it held a value that is none of its kind: the silence proves nothing about
+  // that value. Seen with agents: an address without its "@" part went into a form that never sends, and the form's
+  // silence was reported as "the bad address is refused".
+  const HELD = 'send it with good values as well, to tell a refusal from a form that never sends';
+  await s.call('open', { url: `${base}/order-dead` });
+  out = await act([{ do: 'fill', target: 'Office phone', value: 'letters' }, { do: 'fill', target: 'Area postcode', value: 'xyz' }, go]);
+  has('a form that gave no answer while it held letters for a phone number and a postal code: said with the lead', out, 'the form was not sent and nothing says why',
+    ` · it held "Office phone" = "letters" (not a phone number), "Area postcode" = "xyz" (not a postal code): ${HELD}\n`);
+  out = await act([{ do: 'fill', target: 'Office phone', value: '5555550123' }, { do: 'fill', target: 'Area postcode', value: '10001' }, go]);
+  has('the same form with good values: still unsent', out, 'the form was not sent and nothing says why');
+  lacks('…and nothing is said of its values', out, 'it held');
+  await s.call('open', { url: `${base}/reply` });
+  out = await act([{ do: 'fill', target: 'Comment', value: 'third' }, { do: 'fill', target: 'Name', value: 'Ann Lee' }, { do: 'fill', target: 'Email', value: 'user@' }, { do: 'click', target: 'Post Comment' }]);
+  has('…the same for an address without its "@" part', out, 'the form was not sent and nothing says why', `it held "Email" = "user@" (not an e-mail address): ${HELD}`);
+  out = await act([{ do: 'click', target: 'Post Comment' }]);
+  lacks('…said once', out, 'it held');
+
+  // 5b. A form that no listing has shown. Agents open a page, fill its form and send it in one call: its fields then
+  // had no ref, and nothing was said of what it held (seen in a test run: a comment form reached by goto in the batch
+  // that sent it).
+  out = await act([{ do: 'goto', value: `${base}/order-b1` }, { do: 'fill', target: 'Line phone', value: 'no-digits' }, go]);
+  has('a page reached, filled and sent in one batch: the form is read all the same', out, 'PASSED 3/3',
+    /↳ POST \/api\/qty 200[^\n·]* · sent with "Line phone" = "no-digits" \(not a phone number\): see whether the answer refuses it\n/);
+  out = await act([{ do: 'goto', value: `${base}/order-b2` }, { do: 'fill', target: 'Desk phone', value: 'letters' }, go]);
+  has('…and a form that gives no answer', out, 'the form was not sent and nothing says why', `it held "Desk phone" = "letters" (not a phone number): ${HELD}`);
+  await s.call('open', { url: `${base}/order-late` });
+  out = await act([{ do: 'click', target: 'Start order' }, { do: 'fill', target: 'Shop phone', value: 'ring me' }, go]);
+  has('a form that a click of the same batch put into the page', out, 'PASSED 3/3', 'sent with "Shop phone" = "ring me" (not a phone number): see whether the answer refuses it');
+  out = await act([{ do: 'goto', value: `${base}/order-b4` }, { do: 'fill', target: 'Reception phone', value: '5555550123' }, { do: 'fill', target: 'Reception e-mail', value: 'ann@example.test' }, go], { snapshot: 'diff' });
+  has('such a form sent with good values', out, 'PASSED 4/4', 'POST /api/qty 200');
+  lacks('…nothing is called wrong', out, 'sent with');
+  check('…and an idea of its fields is named once in the result: under the click or in the page line, not in both', out.split('"Reception phone" ← ').length === 2, out);
+  out = await act([{ do: 'goto', value: `${base}/order-b3` }, { do: 'fill', target: 'Login name', value: 'ann' }, { do: 'fill', target: 'Password', value: 'first-value-2' }, go]);
+  has('such a form with a password', out, 'PASSED 4/4', 'POST /api/qty 200');
+  lacks('…names no value', out, 'sent with', 'first-value-2');
+
+  // 5c. A refusal that is about one field says nothing of the others. With two wrong values in one send the form objects
+  // to one; the other is still in when the form goes out, and that send is the check. (Agents test a checkout with good
+  // values only: a second send for each wrong value is a call each. One send with all of them costs none.)
+  const NOT_NAMED = 'the refusal does not name';
+  await s.call('open', { url: `${base}/order-part` });
+  out = await act([{ do: 'fill', target: 'Courier phone', value: 'abc' }, { do: 'fill', target: 'Courier postcode', value: 'abc' }, { do: 'fill', target: 'Courier e-mail', value: 'user@' }, go]);
+  has('a refusal that names the address, and neither the phone number nor the postal code', out, 'PASSED 4/4',
+    /[↳·] the refusal does not name "Courier phone" = "abc" \(not a phone number\), "Courier postcode" = "abc" \(not a postal code\): leave them in when you correct the rest, to see whether the form takes them\n/);
+  lacks('…the field it names is not among them', out, '"Courier e-mail" = ');
+  out = await act([go]);
+  lacks('…said once', out, NOT_NAMED);
+  out = await act([{ do: 'fill', target: 'Courier e-mail', value: 'ann@example.test' }, go]);
+  has('…and with the rest corrected the form goes out with them', out, 'sent with "Courier phone" = "abc" (not a phone number), "Courier postcode" = "abc" (not a postal code): see whether the answer refuses them');
+  for (const [path, who, how] of [['/order-mark', 'Porter', 'marks one field without a word'], ['/order-class', 'Driver', 'marks one field by its look only']]) {
+    await s.call('open', { url: `${base}${path}` });
+    out = await act([{ do: 'fill', target: `${who} phone`, value: 'abc' }, { do: 'fill', target: `${who} postcode`, value: 'abc' }, go]);
+    has(`a refusal that ${how}: the other field is the one passed over`, out, `${NOT_NAMED} "${who} postcode" = "abc" (not a postal code): leave it in when you correct the rest, to see whether the form takes it`);
+    lacks('…not the marked one, and the form is not called silent', out, `"${who} phone" = `, 'it held');
+  }
+  await s.call('open', { url: `${base}/order-need` });
+  out = await act([{ do: 'fill', target: 'Cell phone', value: 'no-digits' }, go]);
+  has('a form the browser refuses for another field', out, 'nothing sent: the browser blocked the form', `${NOT_NAMED} "Cell phone" = "no-digits" (not a phone number): leave it in when you correct the rest, to see whether the form takes it`);
+  // the opposites: a refusal that is about no field at all, and a value the agent did not write
+  await s.call('open', { url: `${base}/order-vague` });
+  out = await act([{ do: 'fill', target: 'Depot phone', value: 'abc' }, { do: 'fill', target: 'Depot postcode', value: 'abc' }, go]);
+  has('a refusal that names no field', out, 'PASSED 3/3');
+  lacks('…says nothing of what it passed over: it may be about any of them', out, NOT_NAMED, 'it held', 'sent with');
+  await s.call('open', { url: `${base}/order-part-var` });
+  out = await act([{ do: 'fill', target: 'Agent phone', value: '{{phoneword}}' }, { do: 'fill', target: 'Agent e-mail', value: 'user@' }, go]);
+  has('a refusal that passes over the value of a placeholder', out, 'PASSED 3/3');
+  lacks('…does not echo it', out, 'letters-only', NOT_NAMED);
+}
+
+// ---------------------------------------------------------------- 6. the plan from the user's request, and what is still open
+{
+  // until here no plan was given: the last result speaks of none
+  await s.call('open', { url: `${base}/cart-ok` });
+  let out = await act([{ do: 'fill', target: 'Quantity', value: '2' }, { do: 'click', target: 'Update' }, { do: 'expect_value', target: 'Quantity', value: '2' }]);
+  lacks('no plan was given: nothing is said about coverage', out, 'plan');
+  out = await s.call('open', { url: `${base}/cart-ok`, plan: ['the quantity can be changed', 'the total follows the quantity', 'a search with no result says so', 'the currency can be changed', 'the cart can be emptied'] });
+  has('a plan given with open is noted, with how a batch names its item', out, '\nplan: 5 items · pass plan_item (1–5) with each open or act that tests one\n');
+  const update = [{ do: 'fill', target: 'Quantity', value: '3' }, { do: 'click', target: 'Update' }];
+  out = await act([...update, { do: 'expect_value', target: 'Quantity', value: '3' }], { plan_item: 1 });
+  has('a batch that names an item: what is not yet run, by number, as the last line', out, 'PASSED 3/3', /\nplan: not yet 2–5$/);
+  out = await act([{ do: 'expect_value', target: 'Quantity', value: '3' }], { plan_item: 1 });
+  lacks('the same item again changes nothing, so nothing is said', out, 'plan:');
+  out = await act([{ do: 'expect_text', value: 'Total: 999.00', timeout: 300 }], { plan_item: 3, keep_going: true });
+  has('an item out of order, with a check that failed: it was run, and the item passed over is still named', out, 'FAILED', /\nplan: not yet 2, 4, 5$/);
+  out = await act([{ do: 'click', target: 'Update' }], { plan_item: 2 });
+  has('a batch without a check counts as well; the last two items are named in words', out, /\nplan: not yet 4 "the currency can be changed", 5 "the cart can be emptied"$/);
+  out = await act([{ do: 'click', target: 'Update' }]);
+  has('a batch that names no item while some are open: said', out, /\nplan: no plan_item on this batch · not yet 4 "the currency can be changed", 5 "the cart can be emptied"$/);
+  out = await act([{ do: 'click', target: 'Update' }]);
+  lacks('…once', out, 'plan:');
+  out = await act([{ do: 'click', target: 'Update' }], { plan_item: 9 });
+  has('an item the plan does not have', out, '\nplan: no item 9, the plan has 5');
+  out = await act([{ do: 'click', target: 'Update' }], { plan_item: 0 });
+  has('…nor an item 0: the batch still runs, and the line says so', out, 'PASSED 1/1', '\nplan: no item 0, the plan has 5');
+  out = await act([{ do: 'click', target: 'No such button', timeout: 300 }], { plan_item: 4 });
+  has('a batch whose action failed', out, 'FAILED at step 1/1');
+  lacks('…has not run its item', out, 'plan:');
+  // another page of the same session: the plan stays
+  await s.call('open', { url: `${base}/currency-ok` });
+  out = await act([{ do: 'select', target: 'Currency', value: 'EUR' }, { do: 'click', target: 'Apply' }, { do: 'expect_text', value: 'Applied' }], { plan_item: 4 });
+  has('an item on another page: one is left', out, /\nplan: not yet 5 "the cart can be emptied"$/);
+  out = await act([{ do: 'click', target: 'Apply' }], { plan_item: 5 });
+  has('the last item: the plan is run', out, /\nplan: all 5 items run$/);
+  out = await act([{ do: 'click', target: 'Apply' }]);
+  lacks('a batch without an item, with nothing open: nothing is said', out, 'plan:');
+  // a session that was given no plan
+  out = await s.call('open', { url: `${base}/cart-ok`, lane: 'other', plan: [] });
+  has('an empty plan is no plan: the page opens', out, 'Quantity');
+  lacks('…and nothing is noted', out, 'plan:');
+  out = await act([{ do: 'click', target: 'Update' }], { plan_item: 1, lane: 'other' });
+  has('an item named in a session that has no plan', out, '\nplan: plan_item 1 was given, but this session has no plan (open {plan})');
+  out = await s.call('open', { url: `${base}/cart-ok`, lane: 'other', plan_item: 1 });
+  has('…and the same for an open', out, '\nplan: plan_item 1 was given, but this session has no plan (open {plan})');
+  await s.call('close', { lane: 'other' });
+  // a check that the open itself makes (the page loads, the cookie banner is refused) is an item like any other:
+  // on real sites a plan stayed at "not yet 1, 5, 9" to the end, because only act could name its item
+  out = await s.call('open', { url: `${base}/cart-ok`, lane: 'third', plan: ['the page loads', 'the other page loads', 'the quantity can be changed'], plan_item: 1 });
+  has('an open that gives the plan and tests its first item: both are said', out, '\nplan: 3 items · pass plan_item (1–3) with each open or act that tests one\n', '\nplan: not yet 2 "the other page loads", 3 "the quantity can be changed"\n');
+  out = await s.call('open', { url: `${base}/order`, lane: 'third' });
+  lacks('an open that names no item says nothing of the plan', out, 'plan:');
+  out = await s.call('open', { url: `${base}/order`, lane: 'third', plan_item: 2 });
+  has('an open that names its item: one is left', out, '\nplan: not yet 3 "the quantity can be changed"\n');
+  // (the last call of its lane: a failed open leaves the tab on the browser's own error page)
+  out = await s.call('open', { url: 'http://127.0.0.1:1/', lane: 'third', plan_item: 3 });
+  lacks('an open that failed has not run its item', out, 'plan:');
+  await s.call('close', { lane: 'third' });
+}
+
+// ---------------------------------------------------------------- 7. a failed check of a value says what the page holds in that form
+// An expected amount that is not on the page: the answer was the first 300 characters of the page (its menu), and the
+// next call was made to read the totals. The values of the same form are what was asked about: "$138.00" is an
+// amount in dollars, and the page's amounts in dollars are named, each with its label.
+{
+  await s.call('open', { url: `${base}/totals` });
+  const miss = (value) => ({ do: 'expect_text', value, timeout: 300 });
+  let out = await act([miss('$145.99'), miss('11/06/2026'), miss('50%'), miss('1.300,00 €'), { do: 'expect_text', value: '$92.00' }], { keep_going: true });
+  has('an amount that is not there: the amounts of the page, each with the label that stands before it', out, 'FAILED 4 of 5 checks',
+    'text "$145.99" not found. Nearest on the page: "Cart Subtotal $92.00" | "Shipping $7.99" | "Grand Total $199.99"\n');
+  has('…a date: the date the page has', out, 'text "11/06/2026" not found. Nearest on the page: "Delivery on 12/06/2026"\n');
+  has('…a share', out, 'text "50%" not found. Nearest on the page: "In stock: 45%"\n');
+  has('…an amount written with other separators', out, 'text "1.300,00 €" not found. Nearest on the page: "You save 1,250.50 €"\n');
+  lacks('…and the start of the page is not given beside them', out, 'Visible text starts');
+  has('a check that passes says nothing more', out, '✓ expect_text "$92.00"');
+  // the opposites: a bare number has no form of its own, and a form the page does not have at all
+  out = await act([miss('77'), miss('£5.00'), miss('/\\$\\d{4}/')], { keep_going: true });
+  has('a bare number is not looked for among all the numbers of a page: the start of the page, as before', out, 'text "77" not found. Visible text starts: "');
+  has('…a currency the page does not use', out, 'text "£5.00" not found. Visible text starts: "');
+  has('…and a pattern, which is its own form', out, /\{4\}\/" not found\. Visible text starts: "/);
+  lacks('…name no line', out, 'Nearest on the page');
 }
 
 await s.close();

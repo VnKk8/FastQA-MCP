@@ -218,6 +218,12 @@ export class Session {
     lastLines = [];
     /** form test ideas already named with their values in a page line of this session (forms.ts): each is named once */
     ideasSaid = new Set();
+    /** the values forms were sent with, by field name (forms.ts sentIdeas) */
+    sentWith = new Map();
+    /** the values the agent itself wrote into fill and type steps: the only ones a result ever echoes from a form */
+    typed = new Set();
+    /** the checks the user asked for, when the agent passed them on (plan.ts) */
+    plan;
     /** whether lastLines was cut at the line limit: what stood past it is not known */
     lastCut = false;
     /** per line of lastLines: listed after the cut, as part of what lies on top (a dialog, a frame over the screen) */

@@ -67,6 +67,24 @@ export function deadClick(e) {
  * highlight without words. Returned as the form was last seen; undefined when the page answered in any way, when it
  * shows other text for any reason (a page that keeps changing is never judged), and for a form the page took away.
  */
+/**
+ * A form went out and nothing refused it: a request of the site that did not fail, or the page went on; no field was
+ * marked, the browser blocked nothing, and no message of the page reads as an error or a warning. Not "accepted": what
+ * the server made of it is not known. Only then is a form asked for further checks (forms.ts).
+ */
+export function formSent(e) {
+    for (const p of [e.probe, e.gap]) {
+        if (!p)
+            continue;
+        if (p.invalid.length || p.marked)
+            return false;
+        if (p.messages.some((m) => m.tone && m.tone !== 'success') || p.toned?.some((t) => t.tone !== 'success'))
+            return false;
+    }
+    if (e.requests.some(failed))
+        return false;
+    return !!e.navigatedTo || e.requests.some((r) => r.firstParty && (r.navigation || (r.method !== 'GET' && /^(fetch|xhr|document)$/.test(r.resourceType ?? ''))));
+}
 export function deadSubmit(e) {
     const p = e.probe;
     if (!p?.click?.submit || !/^(click|dblclick)$/.test(e.action.do))
