@@ -1012,8 +1012,12 @@ export function domSettleInPage(args) {
  * Cheap: an element's display is read only where two pieces of text meet with no white space between them (most
  * boundaries have some), and visibility once per element that holds text.
  * Without an argument: the whole page. With elements (evaluateAll): the text of each.
+ * `lines` (for a pattern with ^ or $): every boundary between blocks is a line break instead, so the text comes as the
+ * lines a person reads; then an element's display is read at every boundary, which costs more.
  */
-export function deepTextInPage(els) {
+export function deepTextInPage(first, second) {
+    const els = Array.isArray(first) ? first : undefined;
+    const lines = !!(els ? second : first)?.lines;
     const read = (start) => {
         let out = '';
         /** elements entered or left since the last text: a boundary between two pieces if one of them is not inline */
@@ -1035,6 +1039,27 @@ export function deepTextInPage(els) {
             return !(d.startsWith('inline') || d.startsWith('ruby') || d === 'contents' || d === 'none');
         };
         const add = (t) => {
+            if (lines) {
+                // a text node of white space only is no line of its own and ends none: the boundary waits for the next text.
+                // The cells of a table row are one line (a space between them); any other block starts a new line (\u0001).
+                if (/\S/.test(t)) {
+                    let k = pend.length > 32 ? 2 : 0;
+                    for (let i = 0; i < pend.length && k < 2; i++) {
+                        const el = pend[i];
+                        const d = el.tagName === 'BR' ? 'block' : getComputedStyle(el).display;
+                        if (d.startsWith('inline') || d.startsWith('ruby') || d === 'contents' || d === 'none')
+                            continue;
+                        k = Math.max(k, d === 'table-cell' ? 1 : 2);
+                    }
+                    if (out && k === 2)
+                        out += '\u0001';
+                    else if (out && k === 1 && !/\s$/.test(out) && !/^\s/.test(t))
+                        out += ' ';
+                    pend.length = 0;
+                }
+                out += t;
+                return;
+            }
             if (out && pend.length && !/\s$/.test(out) && !/^\s/.test(t) && (pend.length > 32 || pend.some(block)))
                 out += ' ';
             pend.length = 0;
@@ -1069,7 +1094,8 @@ export function deepTextInPage(els) {
             }
         };
         walk(start);
-        return out.replace(/\s+/g, ' ').trim();
+        out = out.replace(/\s+/g, ' ');
+        return (lines ? out.replace(/ ?(?:\u0001 ?)+/g, '\n') : out).trim();
     };
     if (els)
         return els.map((e) => read(e));

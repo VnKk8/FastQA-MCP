@@ -42,6 +42,22 @@ const pages = {
 <div id="row" oncontextmenu="event.preventDefault(); say('menu for row')">Row 3</div>`,
   "setTimeout(() => document.getElementById('bar').setAttribute('aria-valuenow', '100'), 400);"),
   // targets that only a loose match finds
+  // a word that is the whole text of one element in another letter case (a filter option the page shows capitalised),
+  // beside controls whose names only contain it, one of them inside a longer word and first in the document
+  '/near': () => html('Near', `<p><button type="button" onclick="say('whiteboard added')">Add "Whiteboard" to basket</button> <a href="#desk" onclick="say('desk opened'); return false">Desk, white, 70 cm</a></p>
+<ul><li><label class="opt"><input type="checkbox" class="vh" onchange="say('filter white ' + this.checked)"><span class="cap">white</span> <span>51</span></label></li>
+<li><label class="opt"><input type="checkbox" class="vh" onchange="say('filter green ' + this.checked)"><span class="cap">green</span> <span>17</span></label></li></ul>
+<p><button type="button" onclick="say('now')">Add to basket now</button> <button type="button" onclick="say('plain')">Add to basket</button></p>
+<p><label>Confirm email <input name="c"></label> <label>Email <input name="e"></label></p>
+<p><button type="button" onclick="say('chalk added')">Add Chalkboard to basket</button> <a href="#chalk" onclick="say('chalk page'); return false">Board with chalk</a></p>
+<p><button type="button" onclick="say('taste gedrückt')">Türöffnende Taste</button> <a href="#tuer" onclick="say('tür offen'); return false">Tür öffnen</a></p>`,
+  '', '.cap{text-transform:capitalize}.vh{position:absolute;opacity:0;width:1px;height:1px}.opt{display:inline-block;padding:4px}'),
+  // lines of a page: a heading after a menu, a line in pieces, a line that starts with a word a check must not miss
+  '/lines': () => html('Lines', '<nav><a href="#home">Home</a> <a href="#deals">Deals</a></nav><h1>12 items for "desk"</h1><p>Total: <b>$</b>46</p><div id="box"><div>Error: card declined</div><p>Status <span>ready</span></p></div><ul><li>First</li><li>Second</li></ul>'),
+  // kinds of control: a select and a field without a name, several buttons, one of them in a card
+  '/kinds': () => html('Kinds', '<p><select onchange="say(\'sorted \' + this.value)"><option>Default order</option><option>Price low to high</option></select></p><p><button type="button" onclick="say(\'apply done\')">Apply</button> <button type="button" onclick="say(\'reset done\')">Reset</button></p><p><input name="q" oninput="say(\'typed \' + this.value)"></p><section class="card"><h2>Alpha</h2><button type="button" onclick="say(\'alpha go\')">Go</button></section>'),
+  // …where a control has the word as its name, and where only a control named so in another letter case does
+  '/kinds-named': () => html('Kinds named', '<p><button type="button" onclick="say(\'named pressed\')">button</button> <button type="button" onclick="say(\'other pressed\')">Other</button></p><p><span role="switch" aria-checked="false" tabindex="0" aria-label="Wifi">off</span> <span role="switch" aria-checked="true" tabindex="0" aria-label="Sound">on</span> <button type="button" onclick="say(\'switch pressed\')">Switch</button></p>'),
   '/loose': () => html('Loose', '<button type="button" aria-label="Open chat" onclick="say(\'chat open\')">…</button> <button type="button" onclick="say(\'saved\')">Save</button> <label>Email address <input name="mail"></label>'),
   // the right mouse button: a row with a menu of its own, plain text, a button that only listens, one that asks first,
   // and a bobbing one with a menu of its own
@@ -234,6 +250,21 @@ let out;
   has('loose: and a field found by part of its label', out, /^PASSED 1\/1/, '✓ fill "Email" "a@example.test" → textbox "Email address" (not an exact match)');
   out = await act([{ do: 'click', target: 'Save' }, { do: 'expect_visible', target: 'Open chat' }]);
   lacks('loose: an exact match adds nothing to the line', out, '→', 'not an exact match');
+  // the whole name in another letter case comes before a name that only contains the target; a word before a part of one
+  await s.call('open', { url: `${base}/near` });
+  out = await act([{ do: 'click', target: 'White' }, { do: 'expect_text', value: 'filter white true' }]);
+  has('near: the element whose whole text is the target in another letter case is taken, not a button that contains the word', out, /^PASSED 2\/2/, '(not an exact match)');
+  lacks('near: …the button was not clicked', out, 'whiteboard added', 'Whiteboard');
+  out = await act([{ do: 'click', target: 'GREEN' }, { do: 'expect_text', value: 'filter green true' }]);
+  has('near: …whatever the letter case written', out, /^PASSED 2\/2/);
+  out = await act([{ do: 'click', target: 'add to basket' }, { do: 'expect_text', value: 'plain' }]);
+  has('near: a control whose whole name it is comes before one whose name starts with it', out, /^PASSED 2\/2/, '→ button "Add to basket" (not an exact match)');
+  out = await act([{ do: 'fill', target: 'email', value: 'a@example.test' }, { do: 'expect_value', target: 'css=[name=e]', value: 'a@example.test' }]);
+  has('near: a field whose whole label it is comes before one whose label contains it', out, /^PASSED 2\/2/, '→ textbox "Email" (not an exact match)');
+  out = await act([{ do: 'click', target: 'chalk' }, { do: 'expect_text', value: 'chalk page' }]);
+  has('near: a name that has the target as a word comes before one that has it inside a longer word', out, /^PASSED 2\/2/, '→ link "Board with chalk" (not an exact match)');
+  out = await act([{ do: 'click', target: 'Öffnen' }, { do: 'expect_text', value: 'tür offen' }]);
+  has('near: …in any script, not only between ASCII letters', out, /^PASSED 2\/2/, '→ link "Tür öffnen" (not an exact match)');
 }
 
 // ---------------------------------------------------------------- 6. the right mouse button, and a value a step does not use
@@ -554,6 +585,49 @@ let out;
   lacks('once: …and is no finding', out, 'NET-FAIL', 'second try');
   await r.close();
   nav.closeAllConnections?.(); nav.close(); rst.close();
+}
+
+// ---------------------------------------------------------------- 15. ^ and $ in a text check are the start and the end of a line
+{
+  await s.call('open', { url: `${base}/lines` });
+  out = await act([{ do: 'expect_text', value: '/^\\d+ items for "desk"$/' }, { do: 'expect_text', value: '/^Total: \\$46$/' }, { do: 'expect_text', value: '/^Second$/' }], { keep_going: true });
+  has('anchors: ^ and $ match a line of the page, also one the markup holds in pieces', out, /^PASSED 3\/3/);
+  out = await act([{ do: 'expect_no_text', value: '/^Error/', timeout: 600 }]);
+  has('anchors: expect_no_text does not pass on a line that starts so', out, /^FAILED at step 1\/1/, 'is still present');
+  out = await act([{ do: 'expect_text', value: '/^ready$/', timeout: 600 }]);
+  has('anchors: a line is a block of text, not a piece of one', out, /^FAILED at step 1\/1/, 'not found');
+  out = await act([{ do: 'expect_text', value: '/^Total: \\$46$/m' }, { do: 'expect_text', value: '/desk" Total/' }, { do: 'expect_text', value: '/^Home Deals 12 items/' }], { keep_going: true });
+  has('anchors: the m flag, a pattern across two lines and the start of the page work as before', out, /^PASSED 3\/3/);
+  out = await act([{ do: 'expect_text', within: 'css=#box', value: '/^Status ready$/' }, { do: 'expect_no_text', within: 'css=#box', value: '/^card/', timeout: 600 }], { keep_going: true });
+  has('anchors: within a container the same', out, /^PASSED 2\/2/);
+  out = await act([{ do: 'expect_no_text', within: 'css=#box', value: '/^Error/', timeout: 600 }]);
+  has('anchors: …and a line that starts so is found there', out, /^FAILED at step 1\/1/, 'is still present');
+  out = await act([{ do: 'expect_text', target: 'css=#box', value: '/^Status ready$/' }, { do: 'expect_no_text', target: 'css=#box', value: '/^card/', timeout: 600 }], { keep_going: true });
+  has('anchors: on a target the same', out, /^PASSED 2\/2/);
+}
+
+// ---------------------------------------------------------------- 16. a kind of control as the target: the only one shown
+{
+  await s.call('open', { url: `${base}/kinds` });
+  let r = await timed([{ do: 'select', target: 'combobox', value: 'Price low to high' }, { do: 'expect_text', value: 'sorted Price low to high' }, { do: 'expect_value', target: 'combobox', value: 'Price low to high' }]);
+  has('kind: a role word alone is the only control of that kind shown, and the line says so', r.out, /^PASSED 3\/3/, '(taken as the only combobox shown: nothing has that name)');
+  check('kind: …without a wait', r.ms < 2500, `${r.ms}ms`);
+  out = await act([{ do: 'type', target: 'textbox', value: 'lamp' }, { do: 'expect_text', value: 'typed lamp' }]);
+  has('kind: a field without a name is typed into the same way', out, /^PASSED 2\/2/);
+  r = await timed([{ do: 'click', target: 'button' }]);
+  has('kind: several of that kind are never guessed: the step is refused with their refs', r.out, /^FAILED at step 1\/1/, 'is a kind of control', '3 are shown', /e\d+ button "Apply"/);
+  check('kind: …at once', r.ms < 2500, `${r.ms}ms`);
+  lacks('kind: …and nothing was clicked', r.out, 'apply done', 'reset done', 'alpha go');
+  out = await act([{ do: 'click', target: 'button', within: 'Alpha' }, { do: 'expect_text', value: 'alpha go' }]);
+  has('kind: within a container, the only one in it', out, /^PASSED 2\/2/);
+  out = await act([{ do: 'expect_hidden', target: 'checkbox' }, { do: 'expect_hidden', target: 'combobox', timeout: 600 }], { keep_going: true });
+  has('kind: expect_hidden of a kind passes when none is shown, and fails when one is', out, '✓ expect_hidden "checkbox"', /✗ expect_hidden "combobox"/);
+  await s.call('open', { url: `${base}/kinds-named` });
+  out = await act([{ do: 'click', target: 'button' }, { do: 'expect_text', value: 'named pressed' }]);
+  has('kind: a control that has the word as its name wins', out, /^PASSED 2\/2/);
+  lacks('kind: …and nothing is said of a kind', out, 'taken as');
+  out = await act([{ do: 'click', target: 'switch' }, { do: 'expect_text', value: 'switch pressed' }]);
+  has('kind: several of the kind and a control named so in another letter case: that one, said as a loose match', out, /^PASSED 2\/2/, '→ button "Switch" (not an exact match)');
 }
 
 // ---------------------------------------------------------------- 8. the description says the dialog values and the new step

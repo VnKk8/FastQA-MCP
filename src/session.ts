@@ -1013,6 +1013,8 @@ export class Session {
       }
       const base = this.candidates(sc, t, 'any');
       for (let k = 0; k < base.length; k++) {
+        // a nearer form of a later loose strategy finds nothing that one does not: no lookup is spent on it here
+        if (base[k][2]?.narrower) continue;
         const loc = w ? this.inside(sc, Session.codePrefix(chain), w, t, 'any', k).loc : base[k][0];
         const n = await count(loc);
         if (n) return n;
@@ -1060,10 +1062,12 @@ export class Session {
   logStart = 0;
 
   /** Visible text across the page, its open shadow roots and all visible iframes, tagged by frame chain. */
-  async deepTexts(): Promise<Array<{ chain: string[]; text: string }>> {
+  async deepTexts(lines = false): Promise<Array<{ chain: string[]; text: string }>> {
     const page = this.page!;
-    const out = [{ chain: [] as string[], text: String(await page.evaluate(deepTextInPage, undefined).catch(() => '')) }];
-    for (const fr of await this.listFrames()) out.push({ chain: fr.chain, text: String(await fr.frame.evaluate(deepTextInPage, undefined).catch(() => '')) });
+    // lines (a pattern with ^ or $): the text as the lines a person reads, a line break between blocks
+    const arg = lines ? { lines: true } : undefined;
+    const out = [{ chain: [] as string[], text: String(await page.evaluate(deepTextInPage, arg).catch(() => '')) }];
+    for (const fr of await this.listFrames()) out.push({ chain: fr.chain, text: String(await fr.frame.evaluate(deepTextInPage, arg).catch(() => '')) });
     return out;
   }
 
@@ -1135,6 +1139,7 @@ export class Session {
     const guard = !raw && intent === 'click' && DESTRUCTIVE.test(t);
     let polls = 0;
     do {
+      let kinds: { v: Locator; n: number; chain: string[] } | undefined;
       // pass 1: exact matches in every scope; pass 2: fuzzy. So an exact button in an iframe beats loose text in the page.
       for (const exactPass of [true, false]) for (const chain of scopes) {
         const sc = this.scope(chain);
@@ -1148,6 +1153,9 @@ export class Session {
           const v = found.loc.filter({ visible: true });
           const n = await v.count().catch((e) => this.lookupError(e, t, within, frame));
           if (!n) continue;
+          // A kind of control ("combobox") stands for the only one shown. Several are no match: another strategy may still
+          // find the target, and when none does the step is refused with them, at once (waiting would not name one).
+          if (n > 1 && base[k][2]?.only) { kinds ??= { v, n, chain }; continue; }
           // Strict mode never picks one of several matches: it reports the candidates and lets the caller choose a ref.
           if (n > 1 && strict) throw new AmbiguousTargetError(await this.describeAmbiguous(v, n, t, chain));
           if (n > 1 && guard) throw new AmbiguousTargetError(await this.describeAmbiguous(v, n, t, chain, within ? 'within' : 'guard'));
@@ -1202,6 +1210,7 @@ export class Session {
           return { loc: v.first(), record: t, code, frame: fr(chain), ...(found.record ? { within: found.record } : {}), ...(o.identity ? { identity: o.identity } : {}), ...(loose ? { loose: await loose(v.first()) } : {}), ...taken };
         }
       }
+      if (kinds) throw new AmbiguousTargetError(await this.describeAmbiguous(kinds.v, kinds.n, t, kinds.chain, 'kind'));
       await sleep(100);
       if (++polls % 5 === 0 && !Array.isArray(frame) && !wHint) scopes = await this.scopesFor(frame); // frames may appear late
     } while (Date.now() < deadline);
@@ -1308,11 +1317,11 @@ export class Session {
   }
 
   /** The texts of the containers a `within` names, per frame (expect_text without a target). Empty: no such container. */
-  async withinTexts(within: string, frame?: string | string[]): Promise<Array<{ chain: string[]; text: string }>> {
+  async withinTexts(within: string, frame?: string | string[], lines = false): Promise<Array<{ chain: string[]; text: string }>> {
     const out: Array<{ chain: string[]; text: string }> = [];
     for (const chain of await this.scopesFor(frame)) {
       // read as the whole page is read (deepTextInPage): a line in pieces is one text, two blocks never one word
-      const texts = await this.box(this.scope(chain), within).loc.evaluateAll(deepTextInPage).then((x) => x as string[]).catch((e) => { const bad = invalidSelector(e, within, ' in within'); if (bad) throw bad; return [] as string[]; });
+      const texts = await this.box(this.scope(chain), within).loc.evaluateAll(deepTextInPage, lines ? { lines: true } : undefined).then((x) => x as string[]).catch((e) => { const bad = invalidSelector(e, within, ' in within'); if (bad) throw bad; return [] as string[]; });
       for (const text of texts) out.push({ chain, text });
     }
     return out;
@@ -1473,7 +1482,7 @@ export class Session {
     }, ROWS).catch(() => 0);
   }
 
-  private async describeAmbiguous(v: Locator, n: number, t: string, chain: string[], mode: 'strict' | 'guard' | 'within' | 'rows' = 'strict'): Promise<string> {
+  private async describeAmbiguous(v: Locator, n: number, t: string, chain: string[], mode: 'strict' | 'guard' | 'within' | 'rows' | 'kind' = 'strict'): Promise<string> {
     let items: Array<{ ref: string; role: string; text: string; near: string; hint: string }> = [];
     try {
       items = await v.evaluateAll((els, base) => {
@@ -1506,6 +1515,7 @@ export class Session {
     const more = n > items.length ? ` | … ${n - items.length} more` : '';
     if (mode === 'guard') return `Not executed: "${t}" matches ${n} elements and fastqa does not guess the target of a destructive action. Use within or a ref: ${list}${more}`;
     if (mode === 'rows') return `Not executed: "${t}" matches ${n} elements in different rows or cards, and fastqa does not guess which record to change. Use within or a ref: ${list}${more}`;
+    if (mode === 'kind') return `Not executed: "${t}" is a kind of control, and ${n} are shown: fastqa does not guess which one. Use its name or a ref: ${list}${more}`;
     if (mode === 'within') return `Not executed: "${t}" still matches ${n} elements inside the container. Use a narrower within or a ref: ${list}${more}`;
     return `"${t}" matches ${n} elements and strict mode will not pick one. Use a ref: ${list}${more}`;
   }
@@ -1515,7 +1525,8 @@ export class Session {
    * read from the code), note (said on the step's line when this strategy found it)]. Three forms besides a name are
    * understood, each told from the target's text alone, so an ordinary target gets the same strategies as before and no
    * extra lookup: a regular expression (/…/flags), a line copied from the listing (button "Products"), and one lowercase
-   * word that is an element name (main, some-widget), taken as that element only when nothing has it as its exact name.
+   * word that is an element name (main, some-widget) or a kind of control (combobox), taken as that element, or as the
+   * only control of that kind shown, only when nothing has it as its exact name.
    */
   private candidates(sc: Page | FrameLocator | Locator, t: string, intent: Intent): Cand[] {
     if (/^testid=/.test(t)) { const id = t.slice(7); return [[sc.getByTestId(id), `page.getByTestId(${JSON.stringify(id)})`]]; }
@@ -1539,7 +1550,12 @@ export class Session {
       // a control whose value is a state or a number, named by its text or label (a switch "Night mode", a progress bar)
       if (intent === 'value') for (const r of VALUE_ROLES) c.push([sc.getByRole(r, { name: t, exact: true }), `page.getByRole('${r}', { name: ${s}, exact: true })`]);
       if (line) c.push(this.lineCandidate(sc, line));
+      if (KIND_WORDS.has(t)) c.push(kindCandidate(sc, t));
+      // loose, the nearest first: the whole label in another letter case ("email" is "Email", not "Confirm email")
+      const { whole, W } = nearPatterns(t);
       c.push(
+        [sc.getByLabel(whole), `page.getByLabel(${W})`, NEARER],
+        [sc.getByPlaceholder(whole), `page.getByPlaceholder(${W})`, NEARER],
         [sc.getByLabel(t), `page.getByLabel(${s})`],
         [sc.getByPlaceholder(t), `page.getByPlaceholder(${s})`],
       );
@@ -1555,6 +1571,15 @@ export class Session {
       if (line) c.push(this.lineCandidate(sc, line));
       if (ELEMENT_NAME.test(t) && (t.includes('-') || STRUCTURAL.has(t))) {
         c.push([sc.locator(t), `page.locator(${s})`, { exact: true, note: `taken as the <${t}> element: nothing has that name` }]);
+      }
+      if (KIND_WORDS.has(t)) c.push(kindCandidate(sc, t));
+      // Loose matches, the nearest first, so that a name which only contains the target is the last resort: the whole
+      // name or text in another letter case ("White" is the option the page shows as "White" and holds as "white", not
+      // the button "Add Whiteboard to basket"), then a name that has the target as a word, then one that has it anywhere.
+      const { whole, W, word, D } = nearPatterns(t);
+      for (const [re, code] of [[whole, W], [word, D]] as const) {
+        for (const r of ['button', 'link'] as const) c.push([sc.getByRole(r, { name: re }), `page.getByRole('${r}', { name: ${code} })`, NEARER]);
+        c.push([sc.getByText(re), `page.getByText(${code})`, NEARER]);
       }
       for (const r of ['button', 'link'] as const) c.push([sc.getByRole(r, { name: t }), `page.getByRole('${r}', { name: ${s} })`]);
       c.push([sc.getByText(t), `page.getByText(${s})`]);
@@ -1615,10 +1640,30 @@ export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Targets written as Playwright selectors (raw), as opposed to the text of a control (semantic). */
 const RAW_SELECTOR = /^(testid=|css=|xpath=|role=|text=|#|\[|\.|\/\/)/;
 
-/** A lookup strategy: locator, its code, and, when the code alone does not say it, whether it is exact; a note for the step's line. */
-type Cand = [Locator, string, { exact?: boolean; note?: string }?];
+/**
+ * A lookup strategy: locator, its code, and, when the code alone does not say it, whether it is exact; a note for the
+ * step's line; `only`: the strategy counts when it finds one visible element, never one of several; `narrower`: see NEARER.
+ */
+type Cand = [Locator, string, { exact?: boolean; note?: string; only?: boolean; narrower?: boolean }?];
+/** A loose strategy that is a nearer form of a later one (the whole name, the target as a word): what it finds, the later one finds too. */
+const NEARER = { exact: false, narrower: true } as const;
 /** Whether a strategy counts as an exact match (the first pass of Session.resolve). */
 const exactCand = (c: Cand) => c[2]?.exact ?? /exact: true|getByTestId|page\.locator/.test(c[1]);
+
+/**
+ * A plain target as two patterns in any letter case, for the loose strategies: the whole name or text (`whole`), and the
+ * target as a word, not as a part of a longer one (`word`); `W` and `D` are the two as written in exported code. White
+ * space in the target stands for any white space.
+ */
+function nearPatterns(t: string): { whole: RegExp; W: string; word: RegExp; D: string } {
+  const body = t.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+  const whole = new RegExp(`^\\s*${body}\\s*$`, 'i');
+  // \b where the target begins and ends with an ASCII letter or digit: it means the same there and reads well in an
+  // exported spec; otherwise "no letter or digit of any script beside it" (\b knows only ASCII letters)
+  const s = t.trim();
+  const word = /^[A-Za-z0-9]/.test(s) && /[A-Za-z0-9]$/.test(s) ? new RegExp(`\\b${body}\\b`, 'i') : new RegExp(`(?<![\\p{L}\\p{N}])${body}(?![\\p{L}\\p{N}])`, 'iu');
+  return { whole, W: String(whole), word, D: String(word) };
+}
 
 /**
  * A target written as a regular expression, /…/flags (// starts XPath). Undefined for any other target. A pattern that
@@ -1647,6 +1692,13 @@ function regexCandidates(sc: Page | FrameLocator | Locator, re: RegExp, intent: 
 }
 /** Roles a listing line can name that a role locator finds by name. */
 const LINE_ROLES = new Set(['button', 'link', 'textbox', 'searchbox', 'checkbox', 'radio', 'switch', 'combobox', 'listbox', 'option', 'slider', 'spinbutton', 'tab', 'menuitem', 'heading']);
+/**
+ * A role the listing names, written alone as the target ("combobox", for a control that has no name to give): the only
+ * control of that kind shown, taken when nothing has the word as its exact name. Several of the kind are never guessed.
+ */
+const KIND_WORDS = new Set([...LINE_ROLES].filter((r) => r !== 'heading'));
+const kindCandidate = (sc: Page | FrameLocator | Locator, role: string): Cand =>
+  [sc.getByRole(role as any), `page.getByRole('${role}')`, { exact: true, only: true, note: `taken as the only ${role} shown: nothing has that name` }];
 /** Words the listing begins a line with besides those roles: a heading level, a message, a file input. */
 const LINE_WORDS = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'status', 'alert', 'dialog', 'file']);
 /**

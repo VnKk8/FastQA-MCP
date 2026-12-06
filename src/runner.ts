@@ -76,9 +76,32 @@ const oneSpace = (s: string) => s.replace(/\s+/g, ' ');
  * of the raw text: expect_no_text can turn from a pass into a failure here, never the other way.
  */
 function textMatches(actual: string, expected: string): boolean {
-  if (isRe(expected)) return matches(actual, expected) || matches(oneSpace(actual), expected);
+  if (isRe(expected)) return matches(actual, expected) || matches(oneSpace(actual), expected) || (anchored(expected) && matchesLine(actual, expected));
   const want = oneSpace(expected).trim();
   return oneSpace(actual).includes(want || oneSpace(expected));
+}
+/**
+ * A value written as a regex with ^ or $ (outside a character class, not escaped): the text is then read as lines, and
+ * the two stand for the start and the end of a line of the page as well, as an agent that reads listings line by line
+ * means them. Without this /^Error/ never matched a line in the middle of a page, and expect_no_text of it passed.
+ */
+function anchored(expected: string): boolean {
+  const m = /^\/(.+)\/([dgimsuy]*)$/.exec(expected);
+  if (!m) return false;
+  let cls = false;
+  for (let i = 0; i < m[1].length; i++) {
+    const ch = m[1][i];
+    if (ch === '\\') { i++; continue; }
+    if (cls) { if (ch === ']') cls = false; continue; }
+    if (ch === '[') cls = true;
+    else if (ch === '^' || ch === '$') return true;
+  }
+  return false;
+}
+/** The pattern with ^ and $ as the ends of a line (the m flag added), against the text as it is read, line breaks kept. */
+function matchesLine(actual: string, expected: string): boolean {
+  const m = /^\/(.+)\/([dgimsuy]*)$/.exec(expected)!;
+  try { return new RegExp(m[1], m[2].includes('m') ? m[2] : `${m[2]}m`).test(actual); } catch { return false; }
 }
 /**
  * FQA-23: for an assertion that passes when something is NOT found, a value written as a regex must be one: a syntax
@@ -451,6 +474,8 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
         let hitChain: string[] | undefined;
         let sample = '';
         let noBox = false;
+        // a pattern with ^ or $: the text is read as lines, so the two are the ends of a line of the page
+        const byLine = anchored(text);
         const ok = await poll(session.signal, async () => {
           if (s.target) {
             const r = await resolve(s.target, 'any', 500, s.frame, opt);
@@ -461,7 +486,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
           // within a container: only its text counts (another row saying the same is not this row); a container that is
           // not there proves nothing either way
           if (s.within) {
-            const pool = await session.withinTexts(s.within, s.frame);
+            const pool = await session.withinTexts(s.within, s.frame, byLine);
             noBox = !pool.length;
             if (noBox) return false;
             sample = pool.map((x) => x.text).join(' | ');
@@ -470,7 +495,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
             return !!hit === want;
           }
           // whole page: main document + open shadow roots + every visible iframe
-          const texts = await session.deepTexts();
+          const texts = await session.deepTexts(byLine);
           const frameFilter = s.frame ? new Set((await session.scopesFor(s.frame)).map((c) => c.join(' >> '))) : null;
           const pool = frameFilter ? texts.filter((x) => frameFilter.has(x.chain.join(' >> '))) : texts;
           sample = pool.map((x) => x.text).join(' | ');
@@ -480,7 +505,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
         }, timeout);
         if (!ok && noBox) throw new Error(`no container shows ${q(s.within)}, so ${q(text)} could not be checked within it`);
         const read = asText ? ` (${asText})` : '';
-        if (!ok) throw new Error(want ? `text ${q(text)} not found${s.within ? ` within ${q(s.within)}` : ''}${read}. Visible text starts: ${q(sample.slice(0, 300))}` : `text ${q(text)} is still present${s.within ? ` within ${q(s.within)}` : ''}${read}`);
+        if (!ok) throw new Error(want ? `text ${q(text)} not found${s.within ? ` within ${q(s.within)}` : ''}${read}. Visible text starts: ${q(oneSpace(sample).slice(0, 300))}` : `text ${q(text)} is still present${s.within ? ` within ${q(s.within)}` : ''}${read}`);
         note = asText;
         const sc = Session.codePrefix(hitChain);
         // Playwright's getByText reads an element's text without the space a line break makes ("Shopping cart<br>(1)" is
