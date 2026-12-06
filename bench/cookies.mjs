@@ -61,6 +61,16 @@ const { has, lacks, check, done } = suite('cookies');
   out = await open('/cookies/component-named', 'reject');
   has('banner in a custom element named after cookies, not fixed: reject', out, 'consent: rejected', 'clicked "Reject all"');
 
+  out = await open('/cookies/long-dialog', 'reject');
+  has('a consent dialog that lists every purpose (far longer than a banner): reject', out, 'consent: rejected', 'clicked "Reject All"');
+  out = await open('/cookies/long-dialog', 'accept');
+  has('a consent dialog that lists every purpose: accept', out, 'consent: accepted', 'clicked "Accept All"');
+  out = await open('/cookies/long-terms', 'reject');
+  has('a long dialog that opens with something else is not answered', out, 'consent: none', 'no cookie banner found');
+  out = await open('/cookies/settings-link', 'reject');
+  has('a button that only opens the cookie settings is no banner', out, 'consent: none', 'no cookie banner found');
+  lacks('…and no banner is reported', out, 'banner found, but', 'saw "');
+
   out = await open('/cookies/overlay', 'accept');
   has('a nearly transparent input over a label: accept, reported with the label people see', out, 'consent: accepted', 'clicked "Akzeptieren"');
   out = await open('/cookies/overlay', 'reject');

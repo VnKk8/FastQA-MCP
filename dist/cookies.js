@@ -118,20 +118,24 @@ export function findConsentButton(choice) {
     // a web component's text is what its shadow root shows: not the style sheet beside it, which is often far longer
     // than the banner's own text
     const textOf = (n) => (n.innerText || n.textContent || '') + (n.shadowRoot ? flat(n, 5000) : '');
-    const inBanner = (el) => {
+    const inBanner = (el, label) => {
         if (wholeDoc)
             return true;
         for (let n = parentOf(el); n && n !== document.body && n !== document.documentElement; n = parentOf(n)) {
             const cs = getComputedStyle(n);
             // a custom element is named by its tag (<x-cookie-notice>), as another block is by its id or class
             const names = `${n.id} ${typeof n.className === 'string' ? n.className : ''} ${n.getAttribute('aria-label') || ''}${n.tagName.includes('-') ? ` ${n.tagName.toLowerCase()}` : ''}`;
-            const marked = NAMED.test(names) || /dialog/.test(n.getAttribute('role') || '') || n.getAttribute('aria-modal') === 'true' || n.tagName === 'DIALOG' ||
-                cs.position === 'fixed' || cs.position === 'sticky';
+            const dialog = /dialog/.test(n.getAttribute('role') || '') || n.getAttribute('aria-modal') === 'true' || n.tagName === 'DIALOG';
+            const marked = NAMED.test(names) || dialog || cs.position === 'fixed' || cs.position === 'sticky';
             if (!marked)
                 continue;
             const t = textOf(n);
-            // a banner is a block of limited size; a page wrapper that merely has "cookie" in a class name is not one
-            if (t.length <= 5000 && isBanner(t, names))
+            // A block that says nothing besides this button is no banner: a link to the cookie settings in a footer, the small
+            // fixed button that opens them again. What it says is judged without the button's own label.
+            const says = (s) => isBanner(clean(s).replace(label, ' '), names);
+            // A banner is a block of limited size; a page wrapper that merely has "cookie" in a class name is not one. A
+            // dialog that lists every purpose in itself is far longer: it counts when it opens with what it is about.
+            if (t.length <= 5000 ? says(t) : dialog && says(t.slice(0, 400)))
                 return true;
         }
         return false;
@@ -146,7 +150,7 @@ export function findConsentButton(choice) {
                 continue; // a row of buttons, not a button
             const label = shown(el);
             const cls = classOf(label);
-            if (!cls || !visible(el) || !inBanner(el))
+            if (!cls || !visible(el) || !inBanner(el, label))
                 continue;
             const buttonish = el.tagName === 'BUTTON' || el.getAttribute('role') === 'button' || el.tagName === 'INPUT';
             // what is reported back: the banner's buttons, not every "privacy policy" link in its text

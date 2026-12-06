@@ -91,6 +91,16 @@ const pages = {
   // "безплатно" (free) contains the letters of "платен" (paid): accepting for free is still accepting
   'bg-free': shell('Cookies bg-free', `<div data-banner id="cookie-bar" class="bar"><p>Този сайт използва бисквитки.</p>
 <button>Платен достъп без реклами</button> <button data-consent="accepted">Приемам и чета безплатно</button></div>`),
+  // a consent dialog that lists every purpose in itself: its text is far longer than a banner's, and it opens with what
+  // it is about
+  'long-dialog': shell('Cookies long dialog', `<div data-banner id="cc-module" role="dialog" aria-modal="true" style="position:fixed;left:0;top:0;bottom:0;width:420px;overflow:auto;background:#222;color:#fff;padding:12px"><h2>This website uses cookies</h2><p>We use necessary cookies to make the site work.</p>
+<div id="holder"><button data-consent="accepted">Accept All</button> <button data-consent="rejected">Reject All</button></div>${'<h3>Purpose</h3><p>We and our partners use data to select and to measure what is shown, and to develop services.</p>'.repeat(80)}<button>Save Preferences and Exit</button></div>`),
+  // a long dialog of the application under test that opens with something else and mentions cookies far down: not ours
+  'long-terms': shell('Cookies long terms', `<div data-banner role="dialog" aria-modal="true" class="bar" style="max-height:200px;overflow:auto"><h2>Rules of the reader panel</h2><p>${'By joining you accept the rules of the panel and its schedule. '.repeat(120)}</p><p>The panel site uses cookies as its policy says.</p>
+<button data-consent="rejected">Decline</button> <button data-consent="accepted">Accept</button></div>`),
+  // no banner: a small fixed button that opens the cookie settings again, and a footer link in an element named after cookies
+  'settings-link': shell('Cookies settings link', `<div class="cookie-reopen" style="position:fixed;left:8px;bottom:8px"><button type="button">Cookie settings</button></div>
+<p><site-cookie-link><button type="button">Manage cookies</button></site-cookie-link></p>`),
   // no banner at all: nothing may be clicked
   none: shell('Cookies none', ''),
   // a newsletter pop-up is not a cookie banner, even with an "Accept" style button in a dialog
