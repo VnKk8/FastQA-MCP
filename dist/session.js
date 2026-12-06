@@ -2414,6 +2414,14 @@ export const playwright = () => (pw ??= import('playwright').catch((e) => { pw =
 const shells = new WeakMap();
 /** Why a browser for touch sessions is the headless shell ("full Chromium is not installed"); undefined for every other browser. */
 export const shellReason = (b) => (b ? shells.get(b) : undefined);
+/** What launch() started: 'bundled' (Playwright's Chromium), 'chrome', 'msedge', 'custom' (a path) or 'cdp'. */
+const kinds = new WeakMap();
+export const browserKind = (b) => (b ? kinds.get(b) : undefined);
+/**
+ * FASTQA_CHROME as the name of an installed browser ("chrome", "msedge", "chrome-beta"…), which Playwright finds by
+ * itself; undefined for anything else, which is taken as the path of a browser.
+ */
+export const channelOf = (v) => (/^(chrome|msedge)(-(beta|dev|canary))?$/i.test((v ?? '').trim()) ? v.trim().toLowerCase() : undefined);
 const HEADLESS = !/^(1|true|yes)$/i.test(env.FASTQA_HEADED || '');
 /**
  * True when a session with this device gets the full Chromium (see launch): the device has a touch screen ("iPhone 13")
@@ -2451,13 +2459,18 @@ export const FULL_QUIET = [
 ];
 export async function launch(full = false) {
     const { chromium } = await playwright();
-    if (env.FASTQA_CDP_URL)
-        return chromium.connectOverCDP(env.FASTQA_CDP_URL);
+    if (env.FASTQA_CDP_URL) {
+        const b = await chromium.connectOverCDP(env.FASTQA_CDP_URL);
+        kinds.set(b, 'cdp');
+        return b;
+    }
     const headless = HEADLESS;
     const args = ['--disable-dev-shm-usage', '--no-first-run', '--disable-extensions'];
     const tries = [];
+    const named = channelOf(env.FASTQA_CHROME);
+    const custom = named ? { channel: named } : { executablePath: env.FASTQA_CHROME };
     if (env.FASTQA_CHROME)
-        tries.push({ executablePath: env.FASTQA_CHROME });
+        tries.push(custom);
     const fullChromium = { channel: 'chromium', args: [...args, ...FULL_QUIET] };
     if (full && headless)
         tries.push(fullChromium);
@@ -2472,6 +2485,7 @@ export async function launch(full = false) {
             const b = await chromium.launch({ headless, args, ...t });
             if (full && headless && t === bundled)
                 shells.set(b, why);
+            kinds.set(b, t === custom ? (named ? named.replace(/-.*/, '') : 'custom') : t === bundled || t === fullChromium ? 'bundled' : String(t?.channel));
             return b;
         }
         catch (e) {

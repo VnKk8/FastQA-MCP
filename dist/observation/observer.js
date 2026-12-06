@@ -221,6 +221,18 @@ export class Observer {
         }
         return out;
     }
+    /**
+     * What a retained request is to an action: 'own' (tied to it), 'other' (tied to another action) or 'loose' (tied to
+     * none alone: an ambiguous one, one that came from nowhere), with when it started. A call to another site has a record
+     * and a tie like any other, but is not in requestsOf, which lists the calls to the site. Undefined: not retained.
+     */
+    tieOf(id, actionId) {
+        const r = this.requests.get(id);
+        if (!r)
+            return undefined;
+        const a = r.association.actionId;
+        return { tie: !a || r.association.confidence === 'ambiguous' || r.association.confidence === 'unattributed' ? 'loose' : a === actionId ? 'own' : 'other', startedMs: r.startedMs };
+    }
     truncatedFor(actionId) { return (this.byAction.get(actionId)?.length ?? 0) >= MAX_PER_ACTION; }
     /** what is known about the environment (fastqa version, browser, device); goes into summaries and bug drafts */
     environment = {};

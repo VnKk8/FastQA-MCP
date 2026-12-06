@@ -1,5 +1,5 @@
 import { auditA11y } from './a11y.js';
-import { Session, DEFAULT_TIMEOUT, sleep, AmbiguousTargetError, TargetResolutionError, invalidSelector, seqOf, warnLegacyTls, offPageInPage, type Step, type RecordedStep, type Identity } from './session.js';
+import { Session, DEFAULT_TIMEOUT, sleep, AmbiguousTargetError, TargetResolutionError, invalidSelector, seqOf, warnLegacyTls, offPageInPage, browserKind, type Step, type RecordedStep, type Identity } from './session.js';
 import { redactor as sharedRedactor, type Redactor } from './privacy/redact.js';
 import { dismissCookies, describeOutcome, COOKIE_CHOICES, COOKIE_WAIT_MS, COOKIE_RECHECK_MS, type CookieChoice } from './cookies.js';
 import { prepareUpload, accepts, sendAsBytes, asBytes } from './upload.js';
@@ -252,6 +252,35 @@ async function severalNote(many: Locator): Promise<string> {
   return ` (the first of ${got.n} matches${got.other ? `, ${state(got.first)}; ${got.other.ref || 'another'} is ${state(got.other.off)}` : ''})`;
 }
 
+/** In the page: true for a choice that shows it is chosen now: a checked radio button (or the label of one), a selected option, tab or row. */
+function selectedInPage(x: Element): boolean {
+  const el: any = x.tagName === 'LABEL' && (x as any).control ? (x as any).control : x;
+  const role = el.getAttribute('role') || '';
+  if (el.tagName === 'INPUT' && el.type === 'radio') return !!el.checked;
+  if (/^(radio|menuitemradio)$/.test(role)) return el.getAttribute('aria-checked') === 'true';
+  if (/^(option|tab|treeitem|row|gridcell)$/.test(role)) return el.getAttribute('aria-selected') === 'true';
+  return false;
+}
+
+/**
+ * In the page: where a visible element is, for the line of a check that passed. On the screen when a click at its centre
+ * would go to it (or to something in or around it); within the screen under something else, named; or how far outside.
+ */
+function whereInPage(el: Element): string {
+  const q = el.getBoundingClientRect(); const w = innerWidth; const h = innerHeight;
+  const away = (n: number, side: string) => `${Math.max(1, Math.round(n))}px ${side} the screen: a person scrolls to see it`;
+  if (q.top >= h) return away(q.top - h, 'below');
+  if (q.bottom <= 0) return away(-q.bottom, 'above');
+  if (q.left >= w) return away(q.left - w, 'right of');
+  if (q.right <= 0) return away(-q.right, 'left of');
+  const x = Math.min(w - 1, Math.max(0, q.left + q.width / 2)); const y = Math.min(h - 1, Math.max(0, q.top + q.height / 2));
+  let top: any = document.elementFromPoint(x, y);
+  while (top && top.shadowRoot) { const inner = top.shadowRoot.elementFromPoint(x, y); if (!inner || inner === top) break; top = inner; }
+  if (!top || top === el || el.contains(top) || top.contains(el)) return 'on the screen';
+  const attr = (k: string) => { const v = top.getAttribute(k); return v && v.trim() ? ` ${k}="${v.trim().slice(0, 40)}"` : ''; };
+  return `within the screen, with <${top.tagName.toLowerCase()}${attr('id')}${attr('class')}> over its centre`;
+}
+
 /** How long a goto waits for a bot check page to let the browser on by itself (Playwright MCP's agent waited 5 s). */
 const BOT_WAIT = 8000;
 /** The fixed titles of the bot check pages of protection services (the words snapshot.ts judges a page's title by). */
@@ -368,7 +397,9 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
         // the bot check page of a protection service in place of the site: one often lets the browser on by itself in a
         // few seconds, as it does for a person. Waited for, with nothing on it touched; a page that is no bot check costs
         // one read of its title
-        const bot = await botCheckWait(page, BOT_WAIT, session.signal);
+        let bot = await botCheckWait(page, BOT_WAIT, session.signal);
+        // a site may let one browser on and not another: the one this session runs in, and the switch to the installed one
+        if (/still shown/.test(bot) && browserKind(session.browser) === 'bundled') bot += '. This session runs in the bundled Chromium; FASTQA_CHROME=chrome runs it in the installed Chrome, which a site may treat differently';
         if (bot) note = note ? `${note}; ${bot}` : bot;
         // an exported spec decides as the step does, when it runs: the open address is loaded again
         recorded.code = hash ? `await (page.url() === ${q(abs)} ? page.reload() : page.goto(${q(url)}));` : `await page.goto(${q(url)});`;
@@ -392,6 +423,9 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
         // moves, and the step says so (see moving.ts). A recording of that keeps the same code, for replay and export alike.
         // check and uncheck: a page that draws its list again when a box changes takes the box out of the document. They
         // act on the box itself (checkHeld): its click is not looked up and sent again to the box drawn in its place.
+        // A choice that shows it is chosen (an option, a tab, a radio button): read before the click, so a click that
+        // changes nothing is not taken for a page that does not answer. One evaluation.
+        const was = s.do === 'click' ? await r.loc.evaluate(selectedInPage, undefined, { timeout: 300 }).catch(() => false) : false;
         const held = s.do === 'check' || s.do === 'uncheck' ? await checkHeld(r.loc, s.do, timeout, session.signal) : undefined;
         const replaced = !!held && 'replaced' in held;
         if (replaced) facts.push('the page took the control out after the click (drawn again or removed): its state was not read back');
@@ -400,9 +434,12 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
         if (over) {
           facts.push(over.how === 'control' ? `${ACTED[s.do]} the ${over.what} that lies over its label`
             : over.how === 'label' ? `${ACTED[s.do]} the label that lies over its ${over.what}`
+            // drawn by its label and lying under something else: the act went to its label, where a person's goes
+            : over.how === 'beside' ? `${ACTED[s.do]} its label ${q(over.label ?? '')}: the ${over.what} itself lies under ${over.by}`
             // an element around it took the act: said as where the act went, not as an act on the target
             : `the ${({ dblclick: 'double click', rightclick: 'right-click' } as Record<string, string>)[s.do] ?? s.do} went to the element around it (${over.what}), which lies over it`);
         }
+        if (was) facts.push('it was already selected before the click');
         if (moving) {
           facts.push(`${ACTED[s.do]} while it was moving (${moving.endless ? `an animation that never ends moves it about ${moving.px}px`
             : `it moves about ${moving.px}px and did not hold still in the ${timeout} ms the ${s.do} waited`})`);
@@ -657,13 +694,15 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
         // Cookie banner: click its accept / reject button. A page without a banner passes: the line says what happened.
         const choice = need(s, 'value').toLowerCase() as CookieChoice;
         if (!COOKIE_CHOICES.includes(choice)) throw new Error(`"cookies" needs value "accept" or "reject", got ${q(s.value)}`);
+        recorded = { do: 'cookies', value: choice, code: `await fq.cookies(${q(choice)});` };
+        // a bot check page is not the site: it has no banner of the site's, and "none found" would read as the site's answer
+        if (BOT_TITLE.test((await page.title().catch(() => '')).trim())) { note = 'not looked for: the page is a bot check page, not the site'; break; }
         let origin = ''; try { origin = new URL(page.url()).origin; } catch { /* about:blank */ }
         // A site gets the full wait for its banner once per browser context. Later pages of it get a short one: the answer is
         // usually remembered, but a page can still show its banner a moment after loading.
         const out = await dismissCookies(page, choice, s.timeout ?? (session.consentAsked.has(origin) ? COOKIE_RECHECK_MS : COOKIE_WAIT_MS), () => session.quietFor());
         session.consentAsked.add(origin);
         note = describeOutcome(out, choice);
-        recorded = { do: 'cookies', value: choice, code: `await fq.cookies(${q(choice)});` };
         break;
       }
       case 'upload': {
@@ -872,6 +911,12 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
             ? `it is in the page but fixed ${off.side === 'above' ? 'above the top of the screen' : "left of the screen's left edge"} (by ${off.by}px), so nobody sees it now: a closed menu is kept so, and so is a bar the page hides while it is scrolled`
             : `it is in the page but lies ${off.side === 'above' ? 'above the top of the page' : "left of the page's left edge"} (by ${off.by}px), where no scrolling brings it onto the screen: a closed menu or drawer is kept so`);
         }
+        // Visible says nothing of where: on the screen now, or further down the page. Said, so no screenshot is needed
+        // to know it. One evaluation on a pass; not for an element of a frame, whose window is not the screen.
+        if (s.do === 'expect_visible' && !r.frame) {
+          const at = await r.loc.evaluate(whereInPage, undefined, { timeout: 300 }).catch(() => undefined);
+          if (at) note = note ? `${note}; ${at}` : at;
+        }
         if (s.do === 'expect_enabled' && !(await poll(session.signal, () => r.loc.isEnabled(), timeout))) throw new Error('element is disabled');
         if (s.do === 'expect_disabled' && !(await poll(session.signal, () => r.loc.isDisabled(), timeout))) throw new Error('element is enabled');
         const m = s.do === 'expect_visible' ? 'toBeVisible' : s.do === 'expect_enabled' ? 'toBeEnabled' : 'toBeDisabled';
@@ -955,10 +1000,11 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
         // the clock of the observer at the start of what is judged: the batch, or the latest action
         const obsFrom = !session.obs ? 0 : batchScope ? session.obs.now() - (Date.now() - session.mark) : la!.startedMs;
         let others = 0; let otherKinds = '';
+        let early = false; // requests match, and none of them is the latest action's
         const ok = await poll(session.signal, async () => {
           const all = session.since(session.mark).filter((e) => e.kind === 'http' && (!method || e.method === method) && matches(e.url!, urlPart));
           let hits = all;
-          waiting = undefined; others = 0;
+          waiting = undefined; others = 0; early = false;
           if (!batchScope) {
             const ids = mine();
             const attributed = all.filter((h) => h.rid && ids.has(h.rid)).sort((a, b) => seqOf(a.rid!) - seqOf(b.rid!));
@@ -970,7 +1016,14 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
               seen = attributed.map((h) => h.text);
               return false;
             }
-            hits = attributed.length ? attributed : all.filter((h) => !h.rid && h.t >= la!.t);
+            // No call to the site is tied to the action: the calls tied to it that go to another site (a map's tiles, a
+            // payment service) are judged, and those tied to no action alone, when they started after it did. One tied
+            // to another action never counts. In the order they started, so the latest of them decides.
+            const counts = (h: (typeof all)[number]) => {
+              const tie = h.rid ? session.obs?.tieOf(h.rid, la!.id) : undefined;
+              return !tie ? h.t >= la!.t : tie.tie === 'own' || (tie.tie === 'loose' && tie.startedMs >= la!.startedMs);
+            };
+            hits = attributed.length ? attributed : all.filter(counts).sort((a, b) => (a.rid && b.rid ? seqOf(a.rid) - seqOf(b.rid) : 0));
           }
           if (!hits.length && !session.openRequests().some((r) => (!method || r.method.toUpperCase() === method) && matches(r.url, urlPart))) {
             // no call (fetch, XHR) and no page matches: the other requests that do are judged, as the person who asked
@@ -988,6 +1041,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
             }
           }
           seen = (hits.length ? hits : all).map((h) => h.text);
+          early = !hits.length && all.length > 0;
           const ok = batchScope ? hits.filter((h) => okStatus(h.status!)) : hits.slice(-1).filter((h) => okStatus(h.status!));
           // An assertion that passes on 4xx/5xx responses declares them expected (a negative test): every response of this
           // batch that satisfies it, so two negative submits followed by two assertions are both covered.
@@ -999,6 +1053,8 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
           const partial = session.logStart > session.mark || (!batchScope && la && session.obs?.truncatedFor(la.id))
             ? ' (older requests of this batch were not retained: inconclusive)' : '';
           if (waiting) throw new Error(`the latest matching request of the latest action (${waiting}) had no response after ${timeout}ms; an earlier answer does not decide it${seen.length ? `. Answered before it: ${seen.slice(-2).join(' ; ')}` : ''}`);
+          // matching requests of an earlier step: said as that, never as a wrong status (they may all be 200)
+          if (early && !batchScope) throw new Error(`${seen.length} matching request${seen.length === 1 ? '' : 's'} seen, but before the latest action${la?.label ? ` (${la.label})` : ''}, which made none: ${seen.slice(-2).join(' ; ')}. Only the latest action's requests are judged; scope "batch" judges every request of this call${partial}`);
           throw new Error(seen.length ? `request seen but status not ${want}: ${seen.slice(-3).join(' ; ')}${batchScope ? '' : ' (judged: the latest matching request of the latest action)'}${partial}` : `no ${method ? `${method} ` : ''}request matching ${q(urlPart)} ${batchScope ? 'since this run started' : 'from the latest action'}${partial}`);
         }
         if (others) note = `judged on ${others} ${otherKinds} request${others === 1 ? '' : 's'}: no call (fetch, XHR) or page matched`;
@@ -1136,7 +1192,7 @@ async function explain(full: string, s: Step, target?: Locator): Promise<string[
  * act ends at the click: the box got the click and left the document ({ replaced }, with the label that lay over it
  * when the act went through it). A box that left before its click is looked up again, as a locator would be.
  */
-async function checkHeld(loc: Locator, kind: 'check' | 'uncheck', timeout: number, signal?: AbortSignal): Promise<Awaited<ReturnType<typeof pointerAct>> | { replaced: true; over?: { how: string; what: string }; moving?: undefined }> {
+async function checkHeld(loc: Locator, kind: 'check' | 'uncheck', timeout: number, signal?: AbortSignal): Promise<Awaited<ReturnType<typeof pointerAct>> | { replaced: true; over?: { how: string; what: string; label?: string; by?: string }; moving?: undefined }> {
   const until = Date.now() + timeout;
   for (;;) {
     if (signal?.aborted) throw new CancelledError();

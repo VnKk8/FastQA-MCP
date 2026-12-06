@@ -219,7 +219,7 @@ server.registerTool('open', {
   const retried = /— (reached on the second try: [^(]+?) \(\d+ms\)$/.exec(b.lines[0] ?? '')?.[1];
   const second = retried ? `\n↳ ${retried}` : '';
   // a bot check page that was waited for (see runner's goto): said, whether it gave way or not
-  const guard = /((?:a|the) bot check page \(.*?(?:nothing on it was touched|of waiting))/.exec(b.lines[0] ?? '')?.[1];
+  const guard = /((?:a|the) bot check page \(.*?(?:nothing on it was touched|of waiting(?:\. This session runs in [^(]*? differently)?))/.exec(b.lines[0] ?? '')?.[1];
   const guardLine = guard ? `\n↳ ${guard}` : '';
   const happened = b.events.flat().map((ev) => `\n↳ ${eventText(ev)}`).join(''); // a dialog or download while the page opened
   // a page with a form: how many test ideas its declared constraints give (CPU only: read from the snapshot lines)

@@ -112,6 +112,38 @@ export async function pointerAct(target, kind, timeout) {
                             list = { ref: top.getAttribute('data-fq') || '', options: all.slice(0, 8).map((o) => clean(o.label || o.text)), more: Math.max(0, all.length - 8) };
                         }
                     }
+                    // A box or a radio button under something that is not its own: one drawn by its label, transparent, and laid
+                    // with the others of its group under the first label. A person clicks its label, and so does the act, when a
+                    // click at the label's centre goes to the label (not to a link or a button in it, not to something over it).
+                    if (!over && !list && el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) {
+                        for (let i = 0; i < labels.length && !over; i++) {
+                            const lq = Array.from(labels[i].getClientRects()).find((b) => b.width > 0 && b.height > 0);
+                            if (!lq)
+                                continue;
+                            const lx = lq.left + lq.width / 2;
+                            const ly = lq.top + lq.height / 2;
+                            if (lx < 0 || ly < 0 || lx >= view.innerWidth || ly >= view.innerHeight)
+                                continue;
+                            let at = doc.elementFromPoint(lx, ly);
+                            while (at && at.shadowRoot) {
+                                const inner = at.shadowRoot.elementFromPoint(lx, ly);
+                                if (!inner || inner === at)
+                                    break;
+                                at = inner;
+                            }
+                            let takes = false;
+                            for (let n = at; n && !takes; n = up(n)) {
+                                if (n === labels[i])
+                                    takes = true;
+                                else if (n !== el && n.matches && n.matches(ACTIVE))
+                                    break;
+                            }
+                            if (!takes)
+                                continue;
+                            const attr = (k) => { const v = top.getAttribute(k); return v && v.trim() ? ` ${k}="${v.trim().slice(0, 60)}"` : ''; };
+                            over = { how: 'beside', what: kindOf(el), ix: i, label: String(labels[i].textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 40), by: `<${top.tagName.toLowerCase()}${attr('id')}${attr('class')}${attr('for')}>` };
+                        }
+                    }
                 }
             }
         }
@@ -370,6 +402,23 @@ export async function pointerAct(target, kind, timeout) {
         const names = `${a.list.options.map((o) => JSON.stringify(o)).join(' | ')}${a.list.more ? ` (+${a.list.more} more)` : ''}`;
         const how = a.list.ref ? `{"do":"select","target":${JSON.stringify(a.list.ref)},"value":"…"}` : 'a select step on that list (a snapshot gives its ref)';
         throw new Error(`a list (<select>) lies over it, as on pages that draw a list in their own style: a ${kind} cannot choose from it, and nothing was done. Use ${how}; it has: ${names}`);
+    }
+    // A box or radio button under something else, with a label of its own that takes a click: the act goes to that label,
+    // with Playwright's own checks there (a check reads the box back). Any other act on it goes on as before.
+    if (a && a.over && a.over.how === 'beside') {
+        if (kind === 'click' || kind === 'check' || kind === 'uncheck') {
+            const lab = (await target.evaluateHandle((el, i) => el.labels[i], a.over.ix)).asElement();
+            if (lab) {
+                try {
+                    await (kind === 'check' ? lab.check({ timeout }) : kind === 'uncheck' ? lab.uncheck({ timeout }) : lab.click({ timeout }));
+                }
+                finally {
+                    await lab.dispose().catch(() => { });
+                }
+                return { over: { how: a.over.how, what: a.over.what, label: a.over.label, by: a.over.by } };
+            }
+        }
+        a.over = undefined;
     }
     // its own control, label or an element around it lies on top of it, and it stands still: the act goes to the point a
     // person's would, where that element takes it (Playwright's own act would wait its whole timeout for the element to be

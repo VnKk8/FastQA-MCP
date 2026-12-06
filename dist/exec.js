@@ -67,7 +67,7 @@ export async function runBatch(session, steps, o) {
                 await drain(lastOwner, 'gap'); // what happened until now belongs to the previous action's gap
             const action = obs.actions.beginAction(step.do, labelOf(step), session.page ? obs.pageId(session.page) : undefined);
             if (action.interactive)
-                session.lastAction = { id: action.actionId, startedMs: action.startedMs, t: Date.now() };
+                session.lastAction = { id: action.actionId, startedMs: action.startedMs, t: Date.now(), label: labelOf(step) };
             // a ref's label is only "e12": the control's name from the snapshot, known before any request of the action starts
             const control = step.target && /^e\d+$/.test(step.target) ? session.hints.get(step.target)?.id?.name : undefined;
             if (control)

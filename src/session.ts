@@ -291,7 +291,7 @@ export class Session {
   /** start of the current act batch / flow run; expect_request and expect_no_errors look from here */
   mark = 0;
   /** the latest interactive action (click, fill, goto, …) that ran: what an action-scoped expect_request judges */
-  lastAction?: { id: string; startedMs: number; t: number };
+  lastAction?: { id: string; startedMs: number; t: number; label?: string };
   device?: string;
   /** prefers-reduced-motion asked for in this session (open motion); kept like device. Unset: the browser default */
   motion?: Motion;
@@ -2084,6 +2084,15 @@ const shells = new WeakMap<Browser, string>();
 /** Why a browser for touch sessions is the headless shell ("full Chromium is not installed"); undefined for every other browser. */
 export const shellReason = (b?: Browser): string | undefined => (b ? shells.get(b) : undefined);
 
+/** What launch() started: 'bundled' (Playwright's Chromium), 'chrome', 'msedge', 'custom' (a path) or 'cdp'. */
+const kinds = new WeakMap<Browser, string>();
+export const browserKind = (b?: Browser): string | undefined => (b ? kinds.get(b) : undefined);
+/**
+ * FASTQA_CHROME as the name of an installed browser ("chrome", "msedge", "chrome-beta"…), which Playwright finds by
+ * itself; undefined for anything else, which is taken as the path of a browser.
+ */
+export const channelOf = (v?: string): string | undefined => (/^(chrome|msedge)(-(beta|dev|canary))?$/i.test((v ?? '').trim()) ? v!.trim().toLowerCase() : undefined);
+
 const HEADLESS = !/^(1|true|yes)$/i.test(env.FASTQA_HEADED || '');
 /**
  * True when a session with this device gets the full Chromium (see launch): the device has a touch screen ("iPhone 13")
@@ -2122,11 +2131,13 @@ export const FULL_QUIET = [
 
 export async function launch(full = false): Promise<Browser> {
   const { chromium } = await playwright();
-  if (env.FASTQA_CDP_URL) return chromium.connectOverCDP(env.FASTQA_CDP_URL);
+  if (env.FASTQA_CDP_URL) { const b = await chromium.connectOverCDP(env.FASTQA_CDP_URL); kinds.set(b, 'cdp'); return b; }
   const headless = HEADLESS;
   const args = ['--disable-dev-shm-usage', '--no-first-run', '--disable-extensions'];
   const tries: Array<Parameters<typeof chromium.launch>[0]> = [];
-  if (env.FASTQA_CHROME) tries.push({ executablePath: env.FASTQA_CHROME });
+  const named = channelOf(env.FASTQA_CHROME);
+  const custom = named ? { channel: named } : { executablePath: env.FASTQA_CHROME };
+  if (env.FASTQA_CHROME) tries.push(custom);
   const fullChromium = { channel: 'chromium', args: [...args, ...FULL_QUIET] };
   if (full && headless) tries.push(fullChromium);
   const bundled = {}; // headless: the shell (all that "playwright install --only-shell" installs); headed: the full Chromium
@@ -2138,6 +2149,7 @@ export async function launch(full = false): Promise<Browser> {
     try {
       const b = await chromium.launch({ headless, args, ...t });
       if (full && headless && t === bundled) shells.set(b, why);
+      kinds.set(b, t === custom ? (named ? named.replace(/-.*/, '') : 'custom') : t === bundled || t === fullChromium ? 'bundled' : String(t?.channel));
       return b;
     } catch (e) {
       last = e;

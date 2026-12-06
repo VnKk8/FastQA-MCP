@@ -186,6 +186,24 @@ ${u.searchParams.get('on') === 'layer' ? '<div class="veil"></div>' : ''}`, '',
   // a call that fails once and works when the page sends it again; one that fails both times; one sent once
   '/retry': () => html('Retry', `<p><button type="button" onclick="load('/api/flaky?k=' + Date.now(), 2)">Load details</button> <button type="button" onclick="load('/api/down', 2)">Load prices</button> <button type="button" onclick="load('/api/down-once', 1)">Load notes</button></p>`,
   `function load(u, tries) { fetch(u).then((r) => (r.ok ? say('loaded') : tries > 1 ? load(u, tries - 1) : say('gave up'))); }`),
+  // a call to another site (a map's tiles, a payment service) made by a click, one that fails, and a button that calls nothing
+  '/cross': () => html('Cross', `<p><button type="button" onclick="tiles('/far/1.json')">Load map</button> <button type="button" onclick="tiles('/far-bad/1.json')">Load bad map</button> <button type="button" onclick="say('nothing called')">Other</button></p>`,
+  `function tiles(p) { fetch('http://localhost:' + location.port + p).then((r) => say('tiles ' + r.status)); }`),
+  // radio buttons and boxes drawn by their labels: the inputs are transparent and lie together at the start of the
+  // group, under the first label. One inside its own label lies there too. And the same group under a layer
+  '/radios': (u) => html('Radios', `<div class="seg"><input type="radio" name="t" id="dep" checked onchange="say('type dep')"><input type="radio" name="t" id="arr" onchange="say('type arr')"><label for="dep">Departures</label><label for="arr">Arrivals</label></div>
+<div class="seg"><input type="checkbox" id="news" onchange="say('news ' + this.checked)"><input type="checkbox" id="terms" onchange="say('terms ' + this.checked)"><label for="news">Newsletter</label><label for="terms">Terms</label></div>
+<div class="seg"><input type="checkbox" id="gift" onchange="say('gift ' + this.checked)"><span class="tag">New</span><label for="gift" style="margin-left:60px">Gift wrap</label></div>
+<p><button type="button" id="plain" onclick="say('plain')">Plain</button><span class="lid"></span></p>
+${u.searchParams.get('on') === 'layer' ? '<div class="veil"></div>' : ''}`, '',
+  '.seg{position:relative;height:40px}.seg input{position:absolute;left:0;top:0;width:20px;height:20px;margin:0;opacity:0}.seg label{position:relative;display:inline-block;width:140px;height:30px}p{position:relative}.lid{position:absolute;left:0;top:0;width:100px;height:30px}.tag{position:absolute;left:0;top:0;width:40px;height:30px}.veil{position:fixed;inset:0;background:rgba(0,0,0,.2)}'),
+  // a tall and wide page: a heading at the top, a note far below, one far to the right
+  '/high': () => html('High', '<h1>Top of the page</h1><p><a href="#foot">To the foot</a></p><div style="height:3000px"></div><p id="foot">Footer note</p><p id="side" style="position:absolute;left:3000px;top:10px;width:120px">Side note</p>'),
+  // choices that show which one is chosen: options of a list box, tabs, radio buttons
+  '/sorts': () => html('Sorts', `<div role="listbox" aria-label="Sort by"><div role="option" aria-selected="true" tabindex="0" onclick="say('picked newest')">Newest</div><div role="option" aria-selected="false" tabindex="0" onclick="say('picked oldest')">Oldest</div></div>
+<div role="tablist"><button role="tab" aria-selected="true" onclick="say('tab talks')">Talks</button><button role="tab" aria-selected="false" onclick="say('tab lists')">Playlists</button></div>
+<p><label><input type="radio" name="r" checked onclick="say('daily')"> Daily</label> <label><input type="radio" name="r" onclick="say('weekly')"> Weekly</label></p>
+<p><button type="button" aria-pressed="true" onclick="say('bold')">Bold</button></p>`),
   // the same link in two lists
   '/langs': () => html('Languages', `<ul><li><a href="#de1">Deutsch</a></li><li><a href="#en1">English</a></li></ul><ul><li><a href="#de2">Deutsch (Schweiz)</a></li></ul>`),
   // a dialog with many controls that closes
@@ -208,6 +226,7 @@ const app = http.createServer((req, res) => {
     res.writeHead(ok ? 200 : 503, { 'content-type': 'application/json', 'content-length': 2 });
     return res.end('{}');
   }
+  if (u.pathname.startsWith('/far')) { const bad = u.pathname.startsWith('/far-bad'); res.writeHead(bad ? 500 : 200, { 'content-type': 'application/json', 'content-length': 2, 'access-control-allow-origin': '*' }); return res.end('{}'); }
   if (u.pathname === '/ads.js' || u.pathname === '/own.js') { const js = `throw new Error('No slots found in ${u.pathname}')`; res.writeHead(200, { 'content-type': 'text/javascript', 'content-length': js.length }); return res.end(js); }
   // a bot check page of a protection service: one that lets the browser on after a moment, and one that never does
   if (u.pathname === '/guard' || u.pathname === '/guard-stuck') {
@@ -229,6 +248,7 @@ const s = await connect({ prefix: 'fq-patterns-' });
 const act = (steps, extra = {}) => s.call('act', { steps, ...extra });
 /** the result and how long the call took */
 const timed = async (steps, extra) => { const t = Date.now(); const out = await act(steps, extra); return { out, ms: Date.now() - t }; };
+const timedCall = async (tool, args) => { const t = Date.now(); const out = await s.call(tool, args); return { out, ms: Date.now() - t }; };
 const refOf = (out, re) => re.exec(out)?.[1] ?? 'no-ref';
 let out; let r;
 
@@ -612,6 +632,11 @@ let out; let r;
   lacks('guard: …and it is not called the page', out, 'this is not the site\'s own page');
   out = await s.call('open', { url: `${base}/guard-stuck` });
   has('guard: one that stays is said to stay, after a bounded wait', out, 'this is not the site\'s own page', /still shown after 8s of waiting/);
+  has('guard: …with the browser the session runs in, and the one a site may treat differently', out, 'This session runs in the bundled Chromium', 'FASTQA_CHROME=chrome');
+  r = await timedCall('open', { url: `${base}/guard-stuck`, cookies: 'reject' });
+  has('guard: a cookie banner is not looked for on a bot check page, and the line says why', r.out, /cookies "reject" — not looked for: the page is a bot check page/);
+  lacks('guard: …so it is not said that the site has none', r.out, 'no cookie banner found');
+  check('guard: …and its wait is not spent', r.ms < 9500, `${r.ms}ms`);
   r = await timed([{ do: 'goto', value: `${base}/named` }]);
   check('guard: a page that is no bot check is not waited for', r.ms < 2500, `${r.ms}ms`);
 }
@@ -630,9 +655,9 @@ let out; let r;
 // ---------------------------------------------------------------- 18. an error thrown in another site's script
 {
   out = await s.call('open', { url: `${base}/third-js` });
-  has('script error: one thrown in another site\'s script names that site', out, /JS-EXCEPTION Uncaught exception: No slots found in \/ads\.js \(in a script of another site: localhost:\d+\)/);
+  has('script error: one thrown in another site\'s script names that site', out, /LOW JS-EXCEPTION Uncaught exception: No slots found in \/ads\.js \(in a script of another site: localhost:\d+\)/);
   out = await s.call('open', { url: `${base}/own-js` });
-  has('script error: one thrown in the site\'s own script', out, /JS-EXCEPTION Uncaught exception: No slots found in \/own\.js/);
+  has('script error: one thrown in the site\'s own script', out, /MEDIUM JS-EXCEPTION Uncaught exception: No slots found in \/own\.js/);
   lacks('script error: …says no other site', out, 'another site');
 }
 
@@ -709,6 +734,67 @@ let out; let r;
   out = await act([{ do: 'click', target: 'Load notes' }, { do: 'expect_text', value: 'gave up' }]);
   has('sent again: one the page sent once', out, /NET-5XX GET \/api\/down-once/);
   lacks('sent again: …says nothing of another try', out, /down-once[^\n]*sent again/);
+}
+
+// ---------------------------------------------------------------- 24. a network check on a call to another site
+{
+  await s.call('open', { url: `${base}/cross` });
+  out = await act([{ do: 'click', target: 'Load map' }, { do: 'expect_text', value: 'tiles 200' }, { do: 'expect_request', target: '/far/', value: '2xx' }]);
+  has('cross: a call to another site that the click made and that was answered 200 passes a 2xx check', out, /^PASSED 3\/3/);
+  out = await act([{ do: 'click', target: 'Load bad map' }, { do: 'expect_text', value: 'tiles 500' }, { do: 'expect_request', target: 'GET /far-bad/', value: '500' }]);
+  has('cross: …one answered 500 passes a check for 500', out, /^PASSED 3\/3/);
+  out = await act([{ do: 'click', target: 'Load bad map' }, { do: 'expect_text', value: 'tiles 500' }, { do: 'expect_request', target: '/far-bad/', value: '2xx', timeout: 1000 }]);
+  has('cross: …and fails a 2xx check, with its status', out, /^FAILED at step 3\/3/, /status not 2xx: 500 GET/);
+  out = await act([{ do: 'click', target: 'Load map' }, { do: 'expect_text', value: 'tiles 200' }, { do: 'click', target: 'Other' }, { do: 'expect_text', value: 'nothing called' }, { do: 'expect_request', target: '/far/', value: '2xx', timeout: 1000 }]);
+  has('cross: a call of an earlier step is not counted for the latest one, and the failure says that', out, /^FAILED at step 5\/5/, /seen, but before the latest action \(click "Other"\)/, '200 GET');
+  lacks('cross: …not that its status was wrong', out, 'status not 2xx');
+  out = await act([{ do: 'click', target: 'Load map' }, { do: 'expect_text', value: 'tiles 200' }, { do: 'click', target: 'Other' }, { do: 'expect_request', target: '/far/', value: '2xx', scope: 'batch' }]);
+  has('cross: …and scope batch counts it', out, /^PASSED 4\/4/);
+}
+
+// ---------------------------------------------------------------- 25. a radio button or box drawn by its label, under something else
+{
+  await s.call('open', { url: `${base}/radios` });
+  r = await timed([{ do: 'click', target: 'css=#arr' }, { do: 'expect_text', value: 'type arr' }]);
+  has('own label: a radio button that lies under the label of another one is clicked through its own label, and the step says so', r.out, /^PASSED 2\/2/, /clicked its label "Arrivals": the radio button itself lies under <label for="dep">/);
+  check('own label: …without waiting for it to be uncovered', r.ms < 2500, `${r.ms}ms`);
+  out = await act([{ do: 'check', target: 'css=#terms' }, { do: 'expect_text', value: 'terms true' }, { do: 'uncheck', target: 'css=#terms' }, { do: 'expect_text', value: 'terms false' }]);
+  has('own label: a box is checked and unchecked the same way', out, /^PASSED 4\/4/, /checked its label "Terms": the checkbox itself lies under <label for="news">/, /unchecked its label "Terms"/);
+  out = await act([{ do: 'check', target: 'css=#gift' }, { do: 'expect_text', value: 'gift true' }]);
+  has('own label: a box under something that is no label, with its label beside it', out, /^PASSED 2\/2/, /checked its label "Gift wrap": the checkbox itself lies under <span class="tag">/);
+  out = await act([{ do: 'click', target: 'css=#dep' }, { do: 'expect_text', value: 'type dep' }]);
+  has('own label: one under its own label is clicked as before', out, /^PASSED 2\/2/, 'clicked the label that lies over its radio button');
+  lacks('own label: …with nothing said of another label', out, 'itself lies under');
+  out = await act([{ do: 'click', target: 'css=#plain', timeout: 1000 }]);
+  has('own label: a button under something else has no label to take the click, and fails as covered', out, /^FAILED at step 1\/1/, 'is covered by <span class="lid">');
+  await s.call('open', { url: `${base}/radios?on=layer` });
+  out = await act([{ do: 'click', target: 'css=#arr', timeout: 1000 }]);
+  has('own label: a radio button whose label is covered too is not clicked', out, /^FAILED at step 1\/1/, /is covered by <div class="veil">/);
+  lacks('own label: …and nothing is said of a label', out, 'clicked its label');
+}
+
+// ---------------------------------------------------------------- 26. a visible element says where it is
+{
+  await s.call('open', { url: `${base}/high` });
+  out = await act([{ do: 'expect_visible', target: 'css=h1' }, { do: 'expect_visible', target: 'css=#foot' }, { do: 'expect_visible', target: 'css=#side' }], { keep_going: true });
+  has('where: a visible element on the screen says so', out, /^PASSED 3\/3/, /✓ expect_visible "css=h1" — on the screen/);
+  has('where: one further down says how far below the screen it is', out, /✓ expect_visible "css=#foot" — \d+px below the screen: a person scrolls to see it/);
+  has('where: one to the right says that', out, /✓ expect_visible "css=#side" — \d+px right of the screen: a person scrolls to see it/);
+  out = await act([{ do: 'click', target: 'To the foot' }, { do: 'expect_visible', target: 'css=h1' }, { do: 'expect_visible', target: 'css=#foot' }]);
+  has('where: after the page is scrolled, the one at the top is above the screen and the one at the foot is on it', out, /^PASSED 3\/3/, /✓ expect_visible "css=h1" — \d+px above the screen/, /✓ expect_visible "css=#foot" — on the screen/);
+}
+
+// ---------------------------------------------------------------- 27. a click on a choice that was chosen already
+{
+  const WAS = 'it was already selected before the click';
+  await s.call('open', { url: `${base}/sorts` });
+  out = await act([{ do: 'click', target: 'role=option[name="Newest"]' }, { do: 'expect_text', value: 'picked newest' }]);
+  has('chosen: a click on the option that is selected says it was', out, /^PASSED 2\/2/, WAS);
+  out = await act([{ do: 'click', target: 'role=tab[name="Talks"]' }, { do: 'click', target: 'Daily' }, { do: 'expect_text', value: 'daily' }]);
+  check('chosen: …and so does one on the selected tab and on the checked radio button', out.split(WAS).length === 3, out.slice(0, 400));
+  out = await act([{ do: 'click', target: 'role=option[name="Oldest"]' }, { do: 'click', target: 'role=tab[name="Playlists"]' }, { do: 'click', target: 'Weekly' }, { do: 'click', target: 'Bold' }, { do: 'expect_text', value: 'bold' }]);
+  has('chosen: one that was not selected, and a button that is pressed (a click releases it)', out, /^PASSED 5\/5/);
+  lacks('chosen: …say nothing', out, WAS);
 }
 
 // ---------------------------------------------------------------- 15. a role= selector in two rows, on a live step

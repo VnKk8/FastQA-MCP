@@ -252,6 +252,7 @@ They take the same `fastqa` entry as Claude Code's `.mcp.json` above, in their o
 
 - **It does not start:** run `npx -y fastqa-mcp@latest --version` in a terminal first. Some Windows clients need `"command": "cmd", "args": ["/c", "npx", "-y", "fastqa-mcp@latest"]`.
 - **"Could not launch a browser":** `npx playwright install chromium`, or set `FASTQA_CHROME` to your browser.
+- **A public site stays on a bot check page, or its video does not play:** run the session in your installed Chrome with `"FASTQA_CHROME": "chrome"`. See [Which browser](#which-browser).
 - **The first start is slow:** the package downloads once; give the client a longer start timeout (see above), or install it in the project (`npm i -D fastqa-mcp`) and start `node node_modules/fastqa-mcp/dist/index.js`.
 - **The agent ignores the QA habits:** some clients do not show MCP server instructions to the model; paste the [agent guide](#a-qa-engineer-that-speaks-your-language) into `CLAUDE.md` or `AGENTS.md`.
 - **Visible browser:** `FASTQA_HEADED=true`. FastQA never uses your signed-in browser profile unless you attach one with `FASTQA_CDP_URL`.
@@ -393,8 +394,35 @@ Environment variables in the client's `env` / `environment` block. All optional.
 | `FASTQA_IGNORE_HTTPS_ERRORS` | see right | `true` accepts invalid certificates (test servers). Default: accepted without a config file, refused with one. |
 | `FASTQA_CAPTURE` | – | `off` forbids storing response bodies, whatever the config says. |
 | `FASTQA_STRUCTURED` | `false` | Also return machine-readable results (some clients then hide the text). |
-| `FASTQA_CHROME` | – | Path of the browser to use. |
+| `FASTQA_CHROME` | – | The browser to use: its path, or `chrome` / `msedge` for the installed one. |
 | `FASTQA_CDP_URL` | – | Attach to a Chrome you started with `--remote-debugging-port=9222` (e.g. `http://127.0.0.1:9222`). One session only: lanes need contexts of their own. |
+
+### Which browser
+
+By default FastQA runs Playwright's own Chromium. It is the same version on every computer and makes no calls of its own, so a result repeats on your machine, a colleague's and in CI. Keep it for your own app, for local and staging servers and for CI.
+
+Switch to your installed Chrome when a public site treats the bundled browser differently:
+
+- **The page stays on a bot check** ("Just a moment..."). The result then says so: `the bot check page … is still shown after 8s of waiting. This session runs in the bundled Chromium; FASTQA_CHROME=chrome runs it in the installed Chrome, which a site may treat differently`.
+- **A video or a sound does not play** that plays in your own Chrome. Playwright's Chromium has no H.264 or AAC.
+
+How: add one line to the `env` block of the `fastqa` entry and start the client again (the setting is read when FastQA starts).
+
+```json
+{
+  "mcpServers": {
+    "fastqa": {
+      "command": "npx",
+      "args": ["-y", "fastqa-mcp@latest"],
+      "env": { "FASTQA_CHROME": "chrome" }
+    }
+  }
+}
+```
+
+In Claude Code: `claude mcp add fastqa --env FASTQA_CHROME=chrome -- npx -y fastqa-mcp@latest`. Use `"msedge"` for Microsoft Edge, or the full path of any Chrome or Chromium.
+
+What changes with it: the version is the one your Chrome has today, so two computers can give different results, and Chrome makes calls of its own to Google when it starts ([PRIVACY.md](PRIVACY.md)). What does not change: the browser runs without a window and with an empty profile (none of your sign-ins, history or extensions), and FastQA never touches a bot check or a captcha. If the check stays in Chrome too, those checks were not run, and the result says that.
 
 **Project rules** go in `.fastqa/config.json` (optional, validated strictly; check with `npx fastqa-mcp config`). The most used keys:
 
