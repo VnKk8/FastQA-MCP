@@ -168,6 +168,24 @@ function more() { document.getElementById('m2').innerHTML = Array.from({ length:
   // a consent form in a frame, in a box of the page
   '/consent': () => html('Consent', '<main><p>Recipes of the week</p></main><div id="cmp"><iframe id="cmpf" title="Consent" src="/cmp" style="width:300px;height:120px"></iframe></div>'),
   '/cmp': () => html('Choices', '<p>We use cookies</p><button type="button">Accept all</button> <button type="button">Reject all</button>'),
+  // fields a pointer cannot get to: under a dialog that does not hold them, under a plain layer, in a box fixed below
+  // the screen. And fields it can: under their own label, under an icon that covers a part, under a layer that takes no
+  // pointer, inside the dialog that is open
+  '/reach': (u) => html('Reach', `<p><label>Search <input id="q" oninput="say('typed ' + this.value)"></label> <label>Order <select id="o" onchange="say('order ' + this.value)"><option>Newest</option><option>Oldest</option></select></label></p>
+<p class="fl"><input id="city" placeholder=" " oninput="say('city ' + this.value)"><label for="city" class="float">City</label></p>
+<p class="ic"><span class="icon">?</span><input id="code" aria-label="Code" oninput="say('code ' + this.value)"></p>
+<p class="pn"><input id="note" aria-label="Note" oninput="say('note ' + this.value)"><span class="glass"></span></p>
+<div class="low"><input id="late" aria-label="Late field" oninput="say('late ' + this.value)"></div>
+${u.searchParams.get('on') === 'dialog' ? '<div class="wall" role="dialog" aria-modal="true" aria-label="Privacy choices"><p>We value your privacy</p><button type="button">Accept all</button><p><input id="mail" aria-label="Mail" oninput="say(\'mail \' + this.value)"></p></div>' : ''}
+${u.searchParams.get('on') === 'layer' ? '<div class="veil"></div>' : ''}`, '',
+  '.fl,.ic,.pn{position:relative;height:40px}.fl input,.ic input,.pn input{width:200px;height:30px}.float{position:absolute;left:0;top:0;width:200px;height:30px}.icon{position:absolute;left:0;top:0;width:40px;height:30px;background:#ccc}.glass{position:absolute;left:0;top:0;width:200px;height:30px;pointer-events:none}.low{position:fixed;left:20px;top:150vh}.wall{position:fixed;left:0;top:0;right:0;bottom:60%;background:#fff;border:1px solid}.veil{position:fixed;inset:0;background:rgba(0,0,0,.2)}'),
+  // the page of one work, with other works listed under it: a year stands in several lines
+  '/works': () => html('Works', `<h1>The Milkmaid</h1><p>Johannes Vermeer, c. 1660</p><h2>More by this painter</h2><ul><li>The Little Street, c. 1658</li><li>Woman Reading a Letter, c. 1663</li><li>The Love Letter, c. 1669</li><li>View of Delft, c. 1661</li></ul><p>Room 2.30</p>`),
+  // two fields of one name, one of them disabled; the same link at the top and at the foot; a button there once
+  '/twins': () => html('Twins', `<div><label>From <input id="a" oninput="say('from ' + this.value)"></label> <label>From <input id="b" disabled></label></div><p><a href="#top" onclick="say('home top')">Home</a> <button type="button" onclick="say('saved')">Save</button></p><p><a href="#foot" onclick="say('home foot')">Home</a></p>`),
+  // a call that fails once and works when the page sends it again; one that fails both times; one sent once
+  '/retry': () => html('Retry', `<p><button type="button" onclick="load('/api/flaky?k=' + Date.now(), 2)">Load details</button> <button type="button" onclick="load('/api/down', 2)">Load prices</button> <button type="button" onclick="load('/api/down-once', 1)">Load notes</button></p>`,
+  `function load(u, tries) { fetch(u).then((r) => (r.ok ? say('loaded') : tries > 1 ? load(u, tries - 1) : say('gave up'))); }`),
   // the same link in two lists
   '/langs': () => html('Languages', `<ul><li><a href="#de1">Deutsch</a></li><li><a href="#en1">English</a></li></ul><ul><li><a href="#de2">Deutsch (Schweiz)</a></li></ul>`),
   // a dialog with many controls that closes
@@ -176,12 +194,20 @@ function more() { document.getElementById('m2').innerHTML = Array.from({ length:
 };
 
 let loads = 0;
+const flaky = new Set();
 const app = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
   if (u.pathname === '/nav-box') loads++;
   if (/^\/(cyc|data)\/\d\.gif$/.test(u.pathname)) { const gif = Buffer.from(PIXEL.split(',')[1], 'base64'); res.writeHead(200, { 'content-type': 'image/gif', 'content-length': gif.length }); return res.end(gif); }
   if (u.pathname === '/data/list.json') { res.writeHead(500, { 'content-type': 'application/json', 'content-length': 2 }); return res.end('{}'); }
   if (u.pathname === '/collect/ev') { res.writeHead(204); return res.end(); }
+  if (u.pathname === '/api/flaky' || u.pathname === '/api/down' || u.pathname === '/api/down-once') {
+    const k = u.searchParams.get('k') ?? '';
+    const ok = u.pathname === '/api/flaky' && flaky.has(k);
+    flaky.add(k);
+    res.writeHead(ok ? 200 : 503, { 'content-type': 'application/json', 'content-length': 2 });
+    return res.end('{}');
+  }
   if (u.pathname === '/ads.js' || u.pathname === '/own.js') { const js = `throw new Error('No slots found in ${u.pathname}')`; res.writeHead(200, { 'content-type': 'text/javascript', 'content-length': js.length }); return res.end(js); }
   // a bot check page of a protection service: one that lets the browser on after a moment, and one that never does
   if (u.pathname === '/guard' || u.pathname === '/guard-stuck') {
@@ -622,6 +648,67 @@ let out; let r;
   const reject = refOf(await s.call('snapshot', { root: 'iframe#cmpf' }), /(e\d+) button "Reject all"/);
   out = await act([{ do: 'click', target: reject }]);
   has('frame root: …and its refs work', out, /^PASSED 1\/1/);
+}
+
+// ---------------------------------------------------------------- 20. a field the pointer cannot get to
+{
+  const REACH = 'the pointer could not have reached it';
+  await s.call('open', { url: `${base}/reach?on=dialog` });
+  out = await act([{ do: 'fill', target: 'css=#q', value: 'lamp' }, { do: 'expect_text', value: 'typed lamp' }]);
+  has('reach: a field under a dialog that does not hold it is filled, and the step says the pointer could not get there', out, /^PASSED 2\/2/, REACH, 'under the dialog "Privacy choices"', 'set without a click');
+  out = await act([{ do: 'select', target: 'css=#o', value: 'Oldest' }, { do: 'expect_text', value: 'order Oldest' }]);
+  has('reach: …and so does a choice from a list there', out, /^PASSED 2\/2/, REACH, 'chosen without a click');
+  out = await act([{ do: 'fill', target: 'css=#mail', value: 'a@b.test' }, { do: 'expect_text', value: 'mail a@b.test' }]);
+  has('reach: a field inside the open dialog is filled', out, /^PASSED 2\/2/);
+  lacks('reach: …with nothing said', out, REACH);
+  await s.call('open', { url: `${base}/reach?on=layer` });
+  out = await act([{ do: 'fill', target: 'css=#q', value: 'desk' }, { do: 'expect_text', value: 'typed desk' }]);
+  has('reach: a field under a plain layer names the layer', out, /^PASSED 2\/2/, REACH, '<div class="veil">');
+  await s.call('open', { url: `${base}/reach` });
+  out = await act([{ do: 'fill', target: 'css=#late', value: 'x' }, { do: 'expect_text', value: 'late x' }]);
+  has('reach: a field in a box fixed below the screen says where it is', out, /^PASSED 2\/2/, REACH, /outside the screen/);
+  out = await act([{ do: 'fill', target: 'css=#q', value: 'a' }, { do: 'fill', target: 'css=#city', value: 'Leeds' }, { do: 'fill', target: 'css=#code', value: '12' }, { do: 'fill', target: 'css=#note', value: 'n' }, { do: 'select', target: 'css=#o', value: 'Oldest' }, { do: 'expect_text', value: 'order Oldest' }]);
+  has('reach: a plain field, one under its own label, one partly under an icon, one under a layer that takes no pointer, a list', out, /^PASSED 6\/6/);
+  lacks('reach: …say nothing', out, REACH);
+}
+
+// ---------------------------------------------------------------- 21. a match that is one of several
+{
+  await s.call('open', { url: `${base}/works` });
+  out = await act([{ do: 'expect_text', value: '/c\\. 16[56]\\d/' }]);
+  has('witness: a pattern that several lines match says so, and names the next ones', out, /^PASSED 1\/1/, 'matched "Johannes Vermeer, c. 1660" (the first of 5 lines that match; also "The Little Street, c. 1658", "Woman Reading a Letter, c. 1663", …)');
+  out = await act([{ do: 'expect_text', value: '/Room \\d/' }, { do: 'expect_text', value: '/c\\. 16\\d\\d/', within: 'The Love Letter' }, { do: 'expect_text', value: '/c\\. 16\\d\\d/', target: 'css=h1 + p' }]);
+  has('witness: a pattern that one line matches, on the page, in a container or in a target, says only that', out, /^PASSED 3\/3/, 'matched "Room 2.30"', 'matched "The Love Letter, c. 1669"', 'matched "Johannes Vermeer, c. 1660"');
+  lacks('witness: …and nothing of others', out, 'lines that match');
+  out = await act([{ do: 'expect_text', value: 'c. 16' }, { do: 'expect_text', value: 'Room 2.30' }]);
+  has('witness: a plain text shown in several places says how many', out, /^PASSED 2\/2/, /✓ expect_text "c\. 16" — shown 5 times on the page/);
+  lacks('witness: …and one shown once says nothing', out, /"Room 2\.30" — /);
+}
+
+// ---------------------------------------------------------------- 22. the first of several matches
+{
+  await s.call('open', { url: `${base}/twins` });
+  out = await act([{ do: 'expect_enabled', target: 'From' }]);
+  has('several: a check on the first of two fields of one name says so, and that the other is disabled', out, /^PASSED 1\/1/, /✓ expect_enabled "From" \(the first of 2 matches, enabled; e\d+ is disabled\)/);
+  out = await act([{ do: 'fill', target: 'From', value: 'Leeds' }, { do: 'expect_text', value: 'from Leeds' }]);
+  has('several: …and so does a fill', out, /^PASSED 2\/2/, /✓ fill "From" "Leeds" \(the first of 2 matches, enabled; e\d+ is disabled\)/);
+  out = await act([{ do: 'click', target: 'Home' }, { do: 'expect_text', value: 'home top' }]);
+  has('several: a click on the first of two links of one name says so', out, /^PASSED 2\/2/, /✓ click "Home" \(the first of 2 matches\)/);
+  out = await act([{ do: 'click', target: 'Save' }, { do: 'expect_visible', target: 'css=#a' }]);
+  has('several: a target that is there once says nothing', out, /^PASSED 2\/2/);
+  lacks('several: …of matches', out, 'matches');
+}
+
+// ---------------------------------------------------------------- 23. a failed call that the page sent again
+{
+  await s.call('open', { url: `${base}/retry` });
+  out = await act([{ do: 'click', target: 'Load details' }, { do: 'expect_text', value: 'loaded' }]);
+  has('sent again: a call that failed and was answered when the page sent it again says so in its finding', out, /NET-5XX GET \/api\/flaky[^\n]* · sent again \d+(ms|(\.\d)?s) later and answered 200/);
+  out = await act([{ do: 'click', target: 'Load prices' }, { do: 'expect_text', value: 'gave up' }]);
+  has('sent again: one that failed again says that', out, /NET-5XX GET \/api\/down [^\n]* · sent again \d+(ms|(\.\d)?s) later and answered 503/);
+  out = await act([{ do: 'click', target: 'Load notes' }, { do: 'expect_text', value: 'gave up' }]);
+  has('sent again: one the page sent once', out, /NET-5XX GET \/api\/down-once/);
+  lacks('sent again: …says nothing of another try', out, /down-once[^\n]*sent again/);
 }
 
 // ---------------------------------------------------------------- 15. a role= selector in two rows, on a live step

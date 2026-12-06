@@ -169,6 +169,25 @@ export class Observer {
     return out;
   }
   /**
+   * The same call sent again after request `id` (same method, origin and route, started later): how many times, how long
+   * after it the first one started, and the status of the last that was answered. Undefined when it was not sent again.
+   * A page that tries a failed call again and gets its data is another lead than one that gives up: the finding says
+   * which. A scan of the retained requests, made only for a finding that is shown.
+   */
+  sameCallAfter(id: string): { n: number; afterMs: number; status?: number } | undefined {
+    const first = this.requests.get(id);
+    if (!first) return undefined;
+    let n = 0; let afterMs = Infinity; let last: RequestRecord | undefined;
+    for (const r of this.requests.values()) {
+      if (r === first || r.startedMs <= first.startedMs || r.method !== first.method || r.origin !== first.origin || r.route !== first.route) continue;
+      n++;
+      afterMs = Math.min(afterMs, r.startedMs - first.startedMs);
+      if (r.status !== undefined && (!last || r.startedMs > last.startedMs)) last = r;
+    }
+    return n ? { n, afterMs: Math.round(afterMs), status: last?.status } : undefined;
+  }
+
+  /**
    * The requests that started from `fromMs` to `toMs` (this observer's clock), other than the action's own calls to the
    * site: images, scripts, beacons, calls to other sites, calls to the site not tied to it alone. A scan of the retained
    * requests, made only for a click that looks dead.

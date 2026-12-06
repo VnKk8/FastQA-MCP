@@ -8,6 +8,7 @@ import { looksLikeSelector } from './util/selector.js';
 import { swipeGesture, swipeLine, movedBefore, movedAfter, movedLine, wheelAsked, wheelLine } from './gesture.js';
 import { pointerAct } from './moving.js';
 import { navigate } from './navigation.js';
+import { reachInPage, reachLine } from './reach.js';
 /** How long an upload step waits for the file picker once its click on an element that is not a file input has landed. */
 const CHOOSER_WAIT_MS = 2000;
 /** The longest a plain wait (no target) lasts. */
@@ -154,6 +155,52 @@ const NEAR_LINES = 3;
  * nearest in length first. Each at most MATCH_CHARS characters, around the first of those words.
  * `pool`: the page's text as lines. Empty when the value has no such word or no line holds enough of them.
  */
+/**
+ * The other lines a pattern matches besides the one a passing step names: how many, and the first two as the step would
+ * name them. A check that passes on one of several lines may have passed on the wrong one (a year that also stands in
+ * the list under the work), and the agent sees that only when the others are said. The pattern is compiled once.
+ */
+function otherMatches(blobs, expected, first) {
+    const m = /^\/(.+)\/([dgimsuy]*)$/.exec(expected);
+    if (!m)
+        return { n: 0, shown: [] };
+    let re;
+    try {
+        re = new RegExp(m[1], m[2].replace(/[gy]/g, ''));
+    }
+    catch {
+        return { n: 0, shown: [] };
+    }
+    const seen = new Set([first]);
+    const shown = [];
+    let lines = 0;
+    for (const blob of blobs) {
+        for (const raw of blob.split('\n')) {
+            if (++lines > 20_000)
+                break; // a bound, far above any page
+            if (!re.test(raw) && !re.test(oneSpace(raw)))
+                continue;
+            const line = matchedLine(raw, expected) ?? matchedLine(oneSpace(raw), expected);
+            if (!line || seen.has(line))
+                continue;
+            seen.add(line);
+            if (shown.length < 2)
+                shown.push(line);
+        }
+    }
+    return { n: seen.size - 1, shown };
+}
+/** How often a plain text is shown in a text, read as the step reads it (white space as one space). */
+function timesShown(actual, expected) {
+    const want = oneSpace(expected).trim();
+    if (!want)
+        return 0;
+    const hay = oneSpace(actual);
+    let n = 0;
+    for (let i = hay.indexOf(want); i >= 0 && n < 1000; i = hay.indexOf(want, i + want.length))
+        n++;
+    return n;
+}
 function nearLines(pool, expected) {
     const re = /^\/(.+)\/([dgimsuy]*)$/.exec(expected);
     const src = re ? re[1].replace(/\\[dDsSwWbBnrtpP](\{[^}]*\})?/g, ' ').replace(/\[[^\]]*\]/g, ' ').replace(/\\(.)/g, '$1') : expected;
@@ -232,6 +279,23 @@ export function labelOf(L) {
 }
 /** " → button "Open chat" (not an exact match)": the element a loose match took, after the step's label; '' for an exact one. */
 const tookPart = (took) => (took ? ` → ${took} (not an exact match)` : '');
+/**
+ * The first of several matches was taken (two fields of one name, a link at the top and at the foot of the page): said on
+ * the step's line, with what tells the first from another when one of them is disabled, since a check that passes on
+ * the first says nothing about the other. One evaluation, only when there are several matches.
+ */
+async function severalNote(many) {
+    const got = await many.evaluateAll((els) => {
+        const off = (el) => el.matches(':disabled') || !!el.closest('[aria-disabled="true"]');
+        const first = off(els[0]);
+        const other = els.slice(1, 20).find((el) => off(el) !== first);
+        return { n: els.length, first, other: other ? { ref: other.getAttribute('data-fq') || '', off: off(other) } : null };
+    }).catch(() => undefined);
+    if (!got || got.n < 2)
+        return '';
+    const state = (x) => (x ? 'disabled' : 'enabled');
+    return ` (the first of ${got.n} matches${got.other ? `, ${state(got.first)}; ${got.other.ref || 'another'} is ${state(got.other.off)}` : ''})`;
+}
 /** How long a goto waits for a bot check page to let the browser on by itself (Playwright MCP's agent waited 5 s). */
 const BOT_WAIT = 8000;
 /** The fixed titles of the bot check pages of protection services (the words snapshot.ts judges a page's title by). */
@@ -285,9 +349,19 @@ export async function runStep(session, s, tmpl, o = {}) {
     let took = '';
     // what a target was taken as when it is read as something other than a name (an element name): said on the line too
     let taken = '';
-    const resolve = async (...a) => { const r = await session.resolve(...a); if (r.loose)
-        took = r.loose; if (r.taken)
-        taken = ` (${r.taken})`; return r; };
+    // the first of several matches was taken: said on the line too. Read when the target is found, before the step acts
+    // (an act may take the page away), and once for a step that looks its target up again while it waits
+    let nth;
+    const resolve = async (...a) => {
+        const r = await session.resolve(...a);
+        if (r.loose)
+            took = r.loose;
+        if (r.taken)
+            taken = ` (${r.taken})`;
+        if (r.many && nth === undefined)
+            nth = await severalNote(r.many);
+        return r;
+    };
     // a within read as an element (see Session.withinElement): said on the line
     let whole = '';
     try {
@@ -551,6 +625,9 @@ export async function runStep(session, s, tmpl, o = {}) {
                     for (const [k, v] of used)
                         session.redactor.addSecret(v, k);
                 }
+                // fill and select act through the page, not with the pointer: whether a pointer could have got to the field is
+                // read first (one evaluation; the act may change the page), and said when it could not (reach.ts)
+                const reach = s.do === 'type' ? undefined : await r.loc.evaluate(reachInPage, undefined, { timeout: 300 }).catch(() => undefined);
                 // the element a fill went to instead of the target: the one field inside a wrapper (see below)
                 let inner;
                 if (s.do === 'fill') {
@@ -642,6 +719,8 @@ export async function runStep(session, s, tmpl, o = {}) {
                     else
                         await r.loc.selectOption(value, { timeout });
                 }
+                if (reach)
+                    facts.push(reachLine(reach, s.do === 'select' ? 'The option was chosen' : 'The value was set'));
                 const method = s.do === 'select' ? 'selectOption' : s.do === 'type' ? 'pressSequentially' : 'fill';
                 recorded = { ...s, target: r.record, frame: r.frame, ...keep(r), code: `await ${inner?.code ?? r.code}.${method}(${picked ?? V(value)});` };
                 break;
@@ -848,14 +927,27 @@ export async function runStep(session, s, tmpl, o = {}) {
                 // look, only here); a match that only the text in one piece has (across two lines) is shown from that text.
                 if (want && isRe(text)) {
                     let lines = hitText;
+                    let blobs = [hitText]; // every text the step read, as lines: where else the pattern matches
                     if (!s.target && !byLine) {
                         const pool = s.within ? await session.withinTexts(s.within, s.frame, true).catch(() => []) : await session.deepTexts(true).catch(() => []);
                         const key = (hitChain ?? []).join(' >> ');
                         lines = (pool.find((x) => x.chain.join(' >> ') === key && matchedLine(x.text, text) !== undefined) ?? pool.find((x) => matchedLine(x.text, text) !== undefined))?.text ?? '';
+                        blobs = pool.map((x) => x.text);
                     }
                     const got = matchedLine(lines, text) ?? matchedLine(oneSpace(hitText), text);
-                    if (got)
-                        note = `${note ? `${note}; ` : ''}matched ${q(got)}`;
+                    if (got) {
+                        // one of several lines that match: said with the next ones, since the step may have passed on another line
+                        // than the one that was meant
+                        const more = otherMatches(blobs, text, got);
+                        const also = more.n ? ` (the first of ${more.n + 1} lines that match; also ${more.shown.map((l) => q(l)).join(', ')}${more.n > more.shown.length ? ', …' : ''})` : '';
+                        note = `${note ? `${note}; ` : ''}matched ${q(got)}${also}`;
+                    }
+                }
+                else if (want && !s.target && !s.within) {
+                    // a plain text that the page shows several times: a check on it says little about any one place
+                    const n = timesShown(hitText, text);
+                    if (n > 1)
+                        note = `${note ? `${note}; ` : ''}shown ${n} times on the page`;
                 }
                 const sc = Session.codePrefix(hitChain);
                 // Playwright's getByText reads an element's text without the space a line break makes ("Shopping cart<br>(1)" is
@@ -1195,7 +1287,7 @@ export async function runStep(session, s, tmpl, o = {}) {
         // a value read from the target (expect_text with no value) is kept as recorded above
         if (recorded && tmpl?.value !== undefined && tmpl.value !== '' && s.do !== 'dialog')
             recorded.value = tmpl.value;
-        return { ok: true, ms: Date.now() - t0, line: `✓ ${label}${tookPart(took)}${taken}${whole}${note ? ' — ' + note : ''} (${Date.now() - t0}ms)`, recorded, facts, after };
+        return { ok: true, ms: Date.now() - t0, line: `✓ ${label}${tookPart(took)}${taken}${nth ?? ''}${whole}${note ? ' — ' + note : ''} (${Date.now() - t0}ms)`, recorded, facts, after };
     }
     catch (e) {
         const full = String(e?.message || e);

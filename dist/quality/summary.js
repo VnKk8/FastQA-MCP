@@ -31,9 +31,18 @@ export function relatedNote(inline) {
 export function presentationOrder(findings, again) {
     return [...findings].sort((a, b) => sevRank(b.severity) - sevRank(a.severity) || Number(again.has(a.id)) - Number(again.has(b.id)) || byImportance(a, b));
 }
+/** The same call sent again after a failed one, for its finding: undefined when the page did not send it again. */
+function retried(obs, f) {
+    return /^NET-(5XX|4XX|FAIL)$/.test(f.ruleId) && f.requestIds.length ? obs.sameCallAfter(f.requestIds[0]) : undefined;
+}
+const afterText = (ms) => (ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1).replace(/\.0$/, '')}s`);
 export function findingLine(obs, f, again = false) {
     const where = `${f.late ? 'late · ' : ''}${obs.actions.describe(f.association)}`;
-    const title = f.title.length > 160 ? f.title.slice(0, 159) + '…' : f.title;
+    const base = f.title.length > 160 ? f.title.slice(0, 159) + '…' : f.title;
+    // a failed call the page sent again: said with what came back, since a page that got its data on a second try is
+    // another lead than one that gave up
+    const r = retried(obs, f);
+    const title = r ? `${base} · sent again ${afterText(r.afterMs)} later and ${r.status === undefined ? 'not answered yet' : `answered ${r.status}`}${r.n > 1 ? ` (${r.n} more tries, the last answer)` : ''}` : base;
     return `${f.id} ${f.severity.toUpperCase()} ${f.ruleId} ${title} — ${where} — ${f.evidenceIds.slice(-2).join(',') || 'no event retained'}${f.occurrences > 1 ? ` ×${f.occurrences}` : ''}${again ? ' (again)' : ''}`;
 }
 /**
@@ -52,6 +61,11 @@ export function explainFinding(obs, f) {
     }
     // a parse error the page catches leaves no trace: said when nothing was logged after it, so that a clean console is
     // not read as "it worked". An error that was logged (an uncaught one is a JS-EXCEPTION) is a finding of its own.
+    // a read that failed and was answered when the page sent it again: the page most likely has its data after all
+    const r = retried(obs, f);
+    if (r && r.status !== undefined && r.status >= 200 && r.status < 300 && f.endpoint && /^(GET|HEAD)$/.test(f.endpoint.method)) {
+        e.impact = `the server failed ${f.endpoint.method} ${f.endpoint.route} once and answered ${r.status} when the page sent it again: the page most likely has its data (not verified)`;
+    }
     if (f.ruleId === 'NET-UNPARSED' && !errorAfter(obs, f.firstSequence))
         e.impact = `no error was logged after it (a caught parse error leaves the console clean); ${e.impact}`;
     return e;
