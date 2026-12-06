@@ -102,7 +102,8 @@ export class BrowserInstall {
         if (this.state.state !== 'running' || !this.running)
             return this.state;
         let timer;
-        await Promise.race([this.running, new Promise((r) => { timer = setTimeout(r, ms); timer.unref?.(); })]);
+        // the timer holds the process: a launch that waits is work, and without it Node leaves when nothing else is pending
+        await Promise.race([this.running, new Promise((r) => { timer = setTimeout(r, ms); })]);
         clearTimeout(timer);
         return this.state;
     }

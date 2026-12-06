@@ -587,6 +587,16 @@ test('browser install: a wait ends with the download or with its time, whichever
   assert.ok(Date.now() - t2 < 500);
 });
 
+test('browser install: a wait ends by itself when nothing else keeps the process alive', () => {
+  // The timer of the wait once did not hold the process: with a download that had not ended and no other work, Node
+  // left with the wait still pending (exit 13), and under the test runner of Node 20 and 22 every later test was cancelled.
+  const code = `import { BrowserInstall } from ${JSON.stringify(dist('browsers.js'))};
+    const inst = new BrowserInstall({ env: {}, need: () => 'missing', run: () => new Promise(() => {}), version: () => '159', now: () => 0 });
+    inst.ensure(${JSON.stringify(EXE)});
+    console.log('wait ended: ' + (await inst.wait(60)).state);`;
+  assert.equal(execFileSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8' }).trim(), 'wait ended: running');
+});
+
 test('browser install: a browser that is missing at launch although it looked there is fetched too', async () => {
   const a = await installOf({ need: 'ok' });
   assert.equal(a.inst.ensure(EXE).state, 'ok');
