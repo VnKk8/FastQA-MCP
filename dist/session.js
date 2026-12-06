@@ -160,6 +160,10 @@ export function offPageInPage(x) {
     // open fixes its body, moved up by the scroll position: what lies above that position is still the page)
     let origin;
     const one = (el) => {
+        // Taken out of the page since it was found (Playwright finds the elements in one evaluation and reads them in the
+        // next): it has no box, which would read as "not outside". Undefined: nothing is known of it, it is not on the page.
+        if (!el.isConnected)
+            return undefined;
         const r = el.getBoundingClientRect();
         if (r.bottom > 0 && r.right > 0)
             return null;
@@ -1340,7 +1344,7 @@ export class Session {
                 const out = off.filter(Boolean).length;
                 if (seen && out)
                     seen.off = out;
-                return off.length - out;
+                return off.filter((x) => x === null).length; // on the page; one that left since it was found is neither
             }
             catch (e) {
                 const msg = String(e?.message ?? e).split('\n')[0].replace(/^locator\.\w+: /, '');

@@ -313,6 +313,8 @@ function selectedInPage(x) {
  * would go to it (or to something in or around it); within the screen under something else, named; or how far outside.
  */
 function whereInPage(el) {
+    if (!el.isConnected)
+        return ''; // it left the page since the check: nothing is said of where it was
     const q = el.getBoundingClientRect();
     const w = innerWidth;
     const h = innerHeight;
@@ -339,6 +341,8 @@ function whereInPage(el) {
     const attr = (k) => { const v = top.getAttribute(k); return v && v.trim() ? ` ${k}="${v.trim().slice(0, 40)}"` : ''; };
     return `within the screen, with <${top.tagName.toLowerCase()}${attr('id')}${attr('class')}> over its centre`;
 }
+/** The first Chromium version measured to take a wheel turn in the page's pixels on a zoomed page (143 did not; 158 and 159 do). */
+const WHEEL_IN_PAGE_PX_FROM = 158;
 /** How long a goto waits for a bot check page to let the browser on by itself (Playwright MCP's agent waited 5 s). */
 const BOT_WAIT = 8000;
 /** The fixed titles of the bot check pages of protection services (the words snapshot.ts judges a page's title by). */
@@ -605,7 +609,11 @@ export async function runStep(session, s, tmpl, o = {}) {
                 const px = w.end ? 0 : Math.round(w.n === undefined ? span / 2 : w.unit === '%' ? (span * w.n) / 100 : w.n);
                 // the top or the bottom: as far as the wheel goes in one turn; on a zoomed page the screen's pixels are not rounded,
                 // so the page moves the whole distance
-                const delta = w.end ? sign * 1e6 : seen.zoom === 1 ? sign * px : Math.round(sign * px * seen.zoom * 1000) / 1000;
+                // Chromium up to 143 took the wheel's distance in the screen's pixels: on a page shown smaller (zoom 0.4) a turn
+                // of 100 moved the page 251px. Chrome 158 and Chromium 159 take it in the page's pixels: 100 moves it 100px
+                // (measured with both; a browser the person names with FASTQA_CHROME or FASTQA_CDP_URL may be either).
+                const pagePx = Number(/^(\d+)\./.exec(page.context().browser()?.version() ?? session.browser?.version() ?? '')?.[1] ?? 0) >= WHEEL_IN_PAGE_PX_FROM;
+                const delta = w.end ? sign * 1e6 : seen.zoom === 1 || pagePx ? sign * px : Math.round(sign * px * seen.zoom * 1000) / 1000;
                 const [dx, dy] = across ? [delta, 0] : [0, delta];
                 // what the wheel may move is read just before it turns, and again once the step settled (as for a swipe)
                 let st;
@@ -1084,7 +1092,9 @@ export async function runStep(session, s, tmpl, o = {}) {
                     // a failure that says where it is. One evaluation on a pass.
                     // Unread (it left the page meanwhile): not visible, and waited for as well, within the step's time. Of several
                     // matches of a selector, when the first lies outside and another does not, a person sees that one.
-                    const where = async () => (await r.loc.evaluate(offPageInPage, undefined, { timeout: Math.max(200, t0 + timeout - Date.now()) }).catch(() => [undefined]))[0];
+                    // Found and read in one evaluation: an element found in one and read in the next may have left the page in
+                    // between, and one that is in no document has no box, which reads as "not outside".
+                    const where = async () => { const all = await r.loc.evaluateAll(offPageInPage).catch(() => []); return all.length ? all[0] : undefined; };
                     const another = async () => !!r.many && (await r.many.evaluateAll(offPageInPage).catch(() => [])).some((x) => x === null);
                     let off = await where();
                     for (;;) {

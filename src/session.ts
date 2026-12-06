@@ -190,7 +190,7 @@ function seekPattern(seek: string): { re?: string; flags?: string; text?: string
  * fixed, or inside such a box) does not move when the page scrolls: for it the screen's edges decide (`fixed`). The
  * listing has the same test (snapshotInPage, `offPage`): each function runs serialized on its own.
  */
-export function offPageInPage(x: Element | Element[]): Array<{ side: 'above' | 'left'; by: number; fixed?: true } | null> {
+export function offPageInPage(x: Element | Element[]): Array<{ side: 'above' | 'left'; by: number; fixed?: true } | null | undefined> {
   const root = document.documentElement; const body = document.body;
   const plain = (e: Element | null) => { if (!e) return true; const c = getComputedStyle(e); return c.direction === 'ltr' && /^horizontal/.test(c.writingMode || 'horizontal-tb'); };
   const flow = plain(root) && plain(body);
@@ -212,7 +212,10 @@ export function offPageInPage(x: Element | Element[]): Array<{ side: 'above' | '
   // where the document begins: the top and left of its root boxes (a page that locks its scrolling while a drawer is
   // open fixes its body, moved up by the scroll position: what lies above that position is still the page)
   let origin: { top: number; left: number } | undefined;
-  const one = (el: Element): { side: 'above' | 'left'; by: number; fixed?: true } | null => {
+  const one = (el: Element): { side: 'above' | 'left'; by: number; fixed?: true } | null | undefined => {
+    // Taken out of the page since it was found (Playwright finds the elements in one evaluation and reads them in the
+    // next): it has no box, which would read as "not outside". Undefined: nothing is known of it, it is not on the page.
+    if (!el.isConnected) return undefined;
     const r = el.getBoundingClientRect();
     if (r.bottom > 0 && r.right > 0) return null;
     const fixed = pinned(el);
@@ -1123,7 +1126,7 @@ export class Session {
         const off = await loc.filter({ visible: true }).evaluateAll(offPageInPage);
         const out = off.filter(Boolean).length;
         if (seen && out) seen.off = out;
-        return off.length - out;
+        return off.filter((x) => x === null).length; // on the page; one that left since it was found is neither
       }
       catch (e) {
         const msg = String((e as Error)?.message ?? e).split('\n')[0].replace(/^locator\.\w+: /, '');

@@ -142,6 +142,8 @@ function unlock() { document.getElementById('dr').hidden = true; document.body.s
   // a notice fixed above the screen that never slides in, and is taken out a moment later
   '/notice': () => html('Notice', `<p><button type="button" onclick="note()">Notify</button></p>`,
   `function note() { document.body.insertAdjacentHTML('beforeend', '<div id="nt" style="position:fixed;top:-60px;left:0;height:40px">Stored</div>'); setTimeout(() => document.getElementById('nt').remove(), 700); }`),
+  // a notice above the screen that is taken out and put back all the time: at any moment it is there or it is not
+  '/flicker': () => html('Flicker', '<p>Saving</p>', `setInterval(() => { const n = document.getElementById('nt'); if (n) n.remove(); else document.body.insertAdjacentHTML('beforeend', '<div id="nt" style="position:fixed;top:-60px;left:0;height:40px">Stored</div>'); }, 3);`),
   // a list whose rows each hold a quantity widget named like a spinner, and an add button that calls the server
   '/qty': () => html('Quantity', Array.from({ length: 30 }, (_, i) => `<p class="q"><span class="qty-spinner">1</span> <button type="button" id="add${i + 1}" onclick="fetch('/collect/ev', { method: 'POST' }).then(() => say('added ${i + 1}'))">Add ${i + 1}</button></p>`).join(''), '', '.q{height:60px;margin:0}'),
   // a page longer than the cut: a control hidden after the rows that a filter shows, a payment frame that comes in when
@@ -536,6 +538,11 @@ let out; let r;
   r = await timed([{ do: 'click', target: 'Notify' }, { do: 'expect_visible', target: 'Stored', timeout: 2000 }]);
   has('notice: a target outside the screen that leaves the page is not visible', r.out, /^FAILED at step 2\/2/);
   check('notice: …and the step keeps to its time', r.ms < 4000, `${r.ms}ms`);
+  // …and one that leaves between two looks at it is never read as being on the page (five tries: the moment is short)
+  await s.call('open', { url: `${base}/flicker` });
+  let wrong = '';
+  for (let i = 0; i < 5 && !wrong; i++) { out = await act([{ do: 'expect_visible', target: 'css=#nt', timeout: 800 }]); if (!/^FAILED at step 1\/1/.test(out)) wrong = out; }
+  check('notice: a target above the screen that is taken out and put back is never visible', !wrong, wrong.slice(0, 300));
   // quantity widgets named like spinners, all there before the click: none is the action's loading indicator
   await s.call('open', { url: `${base}/qty` });
   out = await act([{ do: 'click', target: 'css=#add26' }, { do: 'expect_text', value: 'added 26' }]);
