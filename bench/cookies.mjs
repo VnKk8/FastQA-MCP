@@ -53,6 +53,14 @@ const { has, lacks, check, done } = suite('cookies');
   out = await s.call('act', { steps: [{ do: 'click', target: 'reject all' }, { do: 'expect_text', value: 'consent: rejected' }] });
   has('banner of web components: a loose match says the name of what it took', out, /^PASSED 2\/2/, '→ button "Reject all" (not an exact match)');
 
+  out = await open('/cookies/component', 'reject');
+  has('banner that is one web component, a long style sheet in its shadow root: reject', out, 'consent: rejected', 'clicked "Reject all"');
+  out = await open('/cookies/component', 'accept');
+  has('banner that is one web component: accept', out, 'consent: accepted', 'clicked "Accept all"');
+  lacks('…and the ordinary Accept button of the page is not touched', out, 'invitation: accepted');
+  out = await open('/cookies/component-named', 'reject');
+  has('banner in a custom element named after cookies, not fixed: reject', out, 'consent: rejected', 'clicked "Reject all"');
+
   out = await open('/cookies/overlay', 'accept');
   has('a nearly transparent input over a label: accept, reported with the label people see', out, 'consent: accepted', 'clicked "Akzeptieren"');
   out = await open('/cookies/overlay', 'reject');

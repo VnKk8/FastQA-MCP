@@ -10,6 +10,8 @@ const html = (title, body, script = '', style = '') => `<!doctype html><html lan
 
 const PRODUCTS = [['Apron', 30], ['Bowl', 10], ['Cup', 20], ['Dish', 15], ['Ewer', 25], ['Fork', 12], ['Gourd', 40], ['Hob', 35]];
 const many = (n, word) => Array.from({ length: n }, (_, i) => `<button type="button">${word} ${i + 1}</button>`).join('');
+const SHOP_HEAD = '<header><nav><a href="#home">Home</a> <a href="#deals">Deals</a> <a href="#cart">Cart</a></nav><label>Search <input name="q" value="oak desk"></label></header>';
+const SHOP_FOOT = '<footer><h2>Help</h2><a href="#contact" onclick="say(\'contact opened\'); return false">Contact us</a><h2>About</h2><a href="#jobs">Jobs</a></footer>';
 
 const pages = {
   // a shop: page numbers without href (a pointer cursor from a class), a basket's icon-only remove buttons without href
@@ -69,6 +71,22 @@ document.getElementById('noop').onclick = () => {};`),
 <main><h1>262 items for "desk"</h1><p role="status">Sorted by price</p><button type="button" id="buy">Buy</button>
 <h3>Desk lamp</h3><h3>Desk mat</h3><section class="more"><h3>Nested desk</h3><p class="note">Ships in two days</p></section></main>`),
   '/short-dialog': () => html('Short dialog',`<h1>Front page</h1>${many(5, 'Story')}<dialog open><h2>Newsletter</h2><button type="button">Subscribe</button></dialog>`),
+  // B1, B2: a long results page (about 600 lines, a few dozen on the screen), its header and footer on a short page too
+  '/catalog': () => html('Catalog', `${SHOP_HEAD}<main><h1>300 items for "desk"</h1><p style="display:none">secret zebra note</p>
+${Array.from({ length: 300 }, (_, i) => `<div class="card"><h3>Desk ${i + 1}</h3><span class="price">£${(10 + i / 100).toFixed(2)}</span> <button type="button">Add to basket</button></div>`).join('')}</main>${SHOP_FOOT}`,
+  '', '.card{height:60px}'),
+  '/catalog-b': () => html('Catalog B', `${SHOP_HEAD}<main><h1>Order</h1><button type="button">Pay now</button></main>${SHOP_FOOT}`),
+  // text that one line of the page shows and its markup holds in pieces: a price in three elements, a struck price and a
+  // new one, a table row of a label and its value
+  '/pieces': () => html('Pieces', `<main><h1>Basket</h1>
+<div class="card"><h3>Oak shelf</h3><span class="price"><span class="cur">£</span><span class="int">12</span><sup>.99</sup></span> <button type="button">Add to basket</button></div>
+<div class="card"><h3>Pine shelf</h3><div class="was"><del>£15</del> <ins>£9</ins></div> <button type="button">Add to basket</button></div>
+<div class="card"><h3>Elm shelf</h3><span class="price"><span class="cur">£</span><span class="int">12</span><sup>.99</sup></span> <a href="#elm"><span><i>£</i><b>1</b></span> off today</a></div>
+<p class="count">Showing <b>24</b> of <b>310</b> items</p>
+<label><input type="checkbox" checked> Grey</label> <label><input type="checkbox"> Oak</label>
+<table><tr><td>Subtotal</td><td>21.99 EUR</td></tr><tr><th>Grand total</th><td><span>25</span><span>.98</span> EUR</td></tr>
+<tr><td>Note</td><td>${'A long note about the delivery of this order. '.repeat(4)}</td></tr></table>
+<h2>Delivery</h2><p>Free above 40 EUR</p></main>`),
 };
 
 const app = http.createServer((req, res) => {
@@ -216,17 +234,18 @@ let out;
 
 // ---------------------------------------------------------------- 5. what lies on top of a long page
 {
-  const CUT = '… (truncated; use snapshot with root=<css> to scope)';
+  // B1: the cut line names seek as the cheap way to find one line
+  const CUT = '… (truncated; snapshot {seek:"text"} finds one line; root=<css> lists a part)';
   out = await s.call('open', { url: `${base}/long-dialog` });
   has('long page, dialog at the end: the dialog is listed with its controls', out, /e\d+ button "Accept all"/, /e\d+ button "Reject all"/, 'h2 "Your privacy"');
-  has('…and the truncation line says it is included', out, '… (truncated; the dialog on top is listed; use snapshot with root=<css> to scope)');
+  has('…and the truncation line says it is included', out, '… (truncated; the dialog on top is listed; snapshot {seek:"text"} finds one line; root=<css> lists a part)');
   lacks('…a closed dialog is not', out, 'Closed dialog button');
   out = await act([{ do: 'click', target: 'Accept all' }, { do: 'expect_text', value: 'accepted' }]);
   has('…and it can be acted on', out, /^PASSED 2\/2/);
 
   out = await s.call('open', { url: `${base}/long-frame` });
   has('long page, dialog in a frame: the frame on top is listed with its controls', out, /frame "Privacy choices"/, /e\d+ button "Accept all"/, /e\d+ link "More options"/);
-  has('…and the truncation line says it is included', out, '… (truncated; the frame on top is listed; use snapshot with root=<css> to scope)');
+  has('…and the truncation line says it is included', out, '… (truncated; the frame on top is listed; snapshot {seek:"text"} finds one line; root=<css> lists a part)');
   lacks('…a frame that is not on top stays cut', out, 'Buy now ad');
 
   out = await s.call('open', { url: `${base}/long` });
@@ -256,6 +275,117 @@ let out;
   has('root: in full mode a text block as the root gives its own text', out, '· "Ships in two days"');
   out = await s.call('snapshot', { root: '.nothing-here' });
   has('root: a root that matches nothing still says so', out, 'No element matches root ".nothing-here"');
+}
+
+// ---------------------------------------------------------------- 7. seek: only the lines that match (B1)
+{
+  await s.call('open', { url: `${base}/catalog` });
+  out = await s.call('snapshot', { seek: 'items for' });
+  has('seek: plain text gives the line that holds it', out, 'h1 "300 items for \\"desk\\""');
+  lacks('seek: …and nothing else of the page', out, 'Desk 1"', 'Add to basket', 'url:');
+  check('seek: …in a few characters', out.length < 200, `${out.length} chars\n${out}`);
+  out = await s.call('snapshot', { seek: 'CONTACT us' });
+  has('seek: any letter case, over the whole page (past the 250 lines a listing shows)', out, /^e\d+ link "Contact us"$/m);
+  const contact = refOf(out, /link "Contact us"/);
+  out = await act([{ do: 'click', target: contact }, { do: 'expect_text', value: 'contact opened' }]);
+  has('seek: a control line carries a ref that act uses', out, /^PASSED 2\/2/);
+  out = await s.call('snapshot', { seek: 'oak desk' });
+  has('seek: a value is searched too', out, /e\d+ textbox "Search" ="oak desk"/);
+  out = await s.call('snapshot', { seek: '£10.05', mode: 'interactive' });
+  has('seek: visible text is searched whatever the mode', out, '· "£10.05"');
+  out = await s.call('snapshot', { seek: '/^Desk \\d$/' });
+  check('seek: a regular expression is used as written', (out.match(/^h3 "Desk \d"$/gm) ?? []).length === 9 && !out.includes('Desk 10'), out);
+  out = await s.call('snapshot', { seek: '/£10\\.\\d\\d/' });
+  check('seek: at most 20 lines', (out.match(/^· "£10\.\d\d"$/gm) ?? []).length === 20, out);
+  has('seek: …in document order', out, /^· "£10\.00"\n· "£10\.01"\n/);
+  has('seek: …and the last line says how many more match and how to get them', out, /\n… 80 more lines match: a narrower pattern or root gives the rest$/);
+  out = await s.call('snapshot', { seek: 'zebra' });
+  has('seek: no match says so in one line, with how many lines were searched', out, /^no line matches "zebra" \(\d{3} lines searched; hidden text is not listed\)$/);
+  lacks('seek: …and never says the text is not on the page', out, 'not on the page');
+  out = await s.call('snapshot', { seek: '/desk(/' });
+  has('seek: a pattern that is not valid is refused with the reason', out, /^seek "\/desk\(\/" is not a valid regular expression \(/);
+  out = await s.call('snapshot', { seek: 'contact', root: 'footer' });
+  has('seek: root narrows it', out, /e\d+ link "Contact us"/);
+  out = await s.call('snapshot', { seek: 'contact', root: 'header' });
+  has('seek: …a root without the text says none matches there', out, /^no line matches "contact" in "header" \(\d lines searched/);
+
+  // a line of the page that its markup holds in pieces is one line for seek, as it is for a person
+  await s.call('open', { url: `${base}/pieces` });
+  out = await s.call('snapshot', { seek: '£12.99' });
+  check('seek pieces: a price in three elements is found as the line a person reads, once per place', out === '· "£12.99"\n· "£12.99"', out);
+  out = await s.call('snapshot', { seek: '/^£12\\.99$/' });
+  has('seek pieces: …and a regular expression is matched against that line', out, /^· "£12\.99"$/m);
+  out = await s.call('snapshot', { seek: '£' });
+  has('seek pieces: text in elements a listing gives no line (a struck price and the new one) is found', out, '· "£15 £9"');
+  check('seek pieces: …the smallest line that holds the match, not the boxes around it', !out.includes('Oak shelf') && !out.includes('Basket'), out);
+  check('seek pieces: …and text inside a control is its control\'s line, with a ref', /^e\d+ link "£1 off today"$/m.test(out) && !/^· "£1"$/m.test(out), out);
+  out = await s.call('snapshot', { seek: '24 of 310' });
+  check('seek pieces: a line with text of its own is given as before, once', out === '· "Showing 24 of 310 items"', out);
+  out = await s.call('snapshot', { seek: 'grand total' });
+  check('seek row: a label in a short table row comes with its value', out === '· "Grand total 25.98 EUR"', out);
+  out = await s.call('snapshot', { seek: 'total 25.98' });
+  check('seek row: …and a match across the cells of the row is found', out === '· "Grand total 25.98 EUR"', out);
+  out = await s.call('snapshot', { seek: 'EUR' });
+  check('seek row: each row once, however many of its cells match', (out.match(/Subtotal 21\.99 EUR/g) ?? []).length === 1 && (out.match(/Grand total 25\.98 EUR/g) ?? []).length === 1 && out.includes('· "Free above 40 EUR"'), out);
+  out = await s.call('snapshot', { seek: 'long note' });
+  has('seek row: a long row stays the cell that matches', out, /^· "A long note about the delivery/);
+  lacks('seek row: …without the other cells', out, '"Note');
+  // the line as the listing shows it is searched too: a role, a heading level
+  out = await s.call('snapshot', { seek: 'checkbox' });
+  check('seek line: a role finds the controls of that role', /^e\d+ checkbox "Grey"[^\n]*\ne\d+ checkbox "Oak"[^\n]*$/.test(out), out);
+  out = await s.call('snapshot', { seek: '/^h[12] /' });
+  check('seek line: a regular expression is matched against the line as shown as well', out === 'h1 "Basket"\nh2 "Delivery"', out);
+  out = await s.call('snapshot', { seek: '/^button "Add/' });
+  check('seek line: …a control\'s role and name as its line gives them', (out.match(/^e\d+ button "Add to basket"$/gm) ?? []).length === 2, out);
+
+  // seek shows a few lines: only those count as shown, for a later fold and for the next diff
+  const f = await connect({ prefix: 'fq-listing-seek-' });
+  await f.call('open', { url: `${base}/results` });
+  await f.call('act', { steps: [{ do: 'goto', value: `${base}/catalog` }], snapshot: 'none' });
+  out = await f.call('snapshot', { seek: 'Contact us' });
+  has('seek fold: the line is found', out, /e\d+ link "Contact us"/);
+  out = await f.call('act', { steps: [{ do: 'goto', value: `${base}/catalog-b` }] });
+  has('seek fold: a later page lists the lines seek did not show', out, 'link "Home"', 'link "Deals"', 'link "Jobs"');
+  lacks('seek fold: …nothing is folded as listed before', out, 'lines as listed before');
+  out = await f.call('snapshot', { seek: 'Pay' });
+  out = await f.call('act', { steps: [{ do: 'click', target: 'Pay now' }] });
+  has('seek diff: the next act on the page compares with the page, not with the lines seek gave', out, '(no visible changes)');
+  await f.close();
+}
+
+// ---------------------------------------------------------------- 8. a long page: what is on the screen first (B2)
+{
+  // a page that fits is listed exactly as before: the open result's listing is the snapshot tool's, character for character
+  const g = await connect({ prefix: 'fq-listing-fit-' });
+  const opened = await g.call('open', { url: `${base}/results` });
+  const listed = await g.call('snapshot', {});
+  check('fits: a page under the cut is listed by open exactly as by snapshot', opened.startsWith(`${listed}\n`), `--- open ---\n${opened}\n--- snapshot ---\n${listed}`);
+  const openedList = await g.call('open', { url: `${base}/list` });
+  check('fits: …a second page too', openedList.startsWith(`${await g.call('snapshot', {})}\n`), openedList);
+  await g.close();
+
+  const all = await s.call('snapshot', {});
+  out = await s.call('open', { url: `${base}/catalog` });
+  has('screen: open lists what is on the screen', out, 'link "Home"', 'h1 "300 items for \\"desk\\""', 'h3 "Desk 1"', /e\d+ button "Add to basket"/);
+  lacks('screen: …and not what lies below it', out, 'h3 "Desk 200"', 'link "Contact us"');
+  has('screen: one line says how many more lines lie outside the screen, under which headings, and how to reach them', out,
+    /\n… \d{3} more lines outside the screen, under [^\n]*"Help"[^\n]*: snapshot \{seek:"text"\} finds one line; snapshot lists the page\n/);
+  lacks('screen: …no truncation line', out, '(truncated');
+  console.log(`--- open of a long page (${out.length} chars, snapshot ${all.length} chars) ---\n${out}`);
+  out = await s.call('snapshot', {});
+  has('screen: snapshot keeps document order and the cut', out, 'h3 "Desk 50"', '\n… (truncated; snapshot {seek:"text"} finds one line; root=<css> lists a part)');
+  lacks('screen: …and its own cut line', out, 'outside the screen');
+  out = await act([{ do: 'click', target: 'Contact us' }, { do: 'expect_text', value: 'contact opened' }]);
+  has('screen: a footer link that was not listed is clicked by its name', out, /^PASSED 2\/2/);
+  await s.call('open', { url: `${base}/results` });
+  out = await act([{ do: 'goto', value: `${base}/catalog` }]);
+  has('screen: an act that arrives at a long page lists its screen too', out, '--- navigated, new page ---', /\n… \d{3} more lines outside the screen/);
+  lacks('screen: …not the rest', out, 'h3 "Desk 200"');
+  out = await act([{ do: 'click', target: 'Nothing here', timeout: 300 }]);
+  has('screen: a failed step lists the screen', out, '--- page now ---', /\n… \d{3} more lines outside the screen/);
+  out = await s.call('open', { url: `${base}/long-dialog` });
+  out = await s.call('snapshot', {});
+  has('screen: the dialog on top of a long page is still listed after the cut of a snapshot', out, /e\d+ button "Accept all"/, '… (truncated; the dialog on top is listed;');
 }
 
 await s.close();

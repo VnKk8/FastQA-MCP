@@ -16,10 +16,10 @@ import { effectLine, eventText, FACT } from './facts.js';
 /** How long after its action a suspected silent failure or dead click is watched before it is judged (only then). */
 const SUSPECT_WAIT_MS = 1000;
 
-/** Steps after which the page is given a bounded moment to settle (the 0.3 set, plus cookies, upload, swipe and back). */
-const SETTLE_AFTER = /^(goto|back|click|dblclick|rightclick|swipe|press|select|check|uncheck|cookies|upload)$/;
+/** Steps after which the page is given a bounded moment to settle (the 0.3 set, plus cookies, upload, swipe, scroll and back). */
+const SETTLE_AFTER = /^(goto|back|click|dblclick|rightclick|swipe|scroll|press|select|check|uncheck|cookies|upload)$/;
 /** Steps whose frames are counted when the session's CPU is slowed down (open cpu): the ones that make a page move. */
-const FRAMED = /^(click|dblclick|rightclick|hover|swipe|press|select|check|uncheck)$/;
+const FRAMED = /^(click|dblclick|rightclick|hover|swipe|scroll|press|select|check|uncheck)$/;
 /** The frames of such a step are counted until at least this long after it, longer while a finite animation runs. */
 const FRAMES_MIN_MS = 1000;
 const FRAMES_CAP_MS = 3000;
@@ -127,7 +127,7 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
         // the settle belongs to the action: requests it triggers are attributed while it runs
         if (r.ok && SETTLE_AFTER.test(step.do)) { await session.settle(o.settleMs ?? 1500, stepStart); unsettled = false; }
         else if (r.ok && INTERACTIVE.test(step.do)) unsettled = true; // fill, type, hover…: the page may still react (a debounced save)
-        if (r.after) { const m = await r.after(!!o.facts); if (m) facts[i].push(FACT + m); } // swipe: what it moved
+        if (r.after) { const m = await r.after(!!o.facts); if (m) facts[i].push(FACT + m); } // swipe, scroll: what it moved
         if (framedPage && r.ok && framedPage === session.page && session.cpu) {
           const left = executedAt + FRAMES_MIN_MS - Date.now();
           const f = await framedPage.evaluate(framesRead, { minMs: left, capMs: Math.max(left, FRAMES_CAP_MS - (Date.now() - executedAt)) }).catch(() => undefined);

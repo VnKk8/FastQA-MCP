@@ -57,6 +57,18 @@ const pages = {
   const root = document.querySelector('x-consent').attachShadow({ mode: 'open' });
   root.innerHTML = '<style>.bar{position:fixed;left:0;right:0;bottom:0;background:#222;color:#fff;padding:12px}</style><div class="bar"><p>We use cookies to improve this site.</p><x-button data-consent="rejected">Reject all</x-button> <x-button>Settings</x-button> <x-button data-consent="accepted">Accept all</x-button></div>';
   root.querySelectorAll('x-button[data-consent]').forEach((b) => b.addEventListener('click', () => decide(b.dataset.consent)));`),
+  // a banner that is one web component: the fixed element is the host, without id or class, and its shadow root holds
+  // a style sheet far longer than the banner's text, beside a panel that is neither fixed nor named after cookies
+  component: shell('Cookies component', `<site-overlay data-banner style="position:fixed;left:0;right:0;bottom:0;background:#222;color:#fff"></site-overlay>`,
+    `if (!customElements.get('x-button')) customElements.define('x-button', class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<button type="button"><slot></slot></button>'; } });
+  const root = document.querySelector('site-overlay').attachShadow({ mode: 'open' });
+  root.innerHTML = '<style>' + '.panel .part{margin:0;padding:0;border:0;outline:0} '.repeat(300) + '.panel{position:relative;padding:12px}</style><div><section class="panel"><div class="content"><p>You are in control of your own cookies.</p><div class="actions"><x-button data-consent="accepted">Accept all</x-button> <x-button data-consent="rejected">Reject all</x-button></div></div></section></div>';
+  root.querySelectorAll('x-button[data-consent]').forEach((b) => b.addEventListener('click', () => decide(b.dataset.consent)));`),
+  // …and one that is not fixed: what says it is a cookie banner is the name of its custom element
+  'component-named': shell('Cookies component named', `<site-cookie-consent data-banner></site-cookie-consent>`,
+    `const root = document.querySelector('site-cookie-consent').attachShadow({ mode: 'open' });
+  root.innerHTML = '<style>' + '.panel .part{margin:0;padding:0;border:0;outline:0} '.repeat(300) + '</style><section class="panel"><p>We use cookies to improve this site.</p><button data-consent="rejected">Reject all</button> <button data-consent="accepted">Accept all</button></section>';
+  root.querySelectorAll('button[data-consent]').forEach((b) => b.addEventListener('click', () => decide(b.dataset.consent)));`),
   // buttons built the way large shops build them: a nearly transparent <input> over a styled label, named by aria-labelledby
   overlay: shell('Cookies overlay', `<form data-banner id="cos-banner" class="bar" role="dialog" onsubmit="return false"><p>Cookies und Werbeoptionen: wenn du zustimmst, verwenden wir Cookies.</p><p style="max-height:40px;overflow:auto">${'Wir verwenden Cookies und ähnliche Technologien für Dienste und Werbung. '.repeat(40)}</p>
 <span class="a-button" style="position:relative;display:inline-block;padding:6px"><input id="sp-cc-rejectall-link" type="submit" aria-labelledby="l-no" data-consent="rejected" style="position:absolute;inset:0;opacity:.01"><span id="l-no" class="a-button-text">Ablehnen</span></span>

@@ -94,6 +94,32 @@ const FOLD_MIN = 5;
 const ON_TOP_LINES = 40;
 /** Lines of a list in a new order that a result gives; the rest is counted. */
 const ORDER_LINES = 20;
+/** Lines snapshot {seek} gives; the rest is counted. */
+const SEEK_LINES = 20;
+/** A seek that cannot be used (a pattern that is not valid): said to the caller, nothing is listed. */
+export class SeekError extends Error {
+}
+/**
+ * snapshot {seek}: /…/flags is a regular expression as written (g and y, which make a test depend on the one before,
+ * are left out); anything else is plain text, matched in any letter case, a run of white space as one space.
+ */
+function seekPattern(seek) {
+    const m = /^\/(?!\/)([\s\S]+)\/([dgimsuyv]*)$/.exec(seek.trim());
+    if (m) {
+        const flags = m[2].replace(/[gy]/g, '');
+        try {
+            new RegExp(m[1], flags);
+        }
+        catch (e) {
+            throw new SeekError(`seek ${JSON.stringify(seek)} is not a valid regular expression (${String(e.message).replace(/^Invalid regular expression: /, '')}). Fix it, or write plain text without the surrounding slashes`);
+        }
+        return { re: m[1], flags };
+    }
+    const text = seek.replace(/\s+/g, ' ').trim().toLowerCase();
+    if (!text)
+        throw new SeekError('seek needs the text to look for, or a /regular expression/');
+    return { text };
+}
 /** A snapshot line without its ref and indentation: what stays the same when a page repeats an element. */
 const lineKey = (l) => l.replace(/^\s*(e\d+ )?/, '');
 /** The colour of the boxes that cover masked elements in screenshots. Neutral on purpose: Playwright's default (#FF00FF) reads as a styling bug of the page. */
@@ -740,14 +766,18 @@ export class Session {
             : (first ? 'Every action here waits the full settle, and' : 'Every action here waits the full settle');
         return `\n↳ busy page: the page changed for ${d.ms}ms without an 80 ms pause: ${what}. ${cost}${first ? ' on a slow device this work competes with scrolling and transitions' : ''}`;
     }
-    async snapshot(mode = 'interactive', root, max = Number(env.FASTQA_MAX_LINES || 250)) {
+    /**
+     * The page as a listing. `o.screen` (the automatic listing of open and act): on a page that the cut shortens, also the
+     * lines on the screen now (`screen`), with the frames on the screen; a page that fits is listed as without it.
+     */
+    async snapshot(mode = 'interactive', root, max = Number(env.FASTQA_MAX_LINES || 250), o = {}) {
         const page = this.page;
         // what lies on top of a long page (an open dialog, a frame over the middle of the screen) is listed after the cut too
         let extra = root ? 0 : ON_TOP_LINES;
         let res;
         for (let i = 0; i < 3 && !res; i++) {
             try {
-                res = await page.evaluate(snapshotInPage, { mode, root, max, base: this.refBase, extra });
+                res = await page.evaluate(snapshotInPage, { mode, root, max, base: this.refBase, extra, ...(o.screen && !root ? { screen: true } : {}) });
             }
             catch (e) {
                 if (!/context was destroyed|navigat/i.test(String(e)))
@@ -765,48 +795,178 @@ export class Session {
         let truncated = res.truncated;
         const top = res.onTop ? ['dialog'] : [];
         extra -= res.onTop ?? 0;
+        const screen = res.screen ? { ...res.screen, items: [...res.screen.items], frames: 0 } : undefined;
         // iframes (same- and cross-origin): each visible frame gets its own indented block
         if (!root) {
             /** the frame over the middle of the screen, looked up once the listing is cut (undefined: none) */
             let onTop = null;
+            const block = (into, fr, r) => {
+                const indent = '  '.repeat(fr.chain.length);
+                into.push({ line: `${'  '.repeat(fr.chain.length - 1)}frame ${JSON.stringify(fr.label)} [${fr.chain[fr.chain.length - 1]}]` });
+                for (const it of r.items)
+                    into.push({ ...it, line: indent + it.line, frame: fr.chain });
+            };
             for (const fr of await this.listFrames()) {
+                // the screen's listing: a frame on the screen, while there is room; one outside it is counted
+                let mine = -1;
+                if (screen) {
+                    if (await this.frameOnScreen(fr.frame))
+                        mine = max - screen.items.length - 1;
+                    else
+                        screen.frames++;
+                }
                 let budget = max - items.length;
                 const over = budget <= 0;
+                let listed = true;
                 if (over) {
                     truncated = true;
-                    if (extra < 2)
-                        break;
-                    if (onTop === null)
-                        onTop = await this.frameOnTop();
-                    if (!onTop || fr.chain[0] !== onTop)
-                        continue;
-                    budget = extra - 1; // its own frame line is one of them
+                    if (extra < 2) {
+                        if (!screen)
+                            break;
+                        listed = false;
+                    }
+                    else {
+                        if (onTop === null)
+                            onTop = await this.frameOnTop();
+                        if (!onTop || fr.chain[0] !== onTop) {
+                            if (!screen)
+                                continue;
+                            listed = false;
+                        }
+                        budget = extra - 1; // its own frame line is one of them
+                    }
                 }
                 try {
-                    const r = await fr.frame.evaluate(snapshotInPage, { mode, max: budget, base: this.refBase });
-                    this.refBase = Math.max(this.refBase, r.maxRef);
-                    const indent = '  '.repeat(fr.chain.length);
-                    items.push({ line: `${'  '.repeat(fr.chain.length - 1)}frame ${JSON.stringify(fr.label)} [${fr.chain[fr.chain.length - 1]}]` });
-                    for (const it of r.items)
-                        items.push({ ...it, line: indent + it.line, frame: fr.chain });
-                    for (const t of r.texts)
-                        if (texts.length < 400 && !texts.includes(t))
-                            texts.push(t);
-                    truncated ||= r.truncated;
-                    if (over) {
-                        extra -= 1 + r.items.length;
-                        if (!top.includes('frame'))
-                            top.push('frame');
+                    if (listed) {
+                        const r = await fr.frame.evaluate(snapshotInPage, { mode, max: budget, base: this.refBase });
+                        this.refBase = Math.max(this.refBase, r.maxRef);
+                        block(items, fr, r);
+                        for (const t of r.texts)
+                            if (texts.length < 400 && !texts.includes(t))
+                                texts.push(t);
+                        truncated ||= r.truncated;
+                        if (over) {
+                            extra -= 1 + r.items.length;
+                            if (!top.includes('frame'))
+                                top.push('frame');
+                        }
+                        if (screen && mine >= 0 && mine === budget) {
+                            block(screen.items, fr, r);
+                            mine = -1;
+                        }
+                    }
+                    if (screen && mine > 0) {
+                        const r = await fr.frame.evaluate(snapshotInPage, { mode, max: mine, base: this.refBase });
+                        this.refBase = Math.max(this.refBase, r.maxRef);
+                        block(screen.items, fr, r);
                     }
                 }
                 catch { /* frame navigated or detached mid-snapshot */ }
             }
         }
         // a control without a role of its own has no role a replay could check it by: its identity is not recorded
-        for (const it of items)
+        for (const it of [...items, ...(screen?.items ?? [])])
             if (it.ref && it.hint)
                 this.hints.set(it.ref, { hint: it.hint, code: it.code, frame: it.frame, gen: this.docGen, id: it.plain ? undefined : identityOf(it.line), ...(it.dup ? { dup: it.dup } : {}) });
-        return { items, truncated, url: res.url, title: res.title, page: res.page, texts, top, rootProblem: undefined };
+        return { items, truncated, url: res.url, title: res.title, page: res.page, texts, top, screen, pics: res.pics, rootProblem: undefined };
+    }
+    /** Whether a frame's element lies on the screen, at least in part. */
+    async frameOnScreen(frame) {
+        const el = await frame.frameElement().catch(() => undefined);
+        const b = el ? await el.boundingBox().catch(() => null) : null;
+        await el?.dispose().catch(() => { });
+        const v = this.page?.viewportSize();
+        return !!b && !!v && b.x + b.width > 0 && b.y + b.height > 0 && b.x < v.width && b.y < v.height;
+    }
+    /**
+     * snapshot {seek}: only the lines whose text matches, over the whole page and its frames (or within root), as full
+     * mode would list them: at most `max` lines, every line counted. Lines are given refs and hints as a listing gives them.
+     */
+    async seek(seek, root, max = SEEK_LINES) {
+        const pattern = seekPattern(seek);
+        const page = this.page;
+        let res;
+        for (let i = 0; i < 3 && !res; i++) {
+            try {
+                res = await page.evaluate(snapshotInPage, { mode: 'full', root, max, base: this.refBase, seek: pattern });
+            }
+            catch (e) {
+                if (!/context was destroyed|navigat/i.test(String(e)))
+                    throw e;
+                await page.waitForLoadState('domcontentloaded').catch(() => { });
+            }
+        }
+        if (!res)
+            throw new Error('Page kept navigating; could not take a snapshot');
+        if (res.rootProblem)
+            return { items: [], searched: 0, matched: 0, given: 0, rootProblem: res.rootProblem };
+        this.refBase = Math.max(this.refBase, res.maxRef);
+        const items = [...res.items];
+        let searched = res.seek?.searched ?? 0;
+        let matched = res.seek?.matched ?? 0;
+        let given = items.length;
+        if (!root) {
+            for (const fr of await this.listFrames()) {
+                try {
+                    const r = await fr.frame.evaluate(snapshotInPage, { mode: 'full', max: Math.max(0, max - given), base: this.refBase, seek: pattern });
+                    this.refBase = Math.max(this.refBase, r.maxRef);
+                    searched += r.seek?.searched ?? 0;
+                    matched += r.seek?.matched ?? 0;
+                    given += r.items.length;
+                    if (!r.items.length)
+                        continue;
+                    items.push({ line: `${'  '.repeat(fr.chain.length - 1)}frame ${JSON.stringify(fr.label)} [${fr.chain[fr.chain.length - 1]}]` });
+                    for (const it of r.items)
+                        items.push({ ...it, line: '  '.repeat(fr.chain.length) + it.line, frame: fr.chain });
+                }
+                catch { /* frame navigated or detached mid-snapshot */ }
+            }
+        }
+        for (const it of items)
+            if (it.ref && it.hint)
+                this.hints.set(it.ref, { hint: it.hint, code: it.code, frame: it.frame, gen: this.docGen, id: it.plain ? undefined : identityOf(it.line) });
+        return { items, searched, matched, given, rootProblem: undefined };
+    }
+    /** The large pictures on the screen at the latest listing of a page, to tell after an action that one shows something else. */
+    lastPics;
+    /**
+     * "\n↳ picture now: "B" (was "A")" when, on the same page (same document), a large picture on the screen shows
+     * something else than at the previous listing: the picture now at the place of one before, by alt text, or by file
+     * name when the alt texts say nothing apart. At most two, on one line. `say`: false for a page's first listing (open,
+     * snapshot), which only remembers what is there. Always remembers the pictures given.
+     */
+    pictureLine(url, pics, say) {
+        if (!pics)
+            return '';
+        const page = url.split('#')[0];
+        const before = this.lastPics;
+        this.lastPics = { url: page, gen: this.docGen, pics };
+        if (!say || !before || before.url !== page || before.gen !== this.docGen)
+            return '';
+        const area = (a, b) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+        const said = [];
+        for (const now of pics) {
+            if (said.length >= 2)
+                break;
+            let was;
+            let best = 0;
+            for (const b of before.pics) {
+                const a = area(now, b);
+                const share = a / (now.w * now.h + b.w * b.h - a);
+                if (share > best) {
+                    best = share;
+                    was = b;
+                }
+            }
+            if (!was || best < 0.5 || (was.src === now.src && was.alt === now.alt))
+                continue;
+            // the alt texts when they tell the two apart, else the file names
+            const [n, w] = now.alt && now.alt !== was.alt ? [now.alt, was.alt || was.file] : [now.file, was.file];
+            if (!n || !w || n === w)
+                continue;
+            said.push(`${JSON.stringify(n)} (was ${JSON.stringify(w)})`);
+        }
+        return said.length ? `\n↳ picture now: ${said.join(' · ')}` : '';
     }
     /**
      * The frame element over the middle of the screen, as listFrames names it: a consent dialog in a frame lies on top of
@@ -878,12 +1038,22 @@ export class Session {
         return ['order changed, now:', ...span.slice(0, ORDER_LINES).map((l, i) => (d.stood[from + i] ? '~ ' : '+ ') + l),
             ...(span.length > ORDER_LINES ? [`… ${span.length - ORDER_LINES} more in the new order: snapshot lists all`] : [])];
     }
-    /** The line under a cut listing; it says when what lies on top of the page was listed after the cut. */
+    /**
+     * The line under a cut listing; it says when what lies on top of the page was listed after the cut. A listing of what is
+     * on the screen (`outside`) says instead how many lines lie outside it, under which headings, and how to reach them.
+     */
     static cutLine(res) {
+        const o = res.outside;
+        if (o) {
+            const n = (k, w) => `${k} ${w}${k === 1 ? '' : 's'}`;
+            const what = `${n(o.outside, 'more line')}${o.frames ? ` and ${n(o.frames, 'frame')}` : ''}`;
+            const under = o.under.length ? `, under ${o.under.map((h) => JSON.stringify(h)).join(', ')}${o.more ? ` (+${o.more} more)` : ''}` : '';
+            return `\n… ${what} outside the screen${under}: snapshot {seek:"text"} finds one line; snapshot lists the page`;
+        }
         if (!res.truncated)
             return '';
         const top = res.top?.length ? `the ${res.top.join(' and ')} on top ${res.top.length > 1 ? 'are' : 'is'} listed; ` : '';
-        return `\n… (truncated; ${top}use snapshot with root=<css> to scope)`;
+        return `\n… (truncated; ${top}snapshot {seek:"text"} finds one line; root=<css> lists a part)`;
     }
     /**
      * What the page says now that it did not say before: compared with the previous result while the page is the same

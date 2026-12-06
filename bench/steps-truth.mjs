@@ -90,6 +90,16 @@ document.querySelector('price-tag').attachShadow({ mode: 'open' }).innerHTML = '
 </ul>`, '', '.f{position:relative;display:inline-block;padding:6px 12px}.f input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}' +
   '.g{position:relative;display:inline-block;padding:6px 12px}.g label{position:absolute;inset:0}' +
   '.tile{position:relative;display:inline-block;padding:6px 12px}.tile::after{content:"";position:absolute;inset:0}.promo{position:absolute;inset:0;background:rgba(255,255,255,.01)}'),
+  // B3, B4: a tall page with a fixed header that a scroll listener moves off the screen while the page goes down and
+  // brings back when it goes up, a list and a strip that scroll on their own, and a wheel listener of the page
+  '/scrolling': () => html('Scrolling', `<header id="top" style="position:fixed;top:0;left:0;right:0;height:50px;background:#fff"><button type="button" onclick="say('search opened')">Search</button></header>
+<div style="height:60px"></div>
+<div id="panel" aria-label="Messages" style="height:200px;width:300px;overflow:auto">${Array.from({ length: 50 }, (_, i) => `<p>Message ${i + 1}</p>`).join('')}</div>
+<div id="strip" aria-label="Strip" style="width:300px;overflow-x:auto;white-space:nowrap">${'<span style="display:inline-block;width:200px">tile</span>'.repeat(10)}</div>
+<div style="height:3000px">long part</div>`,
+  `let last = scrollY; const hdr = document.getElementById('top');
+addEventListener('scroll', () => { const y = scrollY; if (y > last && y > 50) hdr.style.transform = 'translateY(-150%)'; else if (y < last) hdr.style.transform = 'none'; last = y; });
+addEventListener('wheel', () => { document.body.dataset.wheel = 'seen'; say('wheel seen'); }, { passive: true });`),
   // an app that routes by the part after #, with a state that a fresh load forgets, and a load counter
   '/spa': () => html('App',`<p id="view"></p><button type="button" onclick="window.state = 'filtered'; render()">Apply filter</button>`,
     `const loads = Number(sessionStorage.loads || 0) + 1; sessionStorage.loads = loads; window.state = 'fresh';
@@ -380,12 +390,66 @@ let out;
   check('label: …at once', r.ms < 2500, `${r.ms}ms`);
 }
 
+// ---------------------------------------------------------------- 13. a scroll step: the mouse wheel, over the page or a target (B3)
+{
+  await s.call('open', { url: `${base}/scrolling` });
+  out = await act([{ do: 'scroll', value: 'down 600' }, { do: 'expect_text', value: 'wheel seen' }]);
+  has('scroll: the wheel moves the page, and the line says how far it went', out, /^PASSED 2\/2/, /✓ scroll "down 600" \(\d+ms\)\n\s*↳ scrolled 600px down by wheel: page y 0 → 600\n/);
+  has('scroll: …by the wheel, so the page\'s own wheel listener ran', out, '✓ expect_text "wheel seen"');
+
+  // B4: the header went off the screen with the scroll; a click on its button cannot reach it and says why
+  const r = await timed([{ do: 'click', target: 'Search', timeout: 1500 }]);
+  has('outside: a click that cannot reach its control says it stays outside the screen, where and how far', r.out, /^FAILED at step 1\/1/,
+    /↳ "Search" stays outside the screen, \d+px above it; scrolling to it did not bring it in\./);
+  has('outside: …that it is inside a fixed element, named briefly', r.out, 'It is inside <header id="top">, which has position: fixed.');
+  has('outside: …and that a scroll step moves the page as a wheel does', r.out, 'A scroll step moves the page as a wheel does');
+  check('outside: …after the wait it was given, no longer', r.ms < 4500, `${r.ms}ms`);
+
+  out = await act([{ do: 'scroll', value: 'up 50%' }, { do: 'click', target: 'Search' }, { do: 'expect_text', value: 'search opened' }]);
+  has('scroll: up by a share of the screen brings the header back, and the click works', out, /^PASSED 3\/3/, '↳ scrolled 400px up by wheel: page y 600 → 200');
+  out = await act([{ do: 'scroll', value: 'bottom' }]);
+  has('scroll: to the bottom', out, /^PASSED 1\/1/, /↳ scrolled to the bottom by wheel: page y 200 → \d{4}\n/);
+  out = await act([{ do: 'scroll', value: 'top' }]);
+  has('scroll: to the top', out, /^PASSED 1\/1/, /↳ scrolled to the top by wheel: page y \d{4} → 0\n/);
+  out = await act([{ do: 'scroll', value: 'up' }]);
+  has('scroll: nothing moved is said with the swipe\'s sentence', out, /^PASSED 1\/1/, '↳ wheel turned 400px up: nothing scrolled: the scroll positions are as before the scroll (checked the page)');
+  out = await act([{ do: 'scroll', value: 'down 100' }, { do: 'scroll', value: 'up 300' }]);
+  has('scroll: an end reached before the distance says how far it went', out, /^PASSED 2\/2/, '↳ wheel turned 300px up, scrolled 100px: page y 100 → 0');
+  out = await act([{ do: 'scroll', target: 'Messages', value: 'down 300' }]);
+  has('scroll: with a target the wheel turns over it, and the line names what scrolled', out, /^PASSED 1\/1/, '↳ scrolled 300px down by wheel: "Messages" y 0 → 300');
+  lacks('scroll: …the page did not move', out, 'page y');
+  out = await act([{ do: 'scroll', target: 'Strip', value: 'right 200' }]);
+  has('scroll: sideways too', out, /^PASSED 1\/1/, '↳ scrolled 200px right by wheel: "Strip" x 0 → 200');
+  const bad = await timed([{ do: 'scroll', value: 'sideways' }]);
+  has('scroll: a value it cannot read is refused and says the forms', bad.out, /^FAILED at step 1\/1/, /✗ scroll "sideways" — scroll needs/);
+  check('scroll: …at once', bad.ms < 2500, `${bad.ms}ms`);
+
+  // recorded, replayed and exported (the spec is run with the others at the end)
+  await s.call('open', { url: `${base}/scrolling` });
+  out = await act([{ do: 'scroll', value: 'down 600' }, { do: 'scroll', target: 'Messages', value: 'down 100' }, { do: 'scroll', value: 'up 100' },
+    { do: 'click', target: 'Search' }, { do: 'expect_text', value: 'search opened' }]);
+  has('scroll flow: the journey passes', out, /^PASSED 5\/5/);
+  await s.call('flow', { action: 'save', name: 'scrolling' });
+  has('scroll flow: a replay does the same', await s.call('flow', { action: 'run', name: 'scrolling' }), '1/1 flows passed');
+  const spec = await s.call('flow', { action: 'export', name: 'scrolling' });
+  has('scroll flow: the export turns the wheel', spec, 'await page.mouse.wheel(0, 600);', 'await page.mouse.wheel(0, -100);');
+  lacks('scroll flow: no step is left out', spec, 'fastqa:unsupported step');
+
+  // a touch session scrolls the same way
+  await s.call('open', { url: `${base}/scrolling`, device: 'iPhone 13' });
+  out = await act([{ do: 'scroll', value: 'down 300' }]);
+  has('scroll: a touch session turns the wheel the same way', out, /^PASSED 1\/1/, /↳ scrolled 300px down by wheel: page y 0 → 300/);
+  await s.call('open', { url: `${base}/plain`, device: '' });
+}
+
 // ---------------------------------------------------------------- 8. the description says the dialog values and the new step
 {
   const { tools } = await s.c.listTools();
   const actTool = tools.find((t) => t.name === 'act');
   const step = actTool.inputSchema.properties.steps.items;
   check('description: rightclick is a step', step.properties.do.enum.includes('rightclick'), step.properties.do.enum.join(' '));
+  check('description: scroll is a step', step.properties.do.enum.includes('scroll'), step.properties.do.enum.join(' '));
+  has('description: act says what scroll does', actTool.description, 'scroll');
   has('description: the dialog values are described', step.properties.value.description, 'dialog: "accept", "dismiss" or "accept:<answer>"');
 }
 

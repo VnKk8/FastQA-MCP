@@ -51,14 +51,24 @@ export function findConsentButton(choice) {
     const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
     // text in the flat tree: a label that comes through a slot (<button><slot></slot></button> in a web component) is
     // neither the button's innerText nor its textContent
-    const flat = (n) => {
-        if (n.nodeType === 3)
-            return n.textContent || '';
-        if (n.nodeType !== 1 || /^(SCRIPT|STYLE|TEMPLATE)$/.test(n.tagName))
-            return '';
-        const x = n;
-        const slot = x.tagName === 'SLOT' ? x.assignedNodes() : [];
-        return Array.from(x.shadowRoot ? x.shadowRoot.childNodes : slot.length ? slot : x.childNodes, flat).join('');
+    // `max`: reading stops once that many characters are read
+    const flat = (start, max = 1e9) => {
+        let out = '';
+        const walk = (n) => {
+            if (n.nodeType === 3) {
+                out += n.textContent || '';
+                return;
+            }
+            if (n.nodeType !== 1 || /^(SCRIPT|STYLE|TEMPLATE)$/.test(n.tagName))
+                return;
+            const x = n;
+            const slot = x.tagName === 'SLOT' ? x.assignedNodes() : [];
+            const kids = x.shadowRoot ? x.shadowRoot.childNodes : slot.length ? slot : x.childNodes;
+            for (let i = 0; i < kids.length && out.length <= max; i++)
+                walk(kids[i]);
+        };
+        walk(start);
+        return out;
     };
     /** the label a person reads on the button */
     const shown = (el) => {
@@ -105,13 +115,16 @@ export function findConsentButton(choice) {
     const consentPage = /(^|\.)consent\.|\/consent(\/|$)|cookie-?wall/i.test(location.hostname + location.pathname);
     const wholeDoc = (window !== window.top || consentPage) && bodyText.length < 4000 && isBanner(bodyText, here);
     const parentOf = (n) => n.parentElement || (n.getRootNode().host ?? null);
-    const textOf = (n) => (n.innerText || n.textContent || '') + (n.shadowRoot ? n.shadowRoot.textContent || '' : '');
+    // a web component's text is what its shadow root shows: not the style sheet beside it, which is often far longer
+    // than the banner's own text
+    const textOf = (n) => (n.innerText || n.textContent || '') + (n.shadowRoot ? flat(n, 5000) : '');
     const inBanner = (el) => {
         if (wholeDoc)
             return true;
         for (let n = parentOf(el); n && n !== document.body && n !== document.documentElement; n = parentOf(n)) {
             const cs = getComputedStyle(n);
-            const names = `${n.id} ${typeof n.className === 'string' ? n.className : ''} ${n.getAttribute('aria-label') || ''}`;
+            // a custom element is named by its tag (<x-cookie-notice>), as another block is by its id or class
+            const names = `${n.id} ${typeof n.className === 'string' ? n.className : ''} ${n.getAttribute('aria-label') || ''}${n.tagName.includes('-') ? ` ${n.tagName.toLowerCase()}` : ''}`;
             const marked = NAMED.test(names) || /dialog/.test(n.getAttribute('role') || '') || n.getAttribute('aria-modal') === 'true' || n.tagName === 'DIALOG' ||
                 cs.position === 'fixed' || cs.position === 'sticky';
             if (!marked)

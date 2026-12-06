@@ -6,7 +6,7 @@ import { prepareUpload, accepts, sendAsBytes, asBytes } from './upload.js';
 import { judgeBackend, judgeUi, permissionText, operationOf, type PermissionCheck } from './permissions.js';
 import type { FileChooser, Locator, Page } from 'playwright';
 import { looksLikeSelector } from './util/selector.js';
-import { swipeGesture, swipeLine, movedBefore, movedAfter, movedLine } from './gesture.js';
+import { swipeGesture, swipeLine, movedBefore, movedAfter, movedLine, wheelAsked, wheelLine } from './gesture.js';
 import { pointerAct } from './moving.js';
 
 /** How long an upload step waits for the file picker once its click on an element that is not a file input has landed. */
@@ -21,7 +21,7 @@ const NO_VALUE = /^(click|dblclick|rightclick|hover|check|uncheck)$/;
 const MENU_LATE_MS = 250;
 
 export const STEP_KINDS = [
-  'goto', 'click', 'dblclick', 'rightclick', 'hover', 'fill', 'type', 'press', 'select', 'check', 'uncheck', 'wait', 'cookies', 'upload', 'dialog', 'swipe', 'back',
+  'goto', 'click', 'dblclick', 'rightclick', 'hover', 'fill', 'type', 'press', 'select', 'check', 'uncheck', 'wait', 'cookies', 'upload', 'dialog', 'swipe', 'scroll', 'back',
   'expect_text', 'expect_no_text', 'expect_url', 'expect_title', 'expect_value',
   'expect_visible', 'expect_hidden', 'expect_enabled', 'expect_disabled', 'expect_count',
   'expect_request', 'expect_no_errors', 'expect_accessible', 'expect_permission',
@@ -43,7 +43,7 @@ const MOVED_CAP_MS = 1000;
 
 const q = JSON.stringify;
 /** Steps that search their target (or, for expect_text, the text) inside a `within` container. */
-const WITHIN_STEPS = /^(click|dblclick|rightclick|hover|swipe|check|uncheck|fill|type|select|press|wait|expect_text|expect_no_text|expect_value|expect_visible|expect_hidden|expect_enabled|expect_disabled)$/;
+const WITHIN_STEPS = /^(click|dblclick|rightclick|hover|swipe|scroll|check|uncheck|fill|type|select|press|wait|expect_text|expect_no_text|expect_value|expect_visible|expect_hidden|expect_enabled|expect_disabled)$/;
 
 /** Thrown when the tool call was cancelled while a step waited: the step stops, and no later step starts. */
 export class CancelledError extends Error {
@@ -143,7 +143,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
   const resolve: Session['resolve'] = async (...a) => { const r = await session.resolve(...a); if (r.loose) took = r.loose; if (r.taken) taken = ` (${r.taken})`; return r; };
   try {
     // `within` is a hard limit: a step that cannot honour it refuses it instead of ignoring it
-    if (s.within && (!WITHIN_STEPS.test(s.do) || (/^(press|wait)$/.test(s.do) && !s.target))) throw new Error(`"within" is not supported by "${s.do}"${s.target ? '' : ' without a target'}`);
+    if (s.within && (!WITHIN_STEPS.test(s.do) || (/^(press|wait|scroll)$/.test(s.do) && !s.target))) throw new Error(`"within" is not supported by "${s.do}"${s.target ? '' : ' without a target'}`);
     // a value these steps do not read was silently ignored, and a click meant as a right-click was a left click that
     // passed. Refused before anything is done; a saved flow still replays as it was recorded
     const given = (tmpl ?? s).value;
@@ -240,6 +240,57 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
           finally { st.dispose().catch(() => {}); }
         };
         recorded = { ...s, target: r.record, frame: r.frame, ...keep(r), code: `await fq.swipe(${r.code}, ${V(s.value ?? '')});` };
+        break;
+      }
+      case 'scroll': {
+        // The mouse wheel, turned over the target (a list or a panel inside the page) or over the middle of the screen,
+        // so the page's own wheel and scroll listeners run as they do for a person. Distances are the page's pixels: on a
+        // page the screen shows smaller (a phone), the wheel turns as many of the screen's pixels as that takes.
+        const w = wheelAsked(need(s, 'value'));
+        const r = s.target ? await resolve(s.target, 'click', timeout, s.frame, opt) : undefined;
+        if (r) { target = r.loc; await r.loc.scrollIntoViewIfNeeded({ timeout }).catch(() => {}); }
+        const seen = await page.evaluate(() => ({ zoom: window.visualViewport?.scale || 1, w: innerWidth, h: innerHeight }));
+        const size = page.viewportSize();
+        const vp = size ? { width: size.width / seen.zoom, height: size.height / seen.zoom } : { width: seen.w, height: seen.h };
+        let x = vp.width / 2; let y = vp.height / 2;
+        if (r) {
+          const b = await r.loc.boundingBox({ timeout });
+          if (!b) throw new Error('the element has no box on the page to turn the wheel over');
+          const l = Math.max(0, b.x); const t = Math.max(0, b.y); const rt = Math.min(vp.width, b.x + b.width); const bt = Math.min(vp.height, b.y + b.height);
+          if (rt <= l || bt <= t) throw new Error('the element is not on the screen, so the wheel cannot be turned over it');
+          x = (l + rt) / 2; y = (t + bt) / 2;
+        }
+        const across = w.dir === 'left' || w.dir === 'right';
+        const sign = w.dir === 'up' || w.dir === 'left' ? -1 : 1;
+        const span = across ? vp.width : vp.height;
+        const px = w.end ? 0 : Math.round(w.n === undefined ? span / 2 : w.unit === '%' ? (span * w.n) / 100 : w.n);
+        // the top or the bottom: as far as the wheel goes in one turn; on a zoomed page the screen's pixels are not rounded,
+        // so the page moves the whole distance
+        const delta = w.end ? sign * 1e6 : seen.zoom === 1 ? sign * px : Math.round(sign * px * seen.zoom * 1000) / 1000;
+        const [dx, dy] = across ? [delta, 0] : [0, delta];
+        // what the wheel may move is read just before it turns, and again once the step settled (as for a swipe)
+        let st: any;
+        if (r) st = await r.loc.evaluateHandle(movedBefore).catch(() => undefined);
+        else {
+          const h = await page.evaluateHandle(([px, py]) => document.elementFromPoint(px, py) ?? document.scrollingElement ?? document.body, [x, y]).catch(() => undefined);
+          st = await h?.evaluateHandle(movedBefore as any).catch(() => undefined);
+          h?.dispose().catch(() => {});
+        }
+        try {
+          await page.mouse.move(x, y);
+          await page.mouse.wheel(dx, dy);
+        } catch (e) { st?.dispose().catch(() => {}); throw e; }
+        after = async (want) => {
+          if (!st) return want ? 'what the wheel moved was not checked: the page could not be read before it' : undefined;
+          try { return want ? wheelLine({ dir: w.dir, end: w.end, px }, await st.evaluate(movedAfter, MOVED_CAP_MS), MOVED_CAP_MS) : undefined; }
+          catch (e: any) { return `what the wheel moved was not checked: ${String(e?.message || e).split('\n')[0]}`; }
+          finally { st.dispose().catch(() => {}); }
+        };
+        // the spec turns the wheel where the step did: over the part of the element on the screen, or the middle of it
+        const move = r
+          ? `await ${r.code}.scrollIntoViewIfNeeded(); { const b = (await ${r.code}.boundingBox())!; const v = page.viewportSize()!; await page.mouse.move((Math.max(0, b.x) + Math.min(v.width, b.x + b.width)) / 2, (Math.max(0, b.y) + Math.min(v.height, b.y + b.height)) / 2); }`
+          : '{ const v = page.viewportSize()!; await page.mouse.move(v.width / 2, v.height / 2); }';
+        recorded = { ...s, ...(r ? { target: r.record, frame: r.frame, ...keep(r) } : {}), code: `${move} await page.mouse.wheel(${dx}, ${dy});` };
         break;
       }
       case 'fill': case 'type': case 'select': {
@@ -694,6 +745,14 @@ async function explain(full: string, s: Step, target?: Locator): Promise<string[
     const keys = s.do !== 'click' ? '' : ref ? `. press "Enter" on ${ref} clicks it by keyboard` : '. press "Enter" on its ref (from a snapshot) clicks it by keyboard';
     return [`${who} kept moving (an animation): a ${s.do} waits until it holds still, which it never did${keys}`];
   }
+  // the element stays outside the screen (Playwright's log repeats it until the wait ends): where it is, and the fixed or
+  // sticky element it lies in, which scrolling to it does not move (a header a script moved off the screen)
+  if (target && /outside of the viewport/.test(full)) {
+    const at = await target.evaluate(outsideInPage, undefined, { timeout: 500 }).catch(() => undefined);
+    const where = at?.side ? `, ${at.px}px ${at.side} it` : '';
+    const inside = !at?.fixed ? '' : at.fixed.own ? ` It has position: ${at.fixed.pos}.` : ` It is inside ${at.fixed.tag}, which has position: ${at.fixed.pos}.`;
+    return [`${who} stays outside the screen${where}; scrolling to it did not bring it in.${inside} A scroll step moves the page as a wheel does`];
+  }
   if (target && /element is not enabled/.test(full)) {
     const why = await target.evaluate((el: any) => {
       const form = el.form || el.closest('form');
@@ -741,6 +800,24 @@ function valueInPage(el: Element): string {
   if (el.tagName === 'METER') return String(e.value);
   if (el.hasAttribute('aria-valuenow')) return el.getAttribute('aria-valuenow') ?? '';
   return String(e.innerText ?? '');
+}
+
+/**
+ * Runs in the page (serialized), for a control that stayed outside the screen: on which side of the screen it lies and
+ * how far from it, and the nearest element (itself or around it) with position fixed or sticky, by tag and id or class.
+ */
+function outsideInPage(el: Element): { side?: string; px?: number; fixed?: { tag: string; pos: string; own: boolean } } {
+  const view = el.ownerDocument.defaultView!;
+  const r = el.getBoundingClientRect(); const W = view.innerWidth; const H = view.innerHeight;
+  const at: [string, number] | undefined = r.bottom <= 0 ? ['above', -r.bottom] : r.top >= H ? ['below', r.top - H] : r.right <= 0 ? ['left of', -r.right] : r.left >= W ? ['right of', r.left - W] : undefined;
+  let fixed: { tag: string; pos: string; own: boolean } | undefined;
+  for (let n: Element | null = el; n && n !== el.ownerDocument.documentElement && !fixed; n = n.parentElement ?? ((n.getRootNode() as ShadowRoot).host || null)) {
+    const pos = view.getComputedStyle(n).position;
+    if (pos !== 'fixed' && pos !== 'sticky') continue;
+    const cls = typeof (n as HTMLElement).className === 'string' ? (n as HTMLElement).className.trim().split(/\s+/)[0] : '';
+    fixed = { tag: `<${n.tagName.toLowerCase()}${n.id ? ` id="${n.id.slice(0, 40)}"` : cls ? ` class="${cls.slice(0, 40)}"` : ''}>`, pos, own: n === el };
+  }
+  return { ...(at ? { side: at[0], px: Math.round(at[1]) } : {}), ...(fixed ? { fixed } : {}) };
 }
 
 /**

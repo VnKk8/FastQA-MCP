@@ -331,10 +331,8 @@ export function snapshotInPage(opts) {
     if (!roots.length)
         return { items: [], truncated: false, url: location.href, title: document.title, maxRef: w.__fq.n, page: { forms: 0, fields: 0, required: 0, captcha: false }, texts: [], rootProblem };
     const items = [];
-    const seenText = new Set();
     let truncated = false;
     const MAX_HIDDEN_FILES = 5;
-    let hiddenFiles = 0;
     // Deep walk: light DOM in document order, descending into OPEN shadow roots right after their host.
     // (Closed shadow roots are unreachable from page JS by design.)
     const all = [];
@@ -391,6 +389,202 @@ export function snapshotInPage(opts) {
     // long page fills the listing with, so once `max` cuts the listing its lines are still listed, up to `extra` more.
     const TOP = '[role=dialog],[role=alertdialog],dialog[open],[aria-modal=true]';
     let tops;
+    /** a control's role, name and state, as its line shows them */
+    const control = (c, hay) => {
+        const role = roleOf(c.el);
+        const name = nameOf(c.el);
+        const st = stateOf(c.el, role);
+        c.role = role;
+        c.name = name;
+        c.plain = plain.has(c.el);
+        c.body = `${role}${name ? ' ' + q(name) : ''}${st ? ' ' + st : ''}`;
+        // a seek reads the name and the value the line shows (a secret field's value is never shown, so never matched)
+        if (hay) {
+            const v = /^=("(?:[^"\\]|\\.)*")/.exec(st);
+            let val = '';
+            try {
+                val = v ? JSON.parse(v[1]) : '';
+            }
+            catch { /* not a value */ }
+            c.hay = `${name} ${val}`;
+        }
+    };
+    const lineOf = (el, p) => {
+        const isI = interactive.has(el) || plain.has(el);
+        const isInfo = info.has(el);
+        const isText = !isI && !isInfo && p.mode === 'full' && el.matches(TEXT);
+        if (!isI && !isInfo && !isText)
+            return null;
+        // A file input is listed even when hidden: styled upload buttons and drop zones hide the real input, which an
+        // upload step can still use. Its line says [hidden]. Only the first few: a table with an "Attach" button per row
+        // would otherwise spend the line budget on inputs whose buttons are listed anyway.
+        const fileInput = isI && el.matches('input[type=file]');
+        if (!fileInput && !visible(el))
+            return null;
+        if (fileInput && !visible(el) && ++p.files > MAX_HIDDEN_FILES)
+            return null;
+        if (isI) {
+            // skip interactive elements nested in another interactive element (e.g. span[role=button] inside <a>)
+            const parentI = el.parentElement?.closest(INTERACTIVE);
+            if (!fileInput && parentI && interactive.has(parentI) && visible(parentI))
+                return null;
+            const c = { el, ctl: true, body: '' };
+            if (p.build)
+                control(c, p.hay);
+            return c;
+        }
+        if (isInfo) {
+            const role = roleOf(el);
+            const txt = clip(el.innerText || el.textContent || '', 100);
+            if (!txt)
+                return null;
+            const tag = el.tagName.toLowerCase();
+            const label = /^h[1-3]$/.test(tag) ? tag : role === 'dialog' ? 'dialog' : role === 'alert' ? 'alert' : 'status';
+            const key = label + txt;
+            if (p.seen.has(key))
+                return null;
+            p.seen.add(key);
+            p.seen.add(txt);
+            return { el, ctl: false, body: `${label} ${q(txt)}`, label, txt, ...(p.hay ? { hay: readText(el, 1000) } : {}) };
+        }
+        // full mode: leaf-ish text blocks only (own text, no block children with text)
+        const own = Array.from(el.childNodes).filter((n) => n.nodeType === 3).map((n) => n.textContent || '').join(' ').trim();
+        if (own.length < 2)
+            return null;
+        if (el.closest(INTERACTIVE) || el.closest(INFO))
+            return null;
+        const txt = clip(el.innerText || own, 100);
+        // a short value is listed every time it occurs: three products at one price are three prices, and a sort by price
+        // is read from them. A longer text that repeats (a legal line in the header and the footer) is listed once.
+        if (txt.length > 40) {
+            if (p.seen.has(txt))
+                return null;
+            p.seen.add(txt);
+        }
+        return { el, ctl: false, body: `· ${q(txt)}`, label: '·', txt, ...(p.hay ? { hay: readText(el, 1000) } : {}) };
+    };
+    /** the line as it is given: a control with its ref, stamped now if it has none */
+    const give = (c) => {
+        if (!c.ctl)
+            return { line: c.body };
+        let ref = c.el.getAttribute('data-fq');
+        if (!ref) {
+            ref = 'e' + (++w.__fq.n);
+            c.el.setAttribute('data-fq', ref);
+        }
+        const { hint, code } = hintOf(c.el, c.role, c.name, c.plain);
+        return { ref, line: `${ref} ${c.body}`, hint, code, ...(c.plain ? { plain: true } : {}) };
+    };
+    // seek: every line the page would list in full mode, only those that match; refs only for the lines given.
+    // A line matches by its text (a control: its name and shown value) or as the listing shows it (role, heading level).
+    // A line of the page that its markup holds in pieces is searched as the line a person reads: a short element with no
+    // text of its own (a price in three elements) when nothing inside it and no line around it matches, and a short table
+    // row for a match in its cells, so a label comes with its value.
+    if (opts.seek) {
+        const sk = opts.seek;
+        const re = sk.re !== undefined ? new RegExp(sk.re, sk.flags) : undefined;
+        const find = (hay) => {
+            if (re) {
+                const m = re.exec(hay);
+                return m ? [m.index, m[0].length] : undefined;
+            }
+            const at = hay.toLowerCase().indexOf(sk.text ?? '');
+            return at < 0 ? undefined : [at, (sk.text ?? '').length];
+        };
+        const norm = (s) => s.replace(/\s+/g, ' ').trim();
+        const p = { seen: new Set(), files: 0, mode: 'full', build: true, hay: true };
+        const hits = [];
+        const lines = new Set();
+        let searched = 0;
+        for (const el of all) {
+            const c = lineOf(el, p);
+            if (c) {
+                searched++;
+                const hay = norm(c.hay ?? '');
+                const m = find(hay) ?? (find(c.body) ? [0, 0] : undefined);
+                if (m) {
+                    hits.push({ c, hay, at: m[0], len: m[1] });
+                    lines.add(el);
+                }
+                continue;
+            }
+            // not a line of the listing: a short element that holds its text in smaller elements, or a table row
+            if (!el.firstElementChild || !(el.tagName === 'TR' || el.matches(TEXT)) || interactive.has(el) || plain.has(el) || info.has(el))
+                continue;
+            let own = 0;
+            for (let n = el.firstChild; n && own < 2; n = n.nextSibling)
+                if (n.nodeType === 3)
+                    own += (n.textContent || '').trim().length;
+            if (own >= 2)
+                continue;
+            const hay = norm(readText(el, 201));
+            if (hay.length < 2 || hay.length > 200)
+                continue;
+            const m = find(hay);
+            if (!m || el.closest(INTERACTIVE) || el.closest(INFO) || !visible(el))
+                continue;
+            let inCtl = false;
+            for (let up = parentOf(el); up && !inCtl; up = parentOf(up))
+                inCtl = plain.has(up) || interactive.has(up);
+            if (inCtl)
+                continue;
+            hits.push({ c: { el, ctl: false, body: '', label: '·', txt: clip(hay, 100) }, hay, at: m[0], len: m[1], pieces: true });
+        }
+        // of the elements in pieces, the smallest that holds the match, and none inside a line that matches itself
+        const around = new Set();
+        for (const h of hits)
+            for (let up = parentOf(h.c.el); up && !around.has(up); up = parentOf(up))
+                around.add(up);
+        const inLine = (el) => { for (let up = parentOf(el); up; up = parentOf(up))
+            if (lines.has(up))
+                return true; return false; };
+        const rows = new Map();
+        const rowSaid = new Set();
+        let matched = 0;
+        for (const h of hits) {
+            const c = h.c;
+            if (h.pieces && (around.has(c.el) || inLine(c.el)))
+                continue;
+            if (!c.ctl && c.label === '·') {
+                // a match in a short table row is the row, once: the label with its value
+                const row = c.el.tagName === 'TR' ? c.el : c.el.closest('tr');
+                if (row) {
+                    let t = rows.get(row);
+                    if (t === undefined) {
+                        t = visible(row) ? norm(readText(row, 121)) : '';
+                        rows.set(row, t);
+                    }
+                    if (t.length >= 2 && t.length <= 120) {
+                        if (rowSaid.has(row))
+                            continue;
+                        rowSaid.add(row);
+                        c.body = `· ${q(t)}`;
+                        h.hay = ''; // the whole row is shown
+                    }
+                }
+                // a repeated longer text in pieces is listed once, as a line of the listing is
+                if (h.pieces && h.hay.length > 40) {
+                    if (p.seen.has(h.hay))
+                        continue;
+                    p.seen.add(h.hay);
+                }
+            }
+            matched++;
+            if (items.length >= opts.max)
+                continue;
+            // a text line shows what matched: the listing's line when it holds it, else the text around the match
+            if (!c.ctl && h.hay) {
+                const from = (c.txt ?? '').includes(h.hay.slice(h.at, h.at + h.len)) ? -1 : h.at + h.len > 98 ? Math.max(0, h.at - 30) : 0;
+                if (from >= 0)
+                    c.body = `${c.label} ${q(`${from ? '…' : ''}${h.hay.slice(from, from + 98)}${from + 98 < h.hay.length ? '…' : ''}`)}`;
+                else if (h.pieces)
+                    c.body = `· ${q(c.txt ?? '')}`;
+            }
+            items.push(give(c));
+        }
+        return { items, truncated: false, url: location.href, title: document.title, maxRef: w.__fq.n, page: { forms: 0, fields: 0, required: 0, captcha: false }, texts: [], seek: { searched, matched } };
+    }
+    const main = { seen: new Set(), files: 0, mode: opts.mode, build: true, hay: false };
     for (const el of all) {
         if (items.length >= opts.max) {
             truncated = true;
@@ -400,71 +594,60 @@ export function snapshotInPage(opts) {
             if (!tops.some((t) => t.contains(el)))
                 continue;
         }
-        const isI = interactive.has(el) || plain.has(el);
-        const isInfo = info.has(el);
-        const isText = !isI && !isInfo && opts.mode === 'full' && el.matches(TEXT);
-        if (!isI && !isInfo && !isText)
-            continue;
-        // A file input is listed even when hidden: styled upload buttons and drop zones hide the real input, which an
-        // upload step can still use. Its line says [hidden]. Only the first few: a table with an "Attach" button per row
-        // would otherwise spend the line budget on inputs whose buttons are listed anyway.
-        const fileInput = isI && el.matches('input[type=file]');
-        if (!fileInput && !visible(el))
-            continue;
-        if (fileInput && !visible(el) && ++hiddenFiles > MAX_HIDDEN_FILES)
-            continue;
-        if (isI) {
-            // skip interactive elements nested in another interactive element (e.g. span[role=button] inside <a>)
-            const parentI = el.parentElement?.closest(INTERACTIVE);
-            if (!fileInput && parentI && interactive.has(parentI) && visible(parentI))
-                continue;
-            const role = roleOf(el);
-            const name = nameOf(el);
-            let ref = el.getAttribute('data-fq');
-            if (!ref) {
-                ref = 'e' + (++w.__fq.n);
-                el.setAttribute('data-fq', ref);
-            }
-            const st = stateOf(el, role);
-            const noRole = plain.has(el);
-            const { hint, code } = hintOf(el, role, name, noRole);
-            items.push({ ref, line: `${ref} ${role}${name ? ' ' + q(name) : ''}${st ? ' ' + st : ''}`, hint, code, ...(noRole ? { plain: true } : {}) });
-            continue;
-        }
-        if (isInfo) {
-            const role = roleOf(el);
-            const txt = clip(el.innerText || el.textContent || '', 100);
-            if (!txt)
-                continue;
-            const tag = el.tagName.toLowerCase();
-            const label = /^h[1-3]$/.test(tag) ? tag : role === 'dialog' ? 'dialog' : role === 'alert' ? 'alert' : 'status';
-            const key = label + txt;
-            if (seenText.has(key))
-                continue;
-            seenText.add(key);
-            seenText.add(txt);
-            items.push({ line: `${label} ${q(txt)}` });
-            continue;
-        }
-        // full mode: leaf-ish text blocks only (own text, no block children with text)
-        const own = Array.from(el.childNodes).filter((n) => n.nodeType === 3).map((n) => n.textContent || '').join(' ').trim();
-        if (own.length < 2)
-            continue;
-        if (el.closest(INTERACTIVE) || el.closest(INFO))
-            continue;
-        const txt = clip(el.innerText || own, 100);
-        // a short value is listed every time it occurs: three products at one price are three prices, and a sort by price
-        // is read from them. A longer text that repeats (a legal line in the header and the footer) is listed once.
-        if (txt.length > 40) {
-            if (seenText.has(txt))
-                continue;
-            seenText.add(txt);
-        }
-        items.push({ line: `· ${q(txt)}` });
+        const c = lineOf(el, main);
+        if (c)
+            items.push(give(c));
     }
     const onTop = truncated && items.length > opts.max ? items.length - opts.max : 0;
-    if (hiddenFiles > MAX_HIDDEN_FILES)
-        items.push({ line: `… ${hiddenFiles - MAX_HIDDEN_FILES} more hidden file inputs` });
+    if (main.files > MAX_HIDDEN_FILES)
+        items.push({ line: `… ${main.files - MAX_HIDDEN_FILES} more hidden file inputs` });
+    // The automatic listing of a page that was cut: the lines on the screen now, in document order, and how many lie
+    // outside it, under which headings (those of the highest levels first, at most six, in document order). When the
+    // screen alone holds more than `max` lines, the listing is cut as above. A line's box is read only for elements that
+    // have a line; a control's name and state only for those on the screen.
+    let screen;
+    if (opts.screen && truncated) {
+        const W = innerWidth;
+        const H = innerHeight;
+        const p = { seen: new Set(), files: 0, mode: opts.mode, build: false, hay: false };
+        const shown = [];
+        let outside = 0;
+        let full = false;
+        const cur = ['', '', '']; // the latest h1, h2 and h3 above the element
+        const heads = [];
+        const known = new Set();
+        for (const el of all) {
+            const c = lineOf(el, p);
+            if (!c)
+                continue;
+            const level = c.label && /^h[1-3]$/.test(c.label) ? Number(c.label[1]) : 0;
+            if (level) {
+                cur[level - 1] = c.txt ?? '';
+                for (let k = level; k < 3; k++)
+                    cur[k] = '';
+            }
+            const r = el.getBoundingClientRect();
+            if (r.bottom > 0 && r.right > 0 && r.top < H && r.left < W) {
+                if (shown.length >= opts.max) {
+                    full = true;
+                    break;
+                }
+                if (c.ctl)
+                    control(c, false);
+                shown.push(give(c));
+                continue;
+            }
+            outside++;
+            cur.forEach((t, k) => { if (t && !known.has(`${k}${t}`)) {
+                known.add(`${k}${t}`);
+                heads.push({ t, level: k + 1, i: heads.length });
+            } });
+        }
+        if (!full) {
+            const under = [...heads].sort((a, b) => a.level - b.level || a.i - b.i).slice(0, 6).sort((a, b) => a.i - b.i).map((h) => clip(h.t, 30));
+            screen = { items: shown, outside, under, more: heads.length - under.length };
+        }
+    }
     // What the page says apart from its controls: one line per visible block of text, a short table row as one line so a
     // label stays with its value ("Grand total 120.49 EUR"). Collected in every mode and never part of `items`: the
     // caller compares it with what the page said before (Session.textFacts). Text content only, no layout work per
@@ -551,7 +734,52 @@ export function snapshotInPage(opts) {
     const botCheck = forms === 0 ? (BOT.test(document.title.trim()) ? clip(document.title, 60) : BOT.test(heading) ? heading : undefined) : undefined;
     const captcha = Array.from(document.querySelectorAll('iframe')).some((f) => /recaptcha\/api2\/(anchor|bframe)|hcaptcha\.com|challenges\.cloudflare\.com|turnstile/i.test(f.src) && !/size=invisible/i.test(f.src) && visible(f));
     const page = { forms, fields, required, botCheck, captcha };
-    return { items, truncated, url: location.href, title: document.title, maxRef: w.__fq.n, page, texts, ...(onTop ? { onTop } : {}) };
+    // The large pictures on the screen (<img>, also inside <picture>): at least 150 by 150 CSS pixels, at least half of
+    // each side on the screen and inside every parent that cuts its content off (a carousel's frame), for at most 20.
+    // Their place is in document coordinates, so a page that scrolled shows the same picture at the same place. What one
+    // shows: its alt text and the file name of its source. Read in this evaluation, from the elements walked anyway.
+    let pics;
+    if (!opts.root) {
+        pics = [];
+        const W = innerWidth;
+        const H = innerHeight;
+        for (const el of all) {
+            if (el.tagName !== 'IMG' || pics.length >= 20)
+                continue;
+            const r = el.getBoundingClientRect();
+            if (r.width < 150 || r.height < 150 || r.right <= 0 || r.bottom <= 0 || r.left >= W || r.top >= H || !visible(el))
+                continue;
+            let l = Math.max(0, r.left);
+            let t = Math.max(0, r.top);
+            let rt = Math.min(W, r.right);
+            let b = Math.min(H, r.bottom);
+            for (let n = parentOf(el); n && n !== document.body && n !== document.documentElement; n = parentOf(n)) {
+                const cs = getComputedStyle(n);
+                if (cs.overflowX === 'visible' && cs.overflowY === 'visible')
+                    continue;
+                const o = n.getBoundingClientRect();
+                l = Math.max(l, o.left);
+                t = Math.max(t, o.top);
+                rt = Math.min(rt, o.right);
+                b = Math.min(b, o.bottom);
+            }
+            if (rt - l < r.width / 2 || b - t < r.height / 2)
+                continue;
+            const img = el;
+            const src = String(img.currentSrc || img.src || '');
+            let file = '';
+            if (!/^(data|blob):/i.test(src)) {
+                try {
+                    file = decodeURIComponent(src.split(/[?#]/)[0].split('/').pop() || '');
+                }
+                catch {
+                    file = src.split(/[?#]/)[0].split('/').pop() || '';
+                }
+            }
+            pics.push({ alt: clip(img.alt || '', 60), file: clip(file, 60), src: src.slice(0, 300), x: Math.round(r.left + scrollX), y: Math.round(r.top + scrollY), w: Math.round(r.width), h: Math.round(r.height) });
+        }
+    }
+    return { items, truncated, url: location.href, title: document.title, maxRef: w.__fq.n, page, texts, ...(onTop ? { onTop } : {}), ...(screen ? { screen } : {}), ...(pics ? { pics } : {}) };
 }
 // Resolves when the DOM has been quiet for `quietMs`, or after `maxMs`.
 /**

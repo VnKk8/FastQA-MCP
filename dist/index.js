@@ -2,7 +2,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { Session, CLOSE_MAX_MS, launch, closeBrowser, within, playwright, shellReason, wantsFull } from './session.js';
+import { Session, CLOSE_MAX_MS, launch, closeBrowser, within, playwright, shellReason, wantsFull, SeekError } from './session.js';
 import { inArrivalOrder, LANE_NAME, DEFAULT_LANE } from './ordering.js';
 import { STEP_KINDS, labelOf } from './runner.js';
 import { runBatch, qualityOf, structured } from './exec.js';
@@ -205,9 +205,10 @@ server.registerTool('open', {
     const b = await runBatch(session, steps, { kind: 'open', settleMs: 2000, onRecorded: (r) => { session.tape.push(r); } });
     if (!b.ok)
         return text(session, b.lines[b.lines.length - 1] + tag(lane) + qaTail(qualityOf(session.obs, b.requestsBefore, undefined, undefined, true)), structured(b, undefined));
-    const snap = await session.snapshot();
+    const snap = await session.snapshot('interactive', undefined, undefined, { screen: true });
     session.lastLines = snap.items.map((i) => i.line);
     noteSnapshot(session.obs, snap.url, session.lastLines);
+    session.pictureLine(snap.url, snap.pics, false); // a page's first listing says nothing of its pictures, it remembers them
     const page = listing(session, snap, false);
     const said = textLine(session.textFacts(snap.url, snap.texts), page);
     const q = qualityOf(session.obs, b.requestsBefore);
@@ -260,12 +261,18 @@ function busyLine(session) {
 }
 /** FASTQA_FOLD=off: a new page is always listed in full, as 1.0.7 did. */
 const FOLD = !/^(off|0|false|no)$/i.test((process.env.FASTQA_FOLD || '').trim());
-/** The listing of a page for a result. `fold`: lines the agent was shown before in this session become one line. */
+/**
+ * The listing of a page for a result. `fold`: lines the agent was shown before in this session become one line. A page
+ * that the cut shortens and whose screen part was read (`screen`: open, and act when it lists a page) is listed by what
+ * is on the screen, with a line for the rest; what is folded there is judged on those lines, and what is gone on the
+ * whole listing.
+ */
 function listing(session, snap, fold, same) {
+    const shown = snap.screen ? { ...snap, items: snap.screen.items, top: [], outside: snap.screen } : snap;
     if (fold && FOLD)
-        return session.renderFolded(snap, session.redactor, same?.removed, same);
-    session.noteShown(snap.items.map((i) => i.line));
-    return Session.render(snap, session.redactor);
+        return session.renderFolded(shown, session.redactor, same?.removed, snap.screen && same ? session.diff(shown.items.map((i) => i.line)) : same);
+    session.noteShown(shown.items.map((i) => i.line));
+    return Session.render(shown, session.redactor);
 }
 /**
  * "↳ text now on the page: …": what the page says after the batch that it did not say before, so an outcome (a total, a
@@ -308,6 +315,7 @@ server.registerTool('act', {
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     description: 'Run MANY steps in ONE call (fill a whole form, submit, assert) — this is what makes fastqa fast. ' +
         'Targets resolve by ref, label, placeholder, role+name or text — also inside open shadow DOM and iframes — so you usually do not need a snapshot first. ' +
+        'scroll turns the mouse wheel over a target or the page ("down 600", "top"). ' +
         'Stops at the first failing step and then returns the page so you can recover. ' +
         'Otherwise returns only what changed on the page (+ added / - removed lines). ' +
         'expect_* steps are QA assertions that poll until they pass or time out; actions already wait for the page to settle, so do not add fixed waits. expect_request checks an API call happened with the right status, ' +
@@ -336,7 +344,9 @@ server.registerTool('act', {
     // keep_going: checks failed but every step ran. The batch did not stop, so the page is returned as asked for
     const checksOnly = failed && b.failedAt === undefined && !!b.softFailed;
     const stopped = failed && !checksOnly;
-    const snap = await session.snapshot();
+    // the screen part of a long page is read only for a result that lists the page: a diff on the same page needs none
+    const lists = stopped || snapshot === 'full' || (snapshot === 'diff' && stripHash(session.page.url()) !== stripHash(urlBefore));
+    const snap = await session.snapshot('interactive', undefined, undefined, { screen: lists });
     const lines = snap.items.map((i) => i.line);
     noteSnapshot(session.obs, snap.url, lines);
     const shown = [...b.text];
@@ -401,6 +411,8 @@ server.registerTool('act', {
             : `PASSED ${steps.length}/${steps.length} steps in ${Date.now() - t0}ms`;
     const q = qualityOf(session.obs, b.requestsBefore, b.assertions, sessionClock(session), failed);
     const said = textLine(session.textFacts(snap.url, snap.texts), tail);
+    // a large picture on the screen that shows something else than before the batch (a gallery moved on): one line
+    const pics = session.pictureLine(snap.url, snap.pics, true);
     // a page the batch arrived at: its facts as open gives them (forms and test ideas, a bot check) and its layout leads
     let arrived = '';
     const busy = busyLine(session);
@@ -411,32 +423,56 @@ server.registerTool('act', {
     // with motion "reduce": how a page the batch arrived at answers the setting (after the busy line: both come from the
     // same wait), or, once on a page seen before, what became of the elements a script was changing; nothing otherwise
     const motionFact = await reducedMotionLine(session);
-    return text(session, `${head}${tag(lane)}\n${shown.join('\n')}${arrived}${busy}${motionFact}${said}${tail}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
+    return text(session, `${head}${tag(lane)}\n${shown.join('\n')}${arrived}${busy}${motionFact}${said}${pics}${tail}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
 }));
 server.registerTool('snapshot', {
     title: 'Page snapshot',
     annotations: { readOnlyHint: true, openWorldHint: false },
     description: 'Compact page snapshot. mode=interactive (default): controls, headings, alerts. mode=full: also visible text. root=css to scope to part of the page. ' +
-        'Needs open first; its refs (eN) are act targets. act already returns what changed; screenshot shows the look. Clicks and sends nothing, only tags elements with their refs. Stops at 250 lines (truncated): then scope with root.',
+        'seek: only the matching lines, with refs: a cheap way to read a price or find a control. ' +
+        'Needs open first; its refs (eN) are act targets. act already returns what changed; screenshot shows the look. Clicks and sends nothing, only tags elements with their refs. Stops at 250 lines (truncated): then seek, or scope with root.',
     inputSchema: {
         mode: z.enum(['interactive', 'full']).optional().describe('interactive (default) or full (adds visible text)'),
         root: z.string().optional().describe('CSS selector, e.g. "main" or "#cart". Default: the whole page'),
+        seek: z.string().optional().describe('Text (any case) or /regex/i; searches the whole page, 20 lines at most'),
         lane: LANE,
     },
-}, tool(async ({ mode = 'interactive', root }, lane) => {
+}, tool(async ({ mode = 'interactive', root, seek }, lane) => {
     const session = lane.session;
     if (!session.page)
         return text(session, 'No page open. Call open first.');
-    const snap = await session.snapshot(mode, root);
-    if (snap.rootProblem) {
-        return text(session, snap.rootProblem === 'invalid'
-            ? `root ${JSON.stringify(root)} is not a valid CSS selector: nothing listed. Examples: "main", "#cart", "form", "[role=dialog]".`
-            : `No element matches root ${JSON.stringify(root)} on this page: nothing listed (root is a CSS selector such as "main", "#cart" or "form"; leave it out for the whole page).`);
+    const rootSaid = (p) => (p === 'invalid'
+        ? `root ${JSON.stringify(root)} is not a valid CSS selector: nothing listed. Examples: "main", "#cart", "form", "[role=dialog]".`
+        : `No element matches root ${JSON.stringify(root)} on this page: nothing listed (root is a CSS selector such as "main", "#cart" or "form"; leave it out for the whole page).`);
+    if (seek !== undefined) {
+        // only the lines that match: they count as shown; the page's listing for the next diff stays as it was
+        let found;
+        try {
+            found = await session.seek(seek, root);
+        }
+        catch (e) {
+            if (e instanceof SeekError)
+                return text(session, e.message);
+            throw e;
+        }
+        if (found.rootProblem)
+            return text(session, rootSaid(found.rootProblem));
+        const lines = found.items.map((i) => i.line);
+        session.noteShown(lines);
+        if (!lines.length)
+            return text(session, `no line matches ${JSON.stringify(seek)}${root ? ` in ${JSON.stringify(root)}` : ''} (${found.searched} lines searched; hidden text is not listed)`);
+        const more = found.matched - (found.given ?? 0);
+        return text(session, lines.join('\n') + (more > 0 ? `\n… ${more} more line${more === 1 ? '' : 's'} match: a narrower pattern or root gives the rest` : ''));
     }
+    const snap = await session.snapshot(mode, root);
+    if (snap.rootProblem)
+        return text(session, rootSaid(snap.rootProblem));
     if (!root && mode === 'interactive') {
         session.lastLines = snap.items.map((i) => i.line);
         noteSnapshot(session.obs, snap.url, session.lastLines);
     }
+    if (!root)
+        session.pictureLine(snap.url, snap.pics, false);
     return text(session, listing(session, snap, false));
 }));
 /** FASTQA_SCREENSHOT_SCALE=off: page screenshots at full size, as 1.0.7 returned them. */

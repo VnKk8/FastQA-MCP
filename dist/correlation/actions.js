@@ -1,5 +1,5 @@
 /** Steps that drive the page. Assertions and waits are passive: they never count as the origin of a request. */
-export const INTERACTIVE = /^(goto|back|click|dblclick|rightclick|hover|swipe|fill|type|press|select|check|uncheck|upload)$/;
+export const INTERACTIVE = /^(goto|back|click|dblclick|rightclick|hover|swipe|scroll|fill|type|press|select|check|uncheck|upload)$/;
 /** Steps that ask for a navigation of the page: its document request is theirs, and the page after it is a new one. */
 export const NAVIGATES = /^(goto|back)$/;
 const MAX_ACTIONS = 1000;

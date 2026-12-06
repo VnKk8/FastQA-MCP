@@ -6,7 +6,7 @@ import { connect, suite } from './lib.mjs';
 
 const srv = await start();
 const base = `http://127.0.0.1:${srv.address().port}`;
-const { has, lacks, done } = suite('page-text');
+const { has, lacks, check, done } = suite('page-text');
 const s = await connect({ prefix: 'fq-text-' });
 const act = (steps, extra = {}) => s.call('act', { steps, ...extra });
 
@@ -59,6 +59,64 @@ lacks('…nothing is folded there', out, 'lines as listed before');
 has('…and it is told the text of the page it sees for the first time', out, /\n↳ text new on this page: .*"Grand total 120\.49 EUR"/);
 await s.call('close', { lane: 'other' });
 await s.close();
+
+// ---------------------------------------------------------------- 7. a picture that changed is said (B5)
+{
+  const http = await import('node:http');
+  const svg = (fill) => `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="${fill}"/></svg>`;
+  const page = (title, body, script = '') => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title><style>body{margin:0;padding:20px}.track{display:flex;transition:none}.view{width:400px;overflow:hidden}</style></head><body>${body}<script>${script}</script></body></html>`;
+  const pages = {
+    '/gallery': () => page('Gallery', `<img id="main" src="/img/stand.svg" alt="The stand alone" width="400" height="300">
+<button type="button" onclick="const m = document.getElementById('main'); m.src = '/img/laptop.svg'; m.alt = 'Laptop on the stand'">Next picture</button>
+<button type="button" onclick="document.getElementById('plain').src = '/img/b.svg'">Next plain</button>
+<button type="button" onclick="document.getElementById('icon').src = '/img/b.svg'">Next icon</button>
+<button type="button" onclick="document.getElementById('far').src = '/img/b.svg'">Next far</button>
+<button type="button" onclick="document.getElementById('note').textContent = 'noted'">Note</button>
+<button type="button" onclick="for (const i of document.querySelectorAll('.three')) i.src = '/img/b.svg'">Change three</button>
+<p id="note"></p>
+<img id="plain" src="/img/a.svg" width="300" height="200"> <img id="icon" src="/img/a.svg" alt="Small icon" width="100" height="100"> <img class="three" src="/img/a.svg" alt="First" width="160" height="160"><img class="three" src="/img/c.svg" alt="Second" width="160" height="160"><img class="three" src="/img/stand.svg" alt="Third" width="160" height="160">
+<div class="view"><div class="track" id="track"><img src="/img/a.svg" alt="Slide one" width="400" height="300"><img src="/img/b.svg" alt="Slide two" width="400" height="300"><img src="/img/c.svg" alt="Slide three" width="400" height="300"></div></div>
+<button type="button" onclick="document.getElementById('track').style.transform = 'translateX(-400px)'">Next slide</button>
+<div style="height:1200px"></div><img id="far" src="/img/a.svg" alt="Far away" width="400" height="300">`),
+    '/gallery-b': () => page('Gallery B', '<img src="/img/b.svg" alt="Another page" width="400" height="300">'),
+  };
+  const fills = { 'stand.svg': '#c96', 'laptop.svg': '#69c', 'a.svg': '#9c6', 'b.svg': '#c69', 'c.svg': '#6c9' };
+  const g = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://x');
+    const name = u.pathname.replace(/^\/img\//, '');
+    if (u.pathname.startsWith('/img/') && fills[name]) { res.writeHead(200, { 'content-type': 'image/svg+xml' }); res.end(svg(fills[name])); return; }
+    const body = pages[u.pathname]?.();
+    res.writeHead(body ? 200 : 404, { 'content-type': 'text/html' }); res.end(body ?? '');
+  });
+  await new Promise((r) => g.listen(0, '127.0.0.1', r));
+  g.keepAliveTimeout = 120_000;
+  const gb = `http://127.0.0.1:${g.address().port}`;
+  const p = await connect({ prefix: 'fq-text-pic-' });
+  const pact = (steps) => p.call('act', { steps });
+  out = await p.call('open', { url: `${gb}/gallery` });
+  lacks('picture: nothing is said on the first listing of a page', out, 'picture now');
+  out = await pact([{ do: 'click', target: 'Next picture' }]);
+  has('picture: a large picture that shows something else after an action is said, by its alt text', out, '\n↳ picture now: "Laptop on the stand" (was "The stand alone")');
+  out = await pact([{ do: 'click', target: 'Next plain' }]);
+  has('picture: …by its file name when it has no alt text', out, '↳ picture now: "b.svg" (was "a.svg")');
+  out = await pact([{ do: 'click', target: 'Note' }]);
+  lacks('picture: nothing when no picture changed', out, 'picture now');
+  out = await pact([{ do: 'click', target: 'Next icon' }]);
+  lacks('picture: nothing for a small picture', out, 'picture now');
+  out = await pact([{ do: 'click', target: 'Next far' }]);
+  lacks('picture: nothing for a picture outside the screen', out, 'picture now');
+  out = await pact([{ do: 'click', target: 'Next slide' }]);
+  has('picture: a carousel that moved on is said', out, '↳ picture now: "Slide two" (was "Slide one")');
+  lacks('picture: …a slide its frame hides is not', out, 'Slide three');
+  out = await pact([{ do: 'click', target: 'Change three' }]);
+  check('picture: at most two in one short line', (out.match(/↳ picture now: /g) ?? []).length === 1 && (out.match(/\(was "/g) ?? []).length === 2, out);
+  out = await pact([{ do: 'scroll', value: 'down 300' }]);
+  lacks('picture: a page that scrolled shows the same pictures: nothing is said', out, 'picture now');
+  out = await pact([{ do: 'goto', value: `${gb}/gallery-b` }]);
+  lacks('picture: another page is not a changed picture', out, 'picture now');
+  await p.close();
+  g.close();
+}
 
 // ---------------------------------------------------------------- 6. FASTQA_FOLD=off: the 1.0.7 listing
 {

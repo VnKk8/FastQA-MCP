@@ -273,16 +273,21 @@ export async function movedAfter(st, capMs) {
         return e.tagName.toLowerCase() + (e.classList[0] ? '.' + e.classList[0].slice(0, 40) : '');
     };
     const scrolled = [];
+    /** the same, as numbers: what scrolled, and from where to where on each axis */
+    const moves = [];
     st.scrollers.forEach((e, i) => {
         const [l0, y0] = st.before.s[i];
         const [l1, y1] = now.s[i];
         const parts = [];
+        const rtl = getComputedStyle(e).direction === 'rtl';
         if (l0 !== l1)
-            parts.push(`scrollLeft ${l0} → ${l1}${getComputedStyle(e).direction === 'rtl' ? ' (right to left: scrollLeft is 0 at the start and goes negative)' : ''}`);
+            parts.push(`scrollLeft ${l0} → ${l1}${rtl ? ' (right to left: scrollLeft is 0 at the start and goes negative)' : ''}`);
         if (y0 !== y1)
             parts.push(`scrollTop ${y0} → ${y1}`);
-        if (parts.length)
+        if (parts.length) {
             scrolled.push(`${name(e)} ${parts.join(', ')}`);
+            moves.push({ name: name(e), ...(l0 !== l1 ? { x: [l0, l1] } : {}), ...(y0 !== y1 ? { y: [y0, y1] } : {}), ...(rtl ? { rtl } : {}) });
+        }
     });
     let box;
     for (let i = st.boxes.length - 1; i >= 0 && !scrolled.length; i--) {
@@ -302,7 +307,7 @@ export async function movedAfter(st, capMs) {
             box = `${name(st.kids[i - st.boxes.length])} (inside the element) changed its box: ${parts.join(', ')}`;
     }
     return {
-        scrolled, checked: st.scrollers.map(name), box, parents: st.boxes.length - 1, kids: st.kids.length, hasValue: !!st.valued,
+        scrolled, moves, checked: st.scrollers.map(name), box, parents: st.boxes.length - 1, kids: st.kids.length, hasValue: !!st.valued,
         value: st.before.v !== now.v ? [st.before.v, now.v] : undefined, gone: !st.el.isConnected, moving: same < 3, cut: st.cut,
     };
 }
@@ -338,4 +343,37 @@ export function movedLine(r, capMs) {
     if (r.cut)
         parts.push('the page around the frame was not checked (another origin)');
     return parts.join('; ');
+}
+/**
+ * The scroll step's value: a direction and how far, in the page's pixels ("down 600") or as a share of the screen
+ * ("up 50%"), half the screen when no distance is given; or "top" or "bottom", as far as the wheel goes.
+ */
+export function wheelAsked(value) {
+    const m = /^\s*(?:(top|bottom)|(up|down|left|right)(?:\s+(\d+(?:\.\d+)?)\s*(px|%)?)?)\s*$/i.exec(value || '');
+    if (!m)
+        throw new Error(`scroll needs "up", "down", "left" or "right", optionally with a distance ("down 600", "up 50%" of the screen), or "top" or "bottom"; got ${JSON.stringify(value ?? '')}`);
+    if (m[1]) {
+        const end = m[1].toLowerCase();
+        return { dir: end === 'top' ? 'up' : 'down', end, unit: 'px' };
+    }
+    return { dir: m[2].toLowerCase(), ...(m[3] !== undefined ? { n: Number(m[3]) } : {}), unit: m[4] === '%' ? '%' : 'px' };
+}
+/**
+ * The fact line of a scroll: what the wheel moved, from where to where ("scrolled 600px down by wheel: page y 0 → 600"),
+ * or, when no scroll position changed, the swipe's sentence for it, with a box that changed when one did.
+ */
+export function wheelLine(w, r, capMs) {
+    const what = w.end ? `to the ${w.end}` : `${w.px}px ${w.dir}`;
+    const extra = [r.moving ? `still moving ${capMs}ms after the step settled` : '', r.cut ? 'the page around the frame was not checked (another origin)' : ''].filter(Boolean);
+    if (r.moves.length) {
+        const who = (n) => (n === 'the page' ? 'page' : n === 'the page in the frame' ? 'page in the frame' : n);
+        const moved = r.moves.map((m) => `${who(m.name)} ${[m.x ? `x ${m.x[0]} → ${m.x[1]}${m.rtl ? ' (right to left)' : ''}` : '', m.y ? `y ${m.y[0]} → ${m.y[1]}` : ''].filter(Boolean).join(', ')}`);
+        // what the first of them moved along the wheel, when it is not what the wheel was turned (an end was reached)
+        const along = r.moves.map((m) => (w.dir === 'left' || w.dir === 'right' ? m.x : m.y)).find(Boolean);
+        const got = along ? Math.abs(along[1] - along[0]) : w.px;
+        const head = !w.end && Math.abs(got - w.px) > 1 ? `wheel turned ${w.px}px ${w.dir}, scrolled ${got}px` : `scrolled ${what} by wheel`;
+        return [`${head}: ${moved.join('; ')}`, ...extra].join('; ');
+    }
+    const turned = w.end ? `${w.dir} to the ${w.end}` : what;
+    return [`wheel turned ${turned}: nothing scrolled: the scroll positions are as before the scroll (checked ${r.checked.join(', ')})`, ...(r.box ? [r.box] : []), ...extra].join('; ');
 }

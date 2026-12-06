@@ -356,7 +356,7 @@ Every tool takes an optional `lane` ([parallel agents](#parallel-qa-agents)). **
 
 | Step kinds | |
 |---|---|
-| Actions | `goto` `back` `click` `dblclick` `rightclick` `hover` `swipe` `fill` `type` `press` `select` `check` `uncheck` `wait` `cookies` `upload` `dialog` |
+| Actions | `goto` `back` `click` `dblclick` `rightclick` `hover` `swipe` `scroll` `fill` `type` `press` `select` `check` `uncheck` `wait` `cookies` `upload` `dialog` |
 | Assertions | `expect_text` `expect_no_text` `expect_url` `expect_title` `expect_value` `expect_visible` `expect_hidden` `expect_enabled` `expect_disabled` `expect_count` `expect_request` (`"POST /api/orders"`, status `"2xx"`) `expect_no_errors` `expect_accessible` `expect_permission` (`"allowed"` / `"denied"`) |
 
 ```json
