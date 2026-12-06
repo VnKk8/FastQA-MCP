@@ -67,9 +67,7 @@ How to read this:
 
 ## Install
 
-Requires Node 20+. You need a browser, either one of:
-- `npx playwright install chromium`, or
-- an installed Google Chrome or Edge, which is picked up automatically.
+Requires Node 20+. The browser is Playwright's Chromium, and since 1.0.12 fastqa downloads it by itself when it is missing or older than this version runs (see [The bundled browser is fetched by fastqa](#the-bundled-browser-is-fetched-by-fastqa-1012)). `npx playwright install chromium` does the same by hand. When neither got it, an installed Google Chrome or Edge is used, and the result of `open` says so.
 
 fastqa is published on npm as `fastqa-mcp`, so MCP clients start it with `npx -y fastqa-mcp@latest`. There is no separate install step. `@latest` picks up new releases; pin a version (`fastqa-mcp@1.0.10`) for teams and CI. Check that it starts with `npx -y fastqa-mcp@latest --version`.
 
@@ -117,6 +115,18 @@ git clone https://github.com/VnKk8/FastQA-MCP.git && cd FastQA-MCP
 npm install && npm run build
 claude mcp add fastqa -- node /abs/path/FastQA-MCP/dist/index.js
 ```
+
+### The bundled browser is fetched by fastqa (1.0.12)
+
+Every Playwright version runs one revision of Chromium, kept in a folder all Playwright installs of the computer share. After an update of fastqa that revision was not there: the launch failed, and the session ran in the installed Chrome or Edge with no word about it, or did not start. Now:
+
+- **When:** once per server, after the client has listed the tools (and again at the first launch, in case no client listed them). fastqa reads Playwright's path of its Chromium and looks for the folder of this revision with its `INSTALLATION_COMPLETE` file: the headless shell for a headless server, the full Chromium for a headed one (`FASTQA_HEADED`). No request is made to look.
+- **What:** when it is missing, or only a lower revision is there, fastqa starts `node <playwright>/cli.js install chromium` as a child process: Playwright's own installer, run by the Node that runs the server, with no shell. Its output goes into a pipe, never to the MCP channel. Several servers that start together are safe (the installer locks the folder). The child ends with the server; a download that was cut off starts again with the next server.
+- **A session that needs the browser meanwhile** waits for the download, 45 s at most, and the first session in the downloaded browser says so once: `↳ browser: Playwright's Chromium 159 was not on this computer and was downloaded first (20s, once for this version)`, or `↳ browser: the Playwright Chromium on this computer was older; Chromium 159 was downloaded first (9s, once for this version)`.
+- **A session that runs in the installed Chrome or Edge** because Playwright's Chromium was not there says so on every `open`, with the reason: the download is still running (`… that is still being downloaded (52s so far). An open after every session is closed runs in it once it is there; a result can differ between the two`: the server closes its browser with the last session and starts one anew at the next `open`), it failed (`… its download failed (Error: connect ECONNREFUSED …). "npx playwright install chromium" gets it; …`, with the cause from the installer's output, not its last line), it is turned off, or the browser is there and did not start (`… that did not start (<the first line of its error>)`, a missing system library on Linux for one).
+- **No browser at all:** the error of `open` says what the download is doing: `Could not launch a browser. Playwright's Chromium is still being downloaded (45s so far): open again in a moment, or set FASTQA_CHROME.`
+- **Not done:** when `FASTQA_CHROME` or `FASTQA_CDP_URL` names the browser, with `FASTQA_BROWSER_INSTALL=off` (`0`, `false`, `no`), or with Playwright's `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD`. A download that failed is not tried again by the same server. The system libraries of Linux (`npx playwright install-deps chromium`, which needs root) are not installed.
+- **Not built:** a change to the downloaded browser under sessions that are open (a session would lose its cookies and storage in the middle of its work; the browser changes when the last session is closed), and a download that outlives the server (on Windows only a detached process does, and the installer's own child then opens a console window for the whole download).
 
 ## Tools
 
@@ -172,6 +182,7 @@ QA checks:
 - `expect_visible` says where the element is (1.0.12): `— on the screen`, `— 1240px below the screen: a person scrolls to see it` (above, left of, right of), or `— within the screen, with <div class="bar"> over its centre`. Visible means it has a box; whether a person sees it now took a screenshot to know. One evaluation on a pass; not said for an element of a frame.
 - A click on a choice that was chosen already says so (1.0.12): `↳ it was already selected before the click`, for a checked radio button (or its label), a selected option, tab or row. A page often does nothing then, and the next check would wait for a change that does not come.
 - `cookies` on a bot check page does not look for a banner (1.0.12): `cookies "reject" — not looked for: the page is a bot check page, not the site`. "No cookie banner found" read as the site's answer, and the wait for a banner was spent on a page that has none.
+- The browser is fetched by fastqa, and a session in another browser says so (1.0.12). See [The bundled browser is fetched by fastqa](#the-bundled-browser-is-fetched-by-fastqa-1012).
 - `fill` and `select` say when a pointer could not have got to the field (1.0.12). Both act through the page, not with the pointer, so they pass on a field under a dialog that does not hold it, under a layer, or in a box no scrolling brings onto the screen; a check that passes that way says nothing about what a person can do. The step does what was asked and adds one line: `↳ the pointer could not have reached it: it lies under the dialog "Privacy choices" (<div class="wall" role="dialog">), which takes a click there. The value was set without a click, through the page`, or `<div class="veil"> lies over it and takes a click there`, or `it stays outside the screen (360px below it), where no scrolling brings it`. Five points of the field are asked, so an icon over a part of it is no cover; its own label, an element around it and a layer that takes no pointer are none either. One evaluation before the act; a layer of the page over a frame is not seen from inside the frame.
 - A step that took the first of several matches says so on its line (1.0.12): `✓ click "Home" (the first of 2 matches)`, and what tells them apart when one is disabled: `✓ expect_enabled "From" (the first of 2 matches, enabled; e44 is disabled)`. One evaluation, only when there are several.
 - `type` without a target (1.0.12) types into the field that has focus, as a person does after a search dialog opens with the focus in its field: `✓ type "lamp" — into searchbox "Search", which has focus`. A field is an input that takes text, a text area or an editable element, also in a frame or a shadow root. While no field has the focus the step waits for one, up to one second (a dialog that moves the focus after it opens); then it fails and says where the focus is: `"type" without a target types into the field that has focus, and none has it now (the focus is on button "Search"): click the field first, or name it as the target`, or `… and no element has focus now: …`. With `within` a target is still needed. Exported as `await page.keyboard.type(…)`.
@@ -876,6 +887,7 @@ With `quality.mode: "discovery"` fastqa keeps a bounded graph of what it observe
 | `FASTQA_HEADED` | `false` | Shows the browser window. |
 | `FASTQA_CHROME` | – | The browser to use: the path of a Chrome/Chromium executable, or (1.0.12) the name of an installed one: `chrome`, `msedge`, `chrome-beta`. A site that checks for bots may let the installed Chrome on and not the bundled Chromium; a bot check page that stays says which one the session runs in. |
 | `FASTQA_CDP_URL` | – | Attaches to an already running Chrome (`--remote-debugging-port`). |
+| `FASTQA_BROWSER_INSTALL` | `on` | `off` (1.0.12): fastqa does not download Playwright's Chromium when it is missing or older. Then run `npx playwright install chromium` yourself, or the installed Chrome or Edge is used. |
 | `FASTQA_TIMEOUT_MS` | `5000` | Default step timeout. |
 | `FASTQA_VIEWPORT` | `1280x800` | Viewport size. |
 | `FASTQA_COOKIES` | `keep` | `accept` or `reject`: every `open` answers the cookie banner. `cookies` on `open` overrides it. |

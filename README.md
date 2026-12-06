@@ -154,7 +154,7 @@ Compared by default workflow, checked against `@playwright/mcp` 0.0.86 (its 25 t
 
 ## Quick start
 
-1. **Node.js 20+** and a browser: Chrome or Edge on your computer is enough, otherwise run `npx playwright install chromium` once.
+1. **Node.js 20+.** FastQA downloads the browser it runs by itself the first time it starts, and again when an update of FastQA needs a newer one ([Which browser](#which-browser)). There is nothing to install by hand.
 2. **Add FastQA to your MCP client.** The client starts it with this command:
 
    ```bash
@@ -251,7 +251,8 @@ They take the same `fastqa` entry as Claude Code's `.mcp.json` above, in their o
 <summary><b>Windows and troubleshooting</b></summary>
 
 - **It does not start:** run `npx -y fastqa-mcp@latest --version` in a terminal first. Some Windows clients need `"command": "cmd", "args": ["/c", "npx", "-y", "fastqa-mcp@latest"]`.
-- **"Could not launch a browser":** `npx playwright install chromium`, or set `FASTQA_CHROME` to your browser.
+- **"Could not launch a browser":** FastQA could not download its browser (no network, a proxy, a full disk) and found no Chrome or Edge. The message says why. Run `npx playwright install chromium` yourself, or set `FASTQA_CHROME` to your browser.
+- **The first `open` after an install or an update takes longer:** FastQA is downloading its browser (20 s on a fast line, once per version). The result says so.
 - **A public site stays on a bot check page, or its video does not play:** run the session in your installed Chrome with `"FASTQA_CHROME": "chrome"`. See [Which browser](#which-browser).
 - **The first start is slow:** the package downloads once; give the client a longer start timeout (see above), or install it in the project (`npm i -D fastqa-mcp`) and start `node node_modules/fastqa-mcp/dist/index.js`.
 - **The agent ignores the QA habits:** some clients do not show MCP server instructions to the model; paste the [agent guide](#a-qa-engineer-that-speaks-your-language) into `CLAUDE.md` or `AGENTS.md`.
@@ -395,11 +396,23 @@ Environment variables in the client's `env` / `environment` block. All optional.
 | `FASTQA_CAPTURE` | – | `off` forbids storing response bodies, whatever the config says. |
 | `FASTQA_STRUCTURED` | `false` | Also return machine-readable results (some clients then hide the text). |
 | `FASTQA_CHROME` | – | The browser to use: its path, or `chrome` / `msedge` for the installed one. |
+| `FASTQA_BROWSER_INSTALL` | `on` | `off`: FastQA never downloads Playwright's Chromium by itself. |
 | `FASTQA_CDP_URL` | – | Attach to a Chrome you started with `--remote-debugging-port=9222` (e.g. `http://127.0.0.1:9222`). One session only: lanes need contexts of their own. |
 
 ### Which browser
 
 By default FastQA runs Playwright's own Chromium. It is the same version on every computer and makes no calls of its own, so a result repeats on your machine, a colleague's and in CI. Keep it for your own app, for local and staging servers and for CI.
+
+**FastQA keeps that browser on your computer by itself.** Every FastQA version runs one exact Chromium (Chromium 159 today). When your MCP client connects, FastQA looks whether that one is there:
+
+- **It is missing** (a new computer), or **an older one is there** (you updated FastQA, for example through `fastqa-mcp@latest`): FastQA runs Playwright's own installer in the background. It is the same download as `npx playwright install chromium`: about 750 MB on disk, in the folder all Playwright installs share (`%LOCALAPPDATA%\ms-playwright`, `~/Library/Caches/ms-playwright` or `~/.cache/ms-playwright`). The installer also removes older versions that nothing on the computer uses any more.
+- **It is there:** nothing happens. The look costs no time and makes no request.
+
+The download starts when the client has listed FastQA's tools, so it is usually over before the agent opens its first page. A session that needs the browser sooner waits for it, 45 seconds at most, and its result says so once: `↳ browser: Playwright's Chromium 159 was not on this computer and was downloaded first (20s, once for this version)`.
+
+When the download is not over by then, or fails, the session runs in your installed Chrome or Edge, as it did before, and now every `open` says so and why: `↳ browser: the installed Chrome, not Playwright's Chromium 159: its download failed (Error: connect ECONNREFUSED …). "npx playwright install chromium" gets it; a result can differ between the two`. Once the download is over, close the sessions: the next `open` starts Playwright's Chromium.
+
+FastQA downloads nothing when you chose the browser yourself (`FASTQA_CHROME` or `FASTQA_CDP_URL`), or when you turn it off: `"FASTQA_BROWSER_INSTALL": "off"` in the `env` block (Playwright's own `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD` is respected too). Turn it off where a download is not wanted, such as a CI job with a browser already in its image, and run `npx playwright install chromium` as a step of your own there. On Linux the browser also needs system libraries; `npx playwright install-deps chromium` installs them and needs root, so FastQA does not run it.
 
 Switch to your installed Chrome when a public site treats the bundled browser differently:
 
@@ -532,15 +545,15 @@ A test case here is a small test of its own, not a single assertion: it says whe
 
 | Lanes | Wall time | Throughput |
 | ---: | ---: | ---: |
-| 1 | 11.2 s | 1.0× |
+| 1 | 11.3 s | 1.0× |
 | 2 | 6.2 s | **1.8×** |
 | 4 | 3.7 s | **3.0×** |
 
-**How to read the lanes table:** one "journey" is a complete small test: log in, add an item to the cart, switch the currency, with its checks. We ran the same 8 journeys three ways. With **1 lane**, one tester does all 8, one after the other: 11.2 s. With **2 lanes**, two testers do 4 each at the same time: 6.2 s. With **4 lanes**, four testers do 2 each: 3.7 s. "Throughput" is how much testing gets done per second compared with one lane, so 3.0× means the same work finished in about a third of the time.
+**How to read the lanes table:** one "journey" is a complete small test: log in, add an item to the cart, switch the currency, with its checks. We ran the same 8 journeys three ways. With **1 lane**, one tester does all 8, one after the other: 11.3 s. With **2 lanes**, two testers do 4 each at the same time: 6.2 s. With **4 lanes**, four testers do 2 each: 3.7 s. "Throughput" is how much testing gets done per second compared with one lane, so 3.0× means the same work finished in about a third of the time.
 
 It is not a perfect 4× with 4 lanes because the testers still share one computer and one browser. Most of a test's time is spent waiting for pages and the server, and lanes fill those waits with other testers' work. How much you gain depends on your site, your machine, and on your agent client actually sending the subagents' calls at the same time (some clients send one call at a time; then run one FastQA server per subagent instead).
 
-One small fixture on one machine (Ryzen 7 7800X3D, Windows 11, Node 24, Chromium 143 headless): not a promise for every site. The "2 calls instead of 10" of the demo above is the bundled demo shop's journey against `@playwright/mcp` 0.0.86 in the leanest sequence of its regular tools, multi-field fill included (`npm run bench`); a script through its `browser_run_code_unsafe` could take fewer. Journey times against earlier versions, long batches, method and raw samples: [reference](docs/REFERENCE.md#measured-performance).
+One small fixture on one machine (Ryzen 7 7800X3D, Windows 11, Node 24, Chromium 159 headless): not a promise for every site. The "2 calls instead of 10" of the demo above is the bundled demo shop's journey against `@playwright/mcp` 0.0.86 in the leanest sequence of its regular tools, multi-field fill included (`npm run bench`); a script through its `browser_run_code_unsafe` could take fewer. Journey times against earlier versions, long batches, method and raw samples: [reference](docs/REFERENCE.md#measured-performance).
 
 ## Credentials, safety and limits
 

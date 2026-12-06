@@ -3,7 +3,8 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import type { Browser } from 'playwright';
-import { Session, CLOSE_MAX_MS, launch, closeBrowser, within, playwright, shellReason, wantsFull, SeekError, type Diff, type Outside } from './session.js';
+import { Session, CLOSE_MAX_MS, launch, closeBrowser, within, playwright, shellReason, browserKind, fallbackReason, wantsFull, SeekError, type Diff, type Outside } from './session.js';
+import { install, fallbackLine, exePath } from './browsers.js';
 import type { SnapItem } from './snapshot.js';
 import { inArrivalOrder, LANE_NAME, DEFAULT_LANE, type Gate } from './ordering.js';
 import { STEP_KINDS, labelOf } from './runner.js';
@@ -229,7 +230,10 @@ server.registerTool('open', {
   const motionFact = await reducedMotionLine(session);
   // only when a touch session could not get the full Chromium (see launch): a carousel left between two cards is the browser's doing
   const why = shellReason(session.browser);
-  const shell = why ? `\n↳ browser: headless shell (${why}): a touch swipe can end without momentum or scroll snap, unlike in Chrome` : '';
+  const shell = (why ? `\n↳ browser: headless shell (${why}): a touch swipe can end without momentum or scroll snap, unlike in Chrome` : '')
+    // a session in the installed Chrome or Edge, because Playwright's Chromium was not there or did not start, says so
+    // on every open; that the server downloaded the browser first is said once
+    + (browserKind(session.browser) === 'bundled' ? install.news() : fallbackLine(browserKind(session.browser) ?? '', fallbackReason(session.browser), install.state, { version: install.version, now: Date.now() }));
   return text(session, `${page}${pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0)}${layout}${busy}${motionFact}${shell}${said}${happened}${second}${guardLine}${banner}\n(${Date.now() - t0}ms)${tag(lane)}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
 }, { opens: true }));
 
@@ -898,7 +902,9 @@ if (argv[0] === 'run') {
   let warmed = false;
   transport.send = async (message) => {
     await sendOut(message);
-    if (!warmed && Array.isArray((message as { result?: { tools?: unknown } }).result?.tools)) { warmed = true; setImmediate(() => { playwright().catch(() => undefined); }); }
+    // and with it loaded, the server looks whether the browser it runs is on this computer and fetches it when it is
+    // missing or older (browsers.ts): started here, the download is usually over before the first open asks for a browser
+    if (!warmed && Array.isArray((message as { result?: { tools?: unknown } }).result?.tools)) { warmed = true; setImmediate(() => { playwright().then(({ chromium }) => { install.ensure(exePath(chromium)); }).catch(() => undefined); }); }
   };
   // A failure in one lane's background work (a context that closes late, a page that crashes) must not end the process,
   // and with it every other lane: it is reported on stderr, sanitized and short.

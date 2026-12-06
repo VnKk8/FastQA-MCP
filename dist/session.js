@@ -8,6 +8,7 @@ import { probeInit, mergeProbes } from './probe.js';
 import { watchMotion } from './motion.js';
 import { oneLine } from './util/text.js';
 import { looksLikeSelector } from './util/selector.js';
+import { install, launchHint, exePath, HEADLESS, INSTALL_WAIT_MS } from './browsers.js';
 /** Containers that hold one record each: a table row, a list item, an article, a card. */
 const ROWS = 'tr,[role=row],li,[role=listitem],article,[role=article],[class*=card],[class*=Card]';
 /** Containers a text-based `within` can mean: a table row, a list item, a card, a section, a form, a dialog. */
@@ -2426,7 +2427,12 @@ export const browserKind = (b) => (b ? kinds.get(b) : undefined);
  * itself; undefined for anything else, which is taken as the path of a browser.
  */
 export const channelOf = (v) => (/^(chrome|msedge)(-(beta|dev|canary))?$/i.test((v ?? '').trim()) ? v.trim().toLowerCase() : undefined);
-const HEADLESS = !/^(1|true|yes)$/i.test(env.FASTQA_HEADED || '');
+/**
+ * Why a browser launch() started is the installed Chrome or Edge and not Playwright's Chromium: 'missing' (its file is
+ * not on this computer) or the first line of its error. Undefined for every browser that was asked for.
+ */
+const fallbacks = new WeakMap();
+export const fallbackReason = (b) => (b ? fallbacks.get(b) : undefined);
 /**
  * True when a session with this device gets the full Chromium (see launch): the device has a touch screen ("iPhone 13")
  * and fastqa starts a headless browser of its own choice. Every other session runs in the browser it always ran in.
@@ -2482,21 +2488,42 @@ export async function launch(full = false) {
     tries.push(bundled);
     tries.push({ channel: 'chrome' }); // installed Google Chrome
     tries.push({ channel: 'msedge' });
+    // Playwright's Chromium that is missing, or older than this Playwright runs, is fetched by the server itself
+    // (browsers.ts). A launch waits a bounded time for a download that is running, so the session runs in the browser
+    // every other computer runs; after that time it takes the installed one, and the open result says so.
+    const exe = exePath(chromium);
+    install.ensure(exe);
+    await install.wait(INSTALL_WAIT_MS);
     let last;
     let why = '';
-    for (const t of tries) {
+    let lack = '';
+    let asked = false;
+    for (let i = 0; i < tries.length; i++) {
+        const t = tries[i];
         try {
             const b = await chromium.launch({ headless, args, ...t });
             if (full && headless && t === bundled)
                 shells.set(b, why);
             kinds.set(b, t === custom ? (named ? named.replace(/-.*/, '') : 'custom') : t === bundled || t === fullChromium ? 'bundled' : String(t?.channel));
+            if (t !== custom && t !== bundled && t !== fullChromium && lack && !env.FASTQA_CHROME)
+                fallbacks.set(b, lack);
             return b;
         }
         catch (e) {
             last = e;
+            const gone = /Executable doesn't exist/.test(String(e));
             if (t === fullChromium)
-                why = /Executable doesn't exist/.test(String(e)) ? 'full Chromium is not installed' : 'full Chromium did not start';
+                why = gone ? 'full Chromium is not installed' : 'full Chromium did not start';
+            if (t === bundled) {
+                lack = gone ? 'missing' : String(e).split('\n')[0].replace(/^(Error: )?browserType\.launch: /, '').slice(0, 160);
+                // the file is not there although its folder looked complete: fetched now, once, and the bundled browser tried again
+                if (gone && !asked && install.state.state !== 'running' && install.ensure(exe, true).state === 'running') {
+                    asked = true;
+                    if ((await install.wait(INSTALL_WAIT_MS)).state === 'done')
+                        i--;
+                }
+            }
         }
     }
-    throw new Error(`Could not launch a browser. Run "npx playwright install chromium" or set FASTQA_CHROME. Last error: ${String(last).split('\n')[0]}`);
+    throw new Error(`Could not launch a browser. ${launchHint(install.state, Date.now())} Last error: ${String(last).split('\n')[0]}`);
 }
