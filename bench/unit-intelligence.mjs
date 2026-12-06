@@ -133,6 +133,7 @@ test('STUCK-LOADING: a spinner that came with the action outlives all its calls;
   const stuck = { requests: done, before: probe({ busy: [] }), probe: probe({ busy: ['f:9'] }), last: probe({ busy: ['f:9'] }) };
   assert.deepEqual(fx.stuckLoading(eff(stuck)), ['f:9']);
   assert.deepEqual(fx.stuckLoading(eff({ ...stuck, before: probe({ busy: ['f:9'] }) })), [], 'it was there before the action');
+  assert.deepEqual(fx.stuckLoading(eff({ ...stuck, before: probe({ busy: [], busyShown: ['f:9'] }) })), [], 'it was on the page, outside the screen, before the action brought it into view');
   assert.deepEqual(fx.stuckLoading(eff({ ...stuck, last: probe({ busy: [] }) })), [], 'it cleared');
   assert.deepEqual(fx.stuckLoading(eff({ ...stuck, requests: [{ ...done[0], status: undefined, endedMs: undefined }] })), [], 'a call is still pending: unknown, not stuck');
   assert.deepEqual(fx.stuckLoading(eff({ ...stuck, requests: [] })), [], 'no related call: not judged');

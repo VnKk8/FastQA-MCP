@@ -51,6 +51,35 @@ test('short values are not treated as secrets; page URLs keep ordinary query val
   assert.equal(r.pageUrl('https://shop.test/orders?tab=open&reset_token=CANARY-RESET-1234'), `https://shop.test/orders?tab=open&reset_token=${MASK}`);
   assert.equal(r.pageUrl('https://shop.test/account'), 'https://shop.test/account');
 });
+test('the name of a site is not a secret: a parameter that carries it never hides the address', () => {
+  const r = new Redactor();
+  assert.equal(r.pageUrl('https://www.shop.example/'), 'https://www.shop.example/');
+  // a statistics service is called with the site's own name as its public key
+  assert.equal(r.networkUrl('https://stats.test/v2/profile?apikey=shop.example&uuid=1'), `https://stats.test/v2/profile?apikey=${MASK}&uuid=…`);
+  assert.equal(r.pageUrl('https://www.shop.example/search?q=desk'), 'https://www.shop.example/search?q=desk');
+  assert.equal(r.text('goto "https://www.shop.example/" then link "shop.example"'), 'goto "https://www.shop.example/" then link "shop.example"');
+  // the same when the name comes before the page is seen: as a cookie domain with its dot, or as one label of the host
+  const late = new Redactor();
+  late.json({ cookieDomain: '.store.example', track: { sid: 'storename' } });
+  assert.equal(late.pageUrl('https://www.store.example/a'), 'https://www.store.example/a');
+  assert.equal(late.networkUrl('https://img.storename.test/logo.png'), 'https://img.storename.test/logo.png');
+  assert.equal(late.text('open https://www.store.example/a and https://img.storename.test/'), 'open https://www.store.example/a and https://img.storename.test/');
+  // a token is still learned and removed everywhere, and so is a name with dots that is no host seen
+  r.networkUrl('https://www.shop.example/api?token=CANARY-TOKEN-9f3k2&apikey=other.example');
+  assert.equal(r.text('x CANARY-TOKEN-9f3k2 and other.example'), `x ${MASK} and ${MASK}`);
+});
+test('a secret that is an address on the site, or a name with something after it, is hidden; the site\'s other addresses are not', () => {
+  const r = new Redactor();
+  r.pageUrl('https://shop.example/');
+  r.json({ reset_password_url: 'https://shop.example/reset/7f3a9c2e8b1d4f60', account: { secret: 'shop:7f3a9c2e8b1d' } });
+  assert.equal(r.pageUrl('https://shop.example/reset/7f3a9c2e8b1d4f60'), `https://shop.example${MASK}`);
+  assert.equal(r.text('then https://shop.example/products and shop:7f3a9c2e8b1d'), `then https://shop.example/products and ${MASK}`);
+  // the same address learned before the site was seen
+  const early = new Redactor();
+  early.json({ reset_password_url: 'https://shop.example/reset/7f3a9c2e8b1d4f60' });
+  assert.equal(early.pageUrl('https://shop.example/reset/7f3a9c2e8b1d4f60'), `https://shop.example${MASK}`);
+  assert.equal(early.text('see https://shop.example/products'), 'see https://shop.example/products');
+});
 
 // ------------------------------------------------------------------ config and presets
 test('defaults: observe, metadata only, no enforcement, legacy TLS without a config file', () => {
@@ -270,6 +299,8 @@ test('business rule: evaluated only with a captured body; otherwise recorded as 
 test('transport failures, aborts, exceptions and console errors', () => {
   const e = engine();
   e.onFailed(rec({ failure: 'net::ERR_CONNECTION_RESET' })); e.onFailed(rec({ failure: 'net::ERR_ABORTED', aborted: true }));
+  // the agent's own goto that did not reach the site is no finding about the site
+  e.onFailed(rec({ path: '/elsewhere', route: '/elsewhere', failure: 'net::ERR_NAME_NOT_RESOLVED', unreached: true }));
   const ev = (kind, data) => ({ eventId: 'E-1', sequence: 1, at: '', batchId: 'B-1', kind, data, action: { actionId: 'A-1', confidence: 'inferred', reason: '' } });
   e.onPageError(ev('page_error', { message: 'x is not defined at line 12' })); e.onPageError(ev('page_error', { message: 'x is not defined at line 99' }));
   e.onConsoleError(ev('console_error', { text: 'Failed to load resource: 500' })); e.onConsoleError(ev('console_error', { text: 'boom' }));

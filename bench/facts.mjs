@@ -80,6 +80,14 @@ out = await act([{ do: 'click', target: 'Show details' }, { do: 'click', target:
 lacks('buttons that do something, and same-page links, are not dead', out, 'DEAD-CLICK', 'no effect');
 out = await act([{ do: 'click', target: 'Does nothing' }]);
 has('a button that does nothing at all', out, /↳ no effect within \d+ms: no request, no page change/, /DEAD-CLICK .*click "Does nothing" had no visible effect/);
+// a beacon is no visible effect, so the click is still dead; but a request was sent, and the line never says otherwise
+out = await act([{ do: 'click', target: 'Send a beacon' }]);
+has('a button that only sends a beacon: still dead, and the line names what was sent', out,
+  /↳ no effect within \d+ms: no call to the site \(fetch, XHR\), no page change; 1 other request meanwhile \(\w+\)/, /DEAD-CLICK .*click "Send a beacon" had no visible effect/);
+lacks('…never "no request"', out, /no request, no page change/);
+// a click whose call could not be tied to it alone (an earlier call still in flight) sent a call: it is not dead
+out = await act([{ do: 'click', target: 'Load archive' }, { do: 'click', target: 'Send quietly' }]);
+lacks('a click whose own call another action\'s slow call made ambiguous is not dead', out, /DEAD-CLICK .*Send quietly/, 'no effect within');
 
 out = await open('/facts/images');
 has('an image that arrived but cannot be shown', out, /BROKEN-IMAGE .*\/img\/corrupt\.png/);

@@ -1,5 +1,5 @@
 import type { Browser, BrowserContext, Page, Locator, Frame, FrameLocator } from 'playwright';
-import { snapshotInPage, domSettleInPage, deepTextInPage, iframeInfoInPage, type SnapItem, type DomSettle } from './snapshot.js';
+import { snapshotInPage, domSettleInPage, deepTextInPage, iframeInfoInPage, type SnapItem, type DomSettle, type Picture } from './snapshot.js';
 import { loadConfig, type Config, type Mode } from './config.js';
 import { Observer } from './observation/observer.js';
 import { redactor as sharedRedactor, Redactor } from './privacy/redact.js';
@@ -8,9 +8,11 @@ import { madeDir, removeMadeDirs } from './upload.js';
 import { probeInit, mergeProbes, type ProbeData } from './probe.js';
 import { watchMotion } from './motion.js';
 import { oneLine } from './util/text.js';
+import { looksLikeSelector } from './util/selector.js';
 import type { PermissionCheck } from './permissions.js';
 
-export type Intent = 'click' | 'fill' | 'any';
+/** value: what expect_value reads, a field or a control with a state or a number (a checkbox, a switch, a progress bar) */
+export type Intent = 'click' | 'fill' | 'any' | 'value';
 /** the prefers-reduced-motion media feature a session emulates */
 export type Motion = 'reduce' | 'no-preference';
 
@@ -74,17 +76,26 @@ export interface LogEvent {
   rid?: string;
 }
 
-/** Something the browser did outside the page: a native dialog, a download, a file picker. */
-export interface SessionEvent { kind: 'dialog' | 'download' | 'picker'; type?: string; text: string }
+/**
+ * Something the browser did outside the page: a native dialog, a download, a file picker. `text` is the page's own words
+ * only; what fastqa did with a dialog is `handled`, kept apart so the two can never be read as one.
+ */
+export interface SessionEvent {
+  kind: 'dialog' | 'download' | 'picker'; type?: string; text: string;
+  /** a dialog: accepted or dismissed as a dialog step armed it, or dismissed because it was not the one the step expected */
+  handled?: 'accepted' | 'dismissed' | 'unexpected';
+}
 
 /** Thrown in strict locator mode when a target matches more than one element. */
 export class AmbiguousTargetError extends Error {}
 
 /** The match that was taken in place of the first one: its place among the matches, how many are in view, and the names. */
-export interface InView { i: number; inView: number; name: string; first: string }
+/** i: -1 when none is in view. off: none is, and the first lies outside the page's edges: `i` is the first a person reaches by scrolling. */
+export interface InView { i: number; inView: number; name: string; first: string; off?: true; /** the first lies outside because it is fixed above or left of the screen */ offFixed?: true }
 
 /** The line a step gets when its target matched several elements and the one in view was taken, not the first. */
 export function inViewLine(target: string, n: number, s: InView): string {
+  if (s.off) return `${JSON.stringify(target)} matches ${n} elements: took the first that scrolling brings into view (the first in the page lies outside ${s.offFixed ? "the screen's edges now, fixed to it" : 'its edges, where no scrolling shows it'})`;
   const q = (x: string) => JSON.stringify(oneLine(x, 40));
   const named = !!s.name && !!s.first && s.name !== s.first;
   return `${JSON.stringify(target)} matches ${n} elements: took ${named ? `${q(s.name)}, ` : ''}the ${s.inView === 1 ? 'only one' : `first of the ${s.inView}`} in view ` +
@@ -103,6 +114,25 @@ export class TargetResolutionError extends Error {
 
 /** Playwright's message for a selector it cannot parse (CSS, XPath, an unknown engine). */
 const INVALID_SELECTOR = /Unexpected token|while parsing|is not a valid|Unknown engine|Invalid selector|SyntaxError|Unsupported token|not a valid XPath/i;
+
+/**
+ * A selector Playwright cannot parse, as a final TargetResolutionError with the parser's reason in a few words; undefined
+ * for any other error. Such a selector never matches anything, so waiting for it and then saying "no element matches"
+ * (or, for expect_hidden, "hidden") would be a false answer. `where`: " in within", " in frame".
+ */
+export function invalidSelector(e: unknown, sel: string, where = ''): TargetResolutionError | undefined {
+  const msg = String((e as Error)?.message ?? e).split('\n')[0].replace(/^\w+\.\w+: /, '');
+  if (!INVALID_SELECTOR.test(msg)) return undefined;
+  const css = /Unexpected token "(.*?)" while parsing css selector/.exec(msg);
+  const engine = /Unknown engine "([^"]+)"/.exec(msg);
+  const own = /(?:InvalidSelectorError|SyntaxError): (.+?)(?: while parsing.*)?$/.exec(msg);
+  // a second css= inside a list ("css=.a, css=.b") is the usual slip: one prefix serves the whole list
+  const reason = css ? (css[1] ? `the CSS cannot be read at ${JSON.stringify(css[1])}${css[1] === '=' && /,\s*css=/.test(sel) ? ' (write css= once: css=.a, .b)' : ''}` : 'the CSS ends too early')
+    : /not a valid XPath/.test(msg) ? 'not a valid XPath expression'
+    : engine ? `unknown selector engine ${JSON.stringify(engine[1])}`
+    : own ? oneLine(own[1], 80).replace(/^./, (c) => c.toLowerCase()) : oneLine(msg, 80);
+  return new TargetResolutionError(`invalid selector${where} ${JSON.stringify(sel)}: ${reason}`);
+}
 /** The document went away while a lookup ran: a navigation, not an answer. */
 const TRANSIENT = /context was destroyed|navigat|Execution context|frame was detached|Frame was detached/i;
 
@@ -123,6 +153,96 @@ export function warnLegacyTls() {
 export const DEFAULT_TIMEOUT = Number(env.FASTQA_TIMEOUT_MS || 5000);
 /** A page listing folds the lines shown before only when there are at least this many: a smaller saving is not worth a fold line. */
 const FOLD_MIN = 5;
+/** Lines that an open dialog or a frame on top of the page may still take once a listing is cut at its limit. */
+const ON_TOP_LINES = 40;
+/** Lines of a list in a new order that a result gives; the rest is counted. */
+const ORDER_LINES = 20;
+/** Lines snapshot {seek} gives; the rest is counted. */
+const SEEK_LINES = 20;
+
+/** A seek that cannot be used (a pattern that is not valid): said to the caller, nothing is listed. */
+export class SeekError extends Error {}
+/**
+ * snapshot {seek}: /…/flags is a regular expression as written (g and y, which make a test depend on the one before,
+ * are left out); anything else is plain text, matched in any letter case, a run of white space as one space.
+ */
+function seekPattern(seek: string): { re?: string; flags?: string; text?: string } {
+  const m = /^\/(?!\/)([\s\S]+)\/([dgimsuyv]*)$/.exec(seek.trim());
+  if (m) {
+    const flags = m[2].replace(/[gy]/g, '');
+    try { new RegExp(m[1], flags); } catch (e) {
+      throw new SeekError(`seek ${JSON.stringify(seek)} is not a valid regular expression (${String((e as Error).message).replace(/^Invalid regular expression: /, '')}). Fix it, or write plain text without the surrounding slashes`);
+    }
+    return { re: m[1], flags };
+  }
+  const text = seek.replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!text) throw new SeekError('seek needs the text to look for, or a /regular expression/');
+  return { text };
+}
+/**
+ * Runs in the page (serialized), for one element or a list of them: for each, whether it lies where no scrolling by a
+ * person brings it onto the screen: wholly above the top of the page or wholly left of its left edge (a closed menu or
+ * drawer moved away by a transform or an offset, a bar kept above the page, a skip link), and how far its outer edge is
+ * from the page's (`by`, px). Playwright calls such an element visible, because it has a box.
+ * Not: a native field, which a page parks there and works through its label; an element in a scroller that is scrolled
+ * or can scroll and whose own box is on the page (a slide that was scrolled away comes back); a page that is not read
+ * left to right and top to bottom, where the page itself may scroll that way. A box fixed to the screen (position
+ * fixed, or inside such a box) does not move when the page scrolls: for it the screen's edges decide (`fixed`). The
+ * listing has the same test (snapshotInPage, `offPage`): each function runs serialized on its own.
+ */
+export function offPageInPage(x: Element | Element[]): Array<{ side: 'above' | 'left'; by: number; fixed?: true } | null> {
+  const root = document.documentElement; const body = document.body;
+  const plain = (e: Element | null) => { if (!e) return true; const c = getComputedStyle(e); return c.direction === 'ltr' && /^horizontal/.test(c.writingMode || 'horizontal-tb'); };
+  const flow = plain(root) && plain(body);
+  // the body's overflow is the viewport's while the root element has none of its own: the body is no scroller then
+  const rc = getComputedStyle(root);
+  const bodyScrolls = rc.overflowX !== 'visible' || rc.overflowY !== 'visible';
+  const up = (e: Element): Element | null => e.parentElement ?? ((e.getRootNode() as ShadowRoot).host ?? null);
+  // fixed to the screen: along its offset parents, one whose own is none (no style read for the others)
+  const pinned = (el: Element): boolean => {
+    let e: Element | null = el;
+    while (e && !(e instanceof HTMLElement)) e = up(e);
+    while (e && e !== body && e !== root) {
+      const op: Element | null = (e as HTMLElement).offsetParent;
+      if (!op) return getComputedStyle(e).position === 'fixed';
+      e = op;
+    }
+    return false;
+  };
+  // where the document begins: the top and left of its root boxes (a page that locks its scrolling while a drawer is
+  // open fixes its body, moved up by the scroll position: what lies above that position is still the page)
+  let origin: { top: number; left: number } | undefined;
+  const one = (el: Element): { side: 'above' | 'left'; by: number; fixed?: true } | null => {
+    const r = el.getBoundingClientRect();
+    if (r.bottom > 0 && r.right > 0) return null;
+    const fixed = pinned(el);
+    if (!origin) { const a = root.getBoundingClientRect(); const b = body ? body.getBoundingClientRect() : a; origin = { top: Math.min(a.top, b.top), left: Math.min(a.left, b.left) }; }
+    const dy = fixed ? 0 : -origin.top; const dx = fixed ? 0 : -origin.left;
+    const above = r.bottom + dy <= 0; const left = r.right + dx <= 0;
+    if ((!above && !left) || !flow || (!r.width && !r.height) || /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) return null;
+    for (let p = up(el); p && p !== root; p = up(p)) {
+      if (p === body && !bodyScrolls) continue;
+      const c = getComputedStyle(p);
+      if (c.overflowX === 'visible' && c.overflowY === 'visible') continue;
+      const b = p.getBoundingClientRect();
+      if (b.bottom - origin.top <= 0 || b.right - origin.left <= 0) continue; // the box that would show it lies outside as well
+      if (p.scrollTop || p.scrollLeft || p.scrollHeight > p.clientHeight + 1 || p.scrollWidth > p.clientWidth + 1) return null;
+    }
+    const f = fixed ? { fixed: true as const } : {};
+    return above ? { side: 'above', by: Math.round(-(r.top + dy)), ...f } : { side: 'left', by: Math.round(-(r.left + dx)), ...f };
+  };
+  return (Array.isArray(x) ? x : [x]).map(one);
+}
+
+/** What a listing of the screen leaves out: lines and frames outside the screen, and the headings they stand under. */
+export interface Outside { outside: number; frames: number; under: string[]; more: number; /** lines on the screen that are not listed */ cut?: number; /** frames on the screen that are not listed */ cutFrames?: number; /** what lies on top and was listed after that cut: "dialog", "frame" */ top?: string[] }
+/**
+ * A listing compared with the previous one of the same page. `pastOn`: lines of the previous listing whose elements are
+ * still shown, past the cut of this one. `past`: lines of the previous listing that the cut of this one may have left
+ * out (known by their text only: a frame's lines), not known to be gone. `back`: lines of this one whose elements lay
+ * past the cut of the previous one, not said to be new; they count as having stood.
+ */
+export interface Diff { added: string[]; removed: string[]; stood: boolean[]; order?: { from: number; to: number }; past?: number; pastOn?: number; back?: number }
 /** A snapshot line without its ref and indentation: what stays the same when a page repeats an element. */
 const lineKey = (l: string) => l.replace(/^\s*(e\d+ )?/, '');
 /** The colour of the boxes that cover masked elements in screenshots. Neutral on purpose: Playwright's default (#FF00FF) reads as a styling bug of the page. */
@@ -144,6 +264,19 @@ export class Session {
   page?: Page;
   /** last snapshot lines (for diffs) and ref -> selector hints (for stale refs + recording) */
   lastLines: string[] = [];
+  /** whether lastLines was cut at the line limit: what stood past it is not known */
+  lastCut = false;
+  /** per line of lastLines: listed after the cut, as part of what lies on top (a dialog, a frame over the screen) */
+  lastTop: boolean[] = [];
+  /** how many of lastLines are the page's own (not its frames'): the lines a later listing's `fate` speaks of */
+  lastMain = 0;
+  /** The listing the next one is compared with (open, act, snapshot of the page). */
+  remember(snap: { items: SnapItem[]; truncated: boolean; main?: number }) {
+    this.lastLines = snap.items.map((i) => i.line);
+    this.lastCut = snap.truncated;
+    this.lastTop = snap.items.map((i) => !!i.top);
+    this.lastMain = snap.main ?? 0;
+  }
   /** When this session opened its first page. Act results say the time since, so a time-boxed test can keep to its budget: the agent has no clock of its own. */
   firstOpenAt?: number;
   hints = new Map<string, { hint: string; code?: string; frame?: string[]; gen?: number; id?: Identity; dup?: number }>();
@@ -158,7 +291,7 @@ export class Session {
   /** start of the current act batch / flow run; expect_request and expect_no_errors look from here */
   mark = 0;
   /** the latest interactive action (click, fill, goto, …) that ran: what an action-scoped expect_request judges */
-  lastAction?: { id: string; startedMs: number; t: number };
+  lastAction?: { id: string; startedMs: number; t: number; label?: string };
   device?: string;
   /** prefers-reduced-motion asked for in this session (open motion); kept like device. Unset: the browser default */
   motion?: Motion;
@@ -174,6 +307,23 @@ export class Session {
       this.cpuSessions.set(page, s);
     }
     await (await s)?.send('Emulation.setCPUThrottlingRate', { rate: this.cpu ?? 1 }).catch(() => {});
+  }
+  /** the browser context fastqa made has a touch screen (a device such as "iPhone 13") */
+  touch = false;
+  private touchSessions = new WeakMap<Page, Promise<import('playwright').CDPSession | undefined>>();
+  /**
+   * Gives a touch session its touch screen back after a screenshot of more than the screen (the whole page, or an element
+   * larger than the screen). For such a capture Chromium lays the page out at the size of the image, and when it puts the
+   * screen back it leaves touch emulation off: the page reads no touch points and a fine pointer that hovers, swipes go
+   * by mouse, and loading the page again does not bring it back. Chromium has no capture of more than the screen that
+   * keeps it, so the page is told again at once, as Playwright told it when the context was made (one touch point); the
+   * screen size and scale are not changed. The DevTools session stays open: closing it turns touch emulation off again.
+   */
+  async keepTouch(page: Page) {
+    if (!this.touch) return;
+    let s = this.touchSessions.get(page);
+    if (!s) { s = page.context().newCDPSession(page).catch(() => undefined); this.touchSessions.set(page, s); }
+    await (await s)?.send('Emulation.setTouchEmulationEnabled', { enabled: true }).catch(() => {});
   }
   /** observation scope of the current browser context; kept after close so evidence stays readable */
   obs!: Observer;
@@ -233,11 +383,17 @@ export class Session {
     if (!this.context) {
       const [w, h] = (env.FASTQA_VIEWPORT || '1280x800').split('x').map(Number);
       const tls = { ignoreHTTPSErrors: this.cfg.browser.ignoreHTTPSErrors };
-      this.context = this.browser.contexts()[0] && env.FASTQA_CDP_URL
+      const reuse = !!this.browser.contexts()[0] && !!env.FASTQA_CDP_URL;
+      const profile = !reuse && this.device ? deviceProfile((await playwright()).devices, this.device) : undefined;
+      this.context = reuse
         ? this.browser.contexts()[0]
-        : await this.browser.newContext({ ...(this.device ? deviceProfile((await playwright()).devices, this.device) : { viewport: { width: w, height: h } }), ...tls, ...(this.motion ? { reducedMotion: this.motion } : {}) });
+        : await this.browser.newContext({ ...(profile ?? { viewport: { width: w, height: h } }), ...tls, ...(this.motion ? { reducedMotion: this.motion } : {}) });
+      this.touch = !reuse && !!profile?.hasTouch;
       this.context.setDefaultTimeout(DEFAULT_TIMEOUT);
+      // what a clean QA line covers is said once per session: a fresh context or another device does not say it again
+      const cleanSaid = !!this.obs?.quality.cleanExplained;
       this.obs = new Observer(this.cfg, this.redactor);
+      this.obs.quality.cleanExplained = cleanSaid;
       this.obs.environment.browser = `chromium ${this.browser.version()}${shellReason(this.browser) ? ' (headless shell)' : ''}`;
       if (this.device) this.obs.environment.device = this.device;
       for (const h of sessionHooks.created) h(this);
@@ -340,6 +496,7 @@ export class Session {
     on('request', (r: import('playwright').Request) => {
       if (foreign(r)) return;
       this.pending.add(r); this.inflight = this.pending.size; this.startedAt.set(r, Date.now()); this.starts++;
+      try { if (r.isNavigationRequest() && !r.frame().parentFrame()) this.docMethods.set(r.frame(), r.method()); } catch { /* no frame */ }
       this.loading.add(r); this.lastLoadAt = Date.now();
       const p = pageOf(r); if (p) this.obs.onRequest(p, r);
     });
@@ -431,12 +588,12 @@ export class Session {
         arm.consumed = true;
         if (arm.expect && !d.message().includes(arm.expect)) {
           arm.mismatch = text;
-          this.note({ kind: 'dialog', type: d.type(), text: `${text} (dismissed: not the expected dialog)` });
+          this.note({ kind: 'dialog', type: d.type(), text, handled: 'unexpected' });
           d.dismiss().catch(() => {});
           return;
         }
         // the prompt text is never written to the evidence
-        this.note({ kind: 'dialog', type: d.type(), text: `${text} (${arm.action === 'accept' ? 'accepted' : 'dismissed'} as armed)` });
+        this.note({ kind: 'dialog', type: d.type(), text, handled: arm.action === 'accept' ? 'accepted' : 'dismissed' });
         (arm.action === 'accept' ? d.accept(arm.promptText) : d.dismiss()).catch(() => {});
         return;
       }
@@ -463,7 +620,7 @@ export class Session {
       await (maxMs === undefined ? closing : within(closing, maxMs));
     }
     this.context = undefined; this.page = undefined; this.inflight = 0; this.pending.clear(); this.loading.clear();
-    this.lastLines = []; this.hints.clear(); this.consentAsked.clear(); this.events = []; this.leftTo = undefined;
+    this.lastLines = []; this.lastCut = false; this.lastTop = []; this.lastMain = 0; this.hints.clear(); this.consentAsked.clear(); this.events = []; this.leftTo = undefined;
     this.dialogArm = undefined; // an armed prompt answer lives no longer than its context
     await removeMadeDirs(this.madeDirs.splice(0));
   }
@@ -487,6 +644,10 @@ export class Session {
     this.browser = undefined;
     return closeBrowser(b, { maxMs: end - Date.now(), graceMs: o.graceMs });
   }
+
+  /** the method of the request that loaded each page's document (a goto does not reload a page a form submission made) */
+  private docMethods = new WeakMap<Frame, string>();
+  docMethod(page: Page): string | undefined { return this.docMethods.get(page.mainFrame()); }
 
   /** when each request started: whether it can be the effect of the action being settled */
   private startedAt = new WeakMap<object, number>();
@@ -590,11 +751,19 @@ export class Session {
     return `\n↳ busy page: the page changed for ${d.ms}ms without an 80 ms pause: ${what}. ${cost}${first ? ' on a slow device this work competes with scrolling and transitions' : ''}`;
   }
 
-  async snapshot(mode: 'interactive' | 'full' = 'interactive', root?: string, max = Number(env.FASTQA_MAX_LINES || 250)) {
+  /**
+   * The page as a listing. `o.screen` (the automatic listing of open and act): on a page that the cut shortens, also the
+   * lines on the screen now (`screen`), with the frames on the screen; a page that fits is listed as without it.
+   * `o.over`: the screen part is read for a page of more lines than this, and holds at most this many (`items` is still
+   * the page up to `max`, which a diff is made from).
+   */
+  async snapshot(mode: 'interactive' | 'full' = 'interactive', root?: string, max = Number(env.FASTQA_MAX_LINES || 250), o: { screen?: boolean; over?: number; mark?: boolean } = {}) {
     const page = this.page!;
+    // what lies on top of a long page (an open dialog, a frame over the middle of the screen) is listed after the cut too
+    let extra = root ? 0 : ON_TOP_LINES;
     let res: Awaited<ReturnType<typeof snapshotInPage>> | undefined;
     for (let i = 0; i < 3 && !res; i++) {
-      try { res = await page.evaluate(snapshotInPage, { mode, root, max, base: this.refBase }); }
+      try { res = await page.evaluate(snapshotInPage, { mode, root, max, base: this.refBase, extra, ...(o.mark && !root ? { mark: true } : {}), ...(o.screen && !root ? { screen: true, ...(o.over && o.over < max ? { screenOver: o.over } : {}) } : {}) }); }
       catch (e) { if (!/context was destroyed|navigat/i.test(String(e))) throw e; await page.waitForLoadState('domcontentloaded').catch(() => {}); }
     }
     if (!res) throw new Error('Page kept navigating; could not take a snapshot');
@@ -603,12 +772,90 @@ export class Session {
     const items: SnapItem[] = [...res.items];
     const texts: string[] = [...res.texts];
     let truncated = res.truncated;
+    const top: string[] = res.onTop ? ['dialog'] : [];
+    extra -= res.onTop ?? 0;
+    const screen = res.screen ? { ...res.screen, items: [...res.screen.items], frames: 0, cutFrames: 0, top: res.screen.top ? ['dialog'] : [] } : undefined;
+    // the lines a frame on top may still take in a screen's listing that has no room left (a dialog on top took some)
+    let screenExtra = ON_TOP_LINES - (res.screen?.top ?? 0);
+    const cap = o.over && o.over < max ? o.over : max;
     // iframes (same- and cross-origin): each visible frame gets its own indented block
     if (!root) {
+      /** the frame over the middle of the screen, looked up once the listing is cut (undefined: none) */
+      let onTop: string | undefined | null = null;
+      // top: a frame listed after the cut, as what lies on top: compared with the previous listing as itself (Session.diff)
+      const block = (into: SnapItem[], fr: { chain: string[]; label: string }, r: Awaited<ReturnType<typeof snapshotInPage>>, top = false, seen?: 0 | 1) => {
+        const indent = '  '.repeat(fr.chain.length);
+        const t = top ? { top: true as const } : seen !== undefined ? { seen } : {};
+        into.push({ line: `${'  '.repeat(fr.chain.length - 1)}frame ${JSON.stringify(fr.label)} [${fr.chain[fr.chain.length - 1]}]`, ...t });
+        for (const it of r.items) into.push({ ...it, line: indent + it.line, frame: fr.chain, ...t });
+      };
       for (const fr of await this.listFrames()) {
-        if (items.length >= max) { truncated = true; break; }
+        // the screen's listing: a frame on the screen, while there is room; one outside it is counted
+        let mine = -1; let onScreen = false;
+        if (screen) {
+          onScreen = await this.frameOnScreen(fr.frame);
+          if (onScreen) mine = cap - screen.items.length - 1;
+          else screen.frames++;
+        }
+        let budget = max - items.length;
+        const over = budget <= 0;
+        let listed = true;
+        if (over) {
+          truncated = true;
+          if (extra < 2) { if (!screen) break; listed = false; }
+          else {
+            if (onTop === null) onTop = await this.frameOnTop();
+            if (!onTop || fr.chain[0] !== onTop) { if (!screen) continue; listed = false; }
+            budget = extra - 1; // its own frame line is one of them
+          }
+        }
         try {
-          const r = await fr.frame.evaluate(snapshotInPage, { mode, max: max - items.length, base: this.refBase });
+          let got: Awaited<ReturnType<typeof snapshotInPage>> | undefined;
+          if (listed) {
+            const r = await fr.frame.evaluate(snapshotInPage, { mode, max: budget, base: this.refBase });
+            got = r;
+            this.refBase = Math.max(this.refBase, r.maxRef);
+            // after a cut listing a frame's lines are new when its element was not in the page then (a payment form that
+            // came in), and came back within the cut when it was. One evaluation, only then.
+            block(items, fr, r, over, o.mark && this.lastCut && !over && fr.chain.length === 1 ? await this.frameWas(fr.frame) : undefined);
+            for (const t of r.texts) if (texts.length < 400 && !texts.includes(t)) texts.push(t);
+            truncated ||= r.truncated;
+            if (over) { extra -= 1 + r.items.length; if (!top.includes('frame')) top.push('frame'); }
+            if (screen && mine >= 0 && mine === budget) { block(screen.items, fr, r, over); onScreen = false; }
+          }
+          if (screen && onScreen && mine > 0) {
+            const r = await fr.frame.evaluate(snapshotInPage, { mode, max: mine, base: this.refBase });
+            this.refBase = Math.max(this.refBase, r.maxRef);
+            block(screen.items, fr, r);
+          } else if (screen && onScreen) {
+            // no room left in the screen's listing (a screen that alone holds more lines): the frame that lies over its
+            // middle (a consent form) is still listed after the cut, as a dialog on top is; another frame is counted
+            if (onTop === null) onTop = await this.frameOnTop();
+            if (screenExtra >= 2 && onTop && fr.chain[0] === onTop) {
+              const r = got && over ? got : await fr.frame.evaluate(snapshotInPage, { mode, max: screenExtra - 1, base: this.refBase });
+              this.refBase = Math.max(this.refBase, r.maxRef);
+              block(screen.items, fr, r, true);
+              screenExtra -= 1 + r.items.length;
+              if (!screen.top.includes('frame')) screen.top.push('frame');
+            } else screen.cutFrames++;
+          }
+        } catch { /* frame navigated or detached mid-snapshot */ }
+      }
+    } else if (await page.evaluate((r) => { try { const el = document.querySelector(r); return !!el && (el.tagName === 'IFRAME' || !!el.querySelector('iframe')); } catch { return false; } }, root).catch(() => false)) {
+      // a root that is a frame or holds one (a consent form in a frame, in a box of the page): the frame's lines, as the
+      // listing of the whole page gives them. One look, and the frames only when the root holds one
+      const inRoot = new Map<string, boolean>();
+      for (const fr of await this.listFrames()) {
+        let yes = inRoot.get(fr.chain[0]);
+        if (yes === undefined) {
+          yes = await page.evaluate(({ r, sel }) => { try { const box = document.querySelector(r); const f = document.querySelector(sel); return !!box && !!f && (box === f || box.contains(f)); } catch { return false; } }, { r: root, sel: fr.chain[0] }).catch(() => false);
+          inRoot.set(fr.chain[0], yes);
+        }
+        if (!yes) continue;
+        const budget = max - items.length - 1;
+        if (budget <= 0) { truncated = true; break; }
+        try {
+          const r = await fr.frame.evaluate(snapshotInPage, { mode, max: budget, base: this.refBase });
           this.refBase = Math.max(this.refBase, r.maxRef);
           const indent = '  '.repeat(fr.chain.length);
           items.push({ line: `${'  '.repeat(fr.chain.length - 1)}frame ${JSON.stringify(fr.label)} [${fr.chain[fr.chain.length - 1]}]` });
@@ -618,8 +865,107 @@ export class Session {
         } catch { /* frame navigated or detached mid-snapshot */ }
       }
     }
-    for (const it of items) if (it.ref && it.hint) this.hints.set(it.ref, { hint: it.hint, code: it.code, frame: it.frame, gen: this.docGen, id: identityOf(it.line), ...(it.dup ? { dup: it.dup } : {}) });
-    return { items, truncated, url: res.url, title: res.title, page: res.page, texts, rootProblem: undefined as 'missing' | 'invalid' | undefined };
+    // a control without a role of its own has no role a replay could check it by: its identity is not recorded
+    for (const it of [...items, ...(screen?.items ?? [])]) if (it.ref && it.hint) this.hints.set(it.ref, { hint: it.hint, code: it.code, frame: it.frame, gen: this.docGen, id: it.plain ? undefined : identityOf(it.line), ...(it.dup ? { dup: it.dup } : {}) });
+    return { items, truncated, url: res.url, title: res.title, page: res.page, texts, top, screen, pics: res.pics, fate: res.fate, main: res.items.length, rootProblem: undefined as 'missing' | 'invalid' | undefined };
+  }
+
+  /** Whether a frame's element was in the page at the previous marked listing (1) or not (0); undefined: not known. */
+  private async frameWas(frame: Frame): Promise<0 | 1 | undefined> {
+    const el = await frame.frameElement().catch(() => undefined);
+    if (!el) return undefined;
+    try {
+      const had = await el.evaluate((e) => { const s = (window as any).__fq?.framesBefore as WeakSet<Node> | undefined; return s ? s.has(e) : undefined; });
+      return had === undefined ? undefined : had ? 1 : 0;
+    } catch { return undefined; } finally { await el.dispose().catch(() => {}); }
+  }
+
+  /** Whether a frame's element lies on the screen, at least in part. */
+  private async frameOnScreen(frame: Frame): Promise<boolean> {
+    const el = await frame.frameElement().catch(() => undefined);
+    const b = el ? await el.boundingBox().catch(() => null) : null;
+    await el?.dispose().catch(() => {});
+    const v = this.page?.viewportSize();
+    return !!b && !!v && b.x + b.width > 0 && b.y + b.height > 0 && b.x < v.width && b.y < v.height;
+  }
+
+  /**
+   * snapshot {seek}: only the lines whose text matches, over the whole page and its frames (or within root), as full
+   * mode would list them: at most `max` lines, every line counted. Lines are given refs and hints as a listing gives them.
+   */
+  async seek(seek: string, root?: string, max = SEEK_LINES) {
+    const pattern = seekPattern(seek);
+    const page = this.page!;
+    let res: Awaited<ReturnType<typeof snapshotInPage>> | undefined;
+    for (let i = 0; i < 3 && !res; i++) {
+      try { res = await page.evaluate(snapshotInPage, { mode: 'full' as const, root, max, base: this.refBase, seek: pattern }); }
+      catch (e) { if (!/context was destroyed|navigat/i.test(String(e))) throw e; await page.waitForLoadState('domcontentloaded').catch(() => {}); }
+    }
+    if (!res) throw new Error('Page kept navigating; could not take a snapshot');
+    if (res.rootProblem) return { items: [] as SnapItem[], searched: 0, matched: 0, given: 0, rootProblem: res.rootProblem };
+    this.refBase = Math.max(this.refBase, res.maxRef);
+    const items: SnapItem[] = [...res.items];
+    let searched = res.seek?.searched ?? 0; let matched = res.seek?.matched ?? 0; let given = items.length;
+    if (!root) {
+      for (const fr of await this.listFrames()) {
+        try {
+          const r = await fr.frame.evaluate(snapshotInPage, { mode: 'full' as const, max: Math.max(0, max - given), base: this.refBase, seek: pattern });
+          this.refBase = Math.max(this.refBase, r.maxRef);
+          searched += r.seek?.searched ?? 0; matched += r.seek?.matched ?? 0; given += r.items.length;
+          if (!r.items.length) continue;
+          items.push({ line: `${'  '.repeat(fr.chain.length - 1)}frame ${JSON.stringify(fr.label)} [${fr.chain[fr.chain.length - 1]}]` });
+          for (const it of r.items) items.push({ ...it, line: '  '.repeat(fr.chain.length) + it.line, frame: fr.chain });
+        } catch { /* frame navigated or detached mid-snapshot */ }
+      }
+    }
+    for (const it of items) if (it.ref && it.hint) this.hints.set(it.ref, { hint: it.hint, code: it.code, frame: it.frame, gen: this.docGen, id: it.plain ? undefined : identityOf(it.line) });
+    return { items, searched, matched, given, rootProblem: undefined as 'missing' | 'invalid' | undefined };
+  }
+
+  /** The large pictures on the screen at the latest listing of a page, to tell after an action that one shows something else. */
+  private lastPics?: { url: string; gen: number; pics: Picture[] };
+  /**
+   * "\n↳ picture now: "B" (was "A")" when, on the same page (same document), a large picture on the screen shows
+   * something else than at the previous listing: the picture now at the place of one before, by alt text, or by file
+   * name when the alt texts say nothing apart. At most two, on one line. `say`: false for a page's first listing (open,
+   * snapshot), which only remembers what is there. Always remembers the pictures given.
+   */
+  pictureLine(url: string, pics: Picture[] | undefined, say: boolean): string {
+    if (!pics) return '';
+    const page = url.split('#')[0];
+    const before = this.lastPics;
+    this.lastPics = { url: page, gen: this.docGen, pics };
+    if (!say || !before || before.url !== page || before.gen !== this.docGen) return '';
+    const area = (a: Picture, b: Picture) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+    const said: string[] = [];
+    for (const now of pics) {
+      if (said.length >= 2) break;
+      let was: Picture | undefined; let best = 0;
+      for (const b of before.pics) { const a = area(now, b); const share = a / (now.w * now.h + b.w * b.h - a); if (share > best) { best = share; was = b; } }
+      if (!was || best < 0.5 || (was.src === now.src && was.alt === now.alt)) continue;
+      // the alt texts when they tell the two apart, else the file names
+      const [n, w] = now.alt && now.alt !== was.alt ? [now.alt, was.alt || was.file] : [now.file, was.file];
+      if (!n || !w || n === w) continue;
+      said.push(`${JSON.stringify(n)} (was ${JSON.stringify(w)})`);
+    }
+    return said.length ? `\n↳ picture now: ${said.join(' · ')}` : '';
+  }
+
+  /**
+   * The frame element over the middle of the screen, as listFrames names it: a consent dialog in a frame lies on top of
+   * the page. One look in the page, only once a listing is cut.
+   */
+  private async frameOnTop(): Promise<string | undefined> {
+    const h = await this.page!.evaluateHandle(() => {
+      const x = innerWidth / 2; const y = innerHeight / 2;
+      let el: Element | null = document.elementFromPoint(x, y);
+      while (el?.shadowRoot) { const inner: Element | null = el.shadowRoot.elementFromPoint(x, y); if (!inner || inner === el) break; el = inner; }
+      return el?.tagName === 'IFRAME' ? el : null;
+    }).catch(() => undefined);
+    const el = h?.asElement();
+    const info = el ? await el.evaluate(iframeInfoInPage).catch(() => undefined) : undefined;
+    await h?.dispose().catch(() => {});
+    return info?.sel;
   }
 
   // ---- what the agent was shown and what the page said: per session, so every lane has its own history ----
@@ -642,15 +988,55 @@ export class Session {
    * lines are not worth a fold. `gone`: lines of the previous listing of this page that are no longer there; a folded
    * listing would otherwise hide that something disappeared.
    */
-  renderFolded(res: { items: SnapItem[]; truncated: boolean; url: string; title: string }, r: Redactor = sharedRedactor, gone: string[] = []): string {
+  renderFolded(res: { items: SnapItem[]; truncated: boolean; url: string; title: string; top?: string[]; outside?: Outside }, r: Redactor = sharedRedactor, gone: string[] = [], same?: Diff): string {
     const lines = res.items.map((i) => i.line);
-    const known = lines.map((l) => this.shownLines.has(lineKey(l)));
-    const n = known.filter(Boolean).length;
+    // On the same page (`same`: the diff against its previous listing) a line counts as listed before only when it was
+    // in that listing too: after a sort or a filter, items shown some calls ago come back, and the agent cannot know
+    // they are on the page now. A new page folds every line shown before in the session (its header and footer).
+    const known = lines.map((l, i) => this.shownLines.has(lineKey(l)) && (!same || same.stood[i]));
+    const order = same ? Session.orderLines(lines, same) : [];
+    const moved = (i: number) => !!same?.order && i >= same.order.from && i <= same.order.to;
+    const n = known.filter((k, i) => k && !moved(i)).length;
     this.noteShown(lines);
-    if (n < FOLD_MIN) return Session.render(res, r);
-    const fresh = [...lines.filter((_, i) => !known[i]), ...gone.slice(0, 20).map((l) => '- ' + l), ...(gone.length > 20 ? [`- … ${gone.length - 20} more lines are gone`] : [])];
+    if (n < FOLD_MIN) return Session.render(res, r) + (order.length ? '\norder changed since the previous listing of this page' : '');
+    const fresh = [...lines.filter((_, i) => !known[i] && !moved(i)), ...gone.slice(0, 20).map((l) => '- ' + l), ...(gone.length > 20 ? [`- … ${gone.length - 20} more lines are gone`] : []), ...order];
     return `url: ${r.pageUrl(res.url)}\ntitle: ${res.title}\n${fresh.length ? fresh.join('\n') + '\n' : ''}… ${n} lines as listed before in this session: target them by name; snapshot lists all`
-      + (res.truncated ? '\n… (truncated; use snapshot with root=<css> to scope)' : '');
+      + Session.cutLine(res);
+  }
+
+  /**
+   * A list whose lines stand in another order (a sort, a drag that reorders, a list that rotates): the span of the new
+   * listing from the first line that moved to the last, in its new order. "~": the line was there before; "+": it is new.
+   */
+  static orderLines(lines: string[], d: Diff): string[] {
+    if (!d.order) return [];
+    const { from, to } = d.order;
+    const span = lines.slice(from, to + 1);
+    return ['order changed, now:', ...span.slice(0, ORDER_LINES).map((l, i) => (d.stood[from + i] ? '~ ' : '+ ') + l),
+      ...(span.length > ORDER_LINES ? [`… ${span.length - ORDER_LINES} more in the new order: snapshot lists all`] : [])];
+  }
+
+  /**
+   * The line under a cut listing; it says when what lies on top of the page was listed after the cut. A listing of what is
+   * on the screen (`outside`) says instead how many lines lie outside it, under which headings, and how to reach them.
+   */
+  static cutLine(res: { truncated: boolean; top?: string[]; outside?: Outside }): string {
+    const o = res.outside;
+    if (o) {
+      const n = (k: number, w: string) => `${k} ${w}${k === 1 ? '' : 's'}`;
+      const fr = o.frames ? n(o.frames, 'frame') : '';
+      // a screen that alone holds more lines than the listing gives: the rest of it, then what lies outside it
+      const rest = [o.outside ? (fr ? n(o.outside, 'line') : String(o.outside)) : '', fr].filter(Boolean).join(' and ');
+      const here = [o.cut ? n(o.cut, 'more line') : '', o.cutFrames ? n(o.cutFrames, o.cut ? 'frame' : 'more frame') : ''].filter(Boolean).join(' and ');
+      const what = here ? `${here} on the screen${rest ? ` and ${rest} outside it` : ''}`
+        : `${n(o.outside, 'more line')}${fr ? ` and ${fr}` : ''} outside the screen`;
+      const under = o.under.length ? `, under ${o.under.map((h) => JSON.stringify(h)).join(', ')}${o.more ? ` (+${o.more} more)` : ''}` : '';
+      const top = o.top?.length ? `the ${o.top.join(' and ')} on top ${o.top.length > 1 ? 'are' : 'is'} listed; ` : '';
+      return `\n… ${what}${under}: ${top}snapshot {seek:"text"} finds one line; snapshot lists the page`;
+    }
+    if (!res.truncated) return '';
+    const top = res.top?.length ? `the ${res.top.join(' and ')} on top ${res.top.length > 1 ? 'are' : 'is'} listed; ` : '';
+    return `\n… (truncated; ${top}snapshot {seek:"text"} finds one line; root=<css> lists a part)`;
   }
 
   /**
@@ -671,7 +1057,10 @@ export class Session {
   }
 
   /** A closed session forgets what it showed: the next open starts a new history. */
-  private forgetShown() { this.shownLines.clear(); this.textSeen.clear(); this.lastTexts = undefined; }
+  private forgetShown() {
+    this.shownLines.clear(); this.textSeen.clear(); this.lastTexts = undefined;
+    if (this.obs) this.obs.quality.cleanExplained = false;
+  }
 
   /** Visible child frames with their selector chain from the top page (nested frames supported). */
   async listFrames(): Promise<Array<{ frame: Frame; chain: string[]; label: string }>> {
@@ -722,15 +1111,24 @@ export class Session {
    * TargetResolutionError instead of counting as hidden. A ref whose element was re-rendered counts the same control (its
    * recorded selector and role and name) in its place.
    */
-  async visibleCount(target: string, frame?: string | string[], within?: string): Promise<number> {
+  async visibleCount(target: string, frame?: string | string[], within?: string, seen?: { off: number }): Promise<number> {
     const page = this.page;
     if (!page || page.isClosed()) throw new TargetResolutionError('the page is closed');
     const t = target.trim();
+    if (seen) seen.off = 0;
     const count = async (loc: Locator) => {
-      try { return await loc.filter({ visible: true }).count(); }
+      // what has a box but lies outside the page's own edges, where no scrolling shows it, is not visible to a person
+      // (offPageInPage): counted apart, in `seen.off`. One evaluation, as the count was.
+      try {
+        const off = await loc.filter({ visible: true }).evaluateAll(offPageInPage);
+        const out = off.filter(Boolean).length;
+        if (seen && out) seen.off = out;
+        return off.length - out;
+      }
       catch (e) {
         const msg = String((e as Error)?.message ?? e).split('\n')[0].replace(/^locator\.\w+: /, '');
-        if (INVALID_SELECTOR.test(msg)) throw new TargetResolutionError(`invalid selector ${JSON.stringify(t)}: ${msg}`);
+        const bad = invalidSelector(e, t);
+        if (bad) throw bad;
         if (/closed/i.test(msg) && page.isClosed()) throw new TargetResolutionError('the page is closed');
         throw e; // a navigation in progress: the caller tries again
       }
@@ -754,12 +1152,14 @@ export class Session {
     for (const chain of scopes) {
       const sc = this.scope(chain);
       if (w) {
-        const n = await this.box(sc, w).loc.count().catch((e) => { if (INVALID_SELECTOR.test(String(e))) throw new TargetResolutionError(`invalid selector in within ${JSON.stringify(w)}`); return 0; });
+        const n = await this.box(sc, w).loc.count().catch((e) => { const bad = invalidSelector(e, w, ' in within'); if (bad) throw bad; return 0; });
         if (!n) continue;
         boxes += n;
       }
       const base = this.candidates(sc, t, 'any');
       for (let k = 0; k < base.length; k++) {
+        // a nearer form of a later loose strategy finds nothing that one does not: no lookup is spent on it here
+        if (base[k][2]?.narrower) continue;
         const loc = w ? this.inside(sc, Session.codePrefix(chain), w, t, 'any', k).loc : base[k][0];
         const n = await count(loc);
         if (n) return n;
@@ -807,37 +1207,59 @@ export class Session {
   logStart = 0;
 
   /** Visible text across the page, its open shadow roots and all visible iframes, tagged by frame chain. */
-  async deepTexts(): Promise<Array<{ chain: string[]; text: string }>> {
+  async deepTexts(lines = false): Promise<Array<{ chain: string[]; text: string }>> {
     const page = this.page!;
-    const out = [{ chain: [] as string[], text: await page.evaluate(deepTextInPage).catch(() => '') }];
-    for (const fr of await this.listFrames()) out.push({ chain: fr.chain, text: await fr.frame.evaluate(deepTextInPage).catch(() => '') });
+    // lines (a pattern with ^ or $): the text as the lines a person reads, a line break between blocks
+    const arg = lines ? { lines: true } : undefined;
+    const out = [{ chain: [] as string[], text: String(await page.evaluate(deepTextInPage, arg).catch(() => '')) }];
+    for (const fr of await this.listFrames()) out.push({ chain: fr.chain, text: String(await fr.frame.evaluate(deepTextInPage, arg).catch(() => '')) });
     return out;
   }
 
   /** Compact text: header + lines */
-  static render(res: { items: SnapItem[]; truncated: boolean; url: string; title: string; maxRef?: number }, r: Redactor = sharedRedactor) {
+  static render(res: { items: SnapItem[]; truncated: boolean; url: string; title: string; maxRef?: number; top?: string[]; outside?: Outside }, r: Redactor = sharedRedactor) {
     const lines = res.items.map((i) => i.line);
-    return `url: ${r.pageUrl(res.url)}\ntitle: ${res.title}\n` + lines.join('\n') + (res.truncated ? '\n… (truncated; use snapshot with root=<css> to scope)' : '');
+    return `url: ${r.pageUrl(res.url)}\ntitle: ${res.title}\n` + lines.join('\n') + Session.cutLine(res);
   }
 
-  /** Diff vs previous snapshot keyed by line content. */
-  diff(newLines: string[]) {
+  /**
+   * Diff vs previous snapshot keyed by line content: the k-th line with a text is the k-th line with that text before.
+   * stood: per new line, whether it was there before. order: when the lines that are there before and after stand in
+   * another order, the span of the new listing from the first of them that moved to the last.
+   */
+  diff(now: Array<Pick<SnapItem, 'line' | 'top' | 'seen'>>, cut: { before?: boolean; now?: boolean; fate?: Array<0 | 1 | 2> } = {}): Diff {
+    const newLines = now.map((i) => i.line);
     const strip = (l: string) => l.replace(/^e\d+ /, '');
-    const before = new Map<string, number>();
-    for (const l of this.lastLines) before.set(strip(l), (before.get(strip(l)) || 0) + 1);
-    const added: string[] = [];
-    for (const l of newLines) {
-      const k = strip(l); const n = before.get(k) || 0;
-      if (n > 0) before.set(k, n - 1); else added.push(l);
-    }
-    const after = new Map<string, number>();
-    for (const l of newLines) after.set(strip(l), (after.get(strip(l)) || 0) + 1);
-    const removed: string[] = [];
-    for (const l of this.lastLines) {
-      const k = strip(l); const n = after.get(k) || 0;
-      if (n > 0) after.set(k, n - 1); else removed.push(l);
-    }
-    return { added, removed };
+    const keys = (ls: string[]) => { const seen = new Map<string, number>(); return ls.map((l) => { const k = strip(l); const n = (seen.get(k) ?? 0) + 1; seen.set(k, n); return `${n}\u0000${k}`; }); };
+    const kb = keys(this.lastLines); const ka = keys(newLines);
+    const inB = new Set(kb); const inA = new Set(ka);
+    const stood = ka.map((k) => inB.has(k));
+    // A listing cut at its line limit says nothing of what lies past the cut. A menu that opens above the rows of a long
+    // page pushes its last rows past the cut, and they were said to be gone; when it closes they come back and were said
+    // to be new. So a line of the page whose element lay past the previous cut is not said to be new (`seen` 1), and one
+    // whose element is still shown past this cut is not said to be gone (`fate` 1): both are counted. What lies on top
+    // (a dialog, listed after the cut) is new or gone as itself. A frame's lines have no element known here: of a cut
+    // listing, those after the last line both listings hold are counted.
+    const fate = cut.fate && cut.fate.length === this.lastMain ? cut.fate : undefined;
+    let lastKept = -1; kb.forEach((k, i) => { if (inA.has(k) && !this.lastTop[i]) lastKept = i; });
+    let lastOld = -1; ka.forEach((k, i) => { if (inB.has(k) && !now[i].top) lastOld = i; });
+    const unknownNew = (i: number) => !!cut.before && !stood[i] && !now[i].top && (now[i].seen !== undefined ? now[i].seen === 1 : i > lastOld);
+    const gone = (i: number) => !inA.has(kb[i]);
+    const known = (i: number) => (fate && i < fate.length ? fate[i] : undefined);
+    const stillPast = (i: number) => gone(i) && known(i) === 1;
+    const unknownGone = (i: number) => !!cut.now && gone(i) && !this.lastTop[i] && known(i) === undefined && i > lastKept;
+    const added = newLines.filter((_, i) => !stood[i] && !unknownNew(i));
+    const removed = this.lastLines.filter((_, i) => gone(i) && !unknownGone(i) && !stillPast(i));
+    const past = this.lastLines.filter((_, i) => unknownGone(i)).length;
+    const pastOn = this.lastLines.filter((_, i) => stillPast(i)).length;
+    const back = newLines.filter((_, i) => unknownNew(i)).length;
+    // the lines on the page before and after: in their old order, and where each stands now
+    const was = kb.filter((k) => inA.has(k));
+    const at: number[] = [];
+    stood.forEach((s, i) => { if (s) at.push(i); });
+    let first = -1; let last = -1;
+    at.forEach((i, j) => { if (ka[i] !== was[j]) { if (first < 0) first = j; last = j; } });
+    return { added, removed, stood: stood.map((s, i) => s || unknownNew(i)), ...(first >= 0 ? { order: { from: at[first], to: at[last] } } : {}), ...(past ? { past } : {}), ...(pastOn ? { pastOn } : {}), ...(back ? { back } : {}) };
   }
 
   /**
@@ -849,7 +1271,7 @@ export class Session {
    *  - anything else         -> semantic: label / placeholder / role+name / text, chosen by intent
    */
   async resolve(target: string, intent: Intent, timeout = DEFAULT_TIMEOUT, frame?: string | string[], o: { within?: string; identity?: Identity } = {}):
-    Promise<{ loc: Locator; record: string; code: string; frame?: string[]; identity?: Identity; within?: string; warn?: string }> {
+    Promise<{ loc: Locator; record: string; code: string; frame?: string[]; identity?: Identity; within?: string; warn?: string; loose?: string; taken?: string; many?: Locator }> {
     const t = target.trim();
     const strict = this.strictNow ?? this.cfg?.strictLocators ?? false;
     const fr = (c?: string[]) => (c && c.length ? c : undefined);
@@ -859,7 +1281,8 @@ export class Session {
       if (within) {
         // a ref is exact, but `within` is still a hard limit: a ref outside the container is refused, never widened
         const box = this.box(this.scope(r.frame), within, undefined);
-        if (!(await box.loc.locator(`[data-fq="${t}"]`).count().catch(() => 0)) && !(await box.loc.and(this.page!.locator(`[data-fq="${t}"]`)).count().catch(() => 0))) {
+        const miss = (e: unknown) => this.lookupError(e, t, within);
+        if (!(await box.loc.locator(`[data-fq="${t}"]`).count().catch(miss)) && !(await box.loc.and(this.page!.locator(`[data-fq="${t}"]`)).count().catch(miss))) {
           throw new Error(`Not executed: ref ${t} is not inside ${JSON.stringify(within)}. Take a snapshot and use a ref from that container`);
         }
         return { ...r, within: box.record };
@@ -879,17 +1302,23 @@ export class Session {
     const guard = !raw && intent === 'click' && DESTRUCTIVE.test(t);
     let polls = 0;
     do {
+      let kinds: { v: Locator; n: number; chain: string[] } | undefined;
       // pass 1: exact matches in every scope; pass 2: fuzzy. So an exact button in an iframe beats loose text in the page.
       for (const exactPass of [true, false]) for (const chain of scopes) {
         const sc = this.scope(chain);
         const pre = Session.codePrefix(chain);
         const base = this.candidates(sc, t, intent);
         for (let k = 0; k < base.length; k++) {
-          if (/exact: true|getByTestId|page\.locator/.test(base[k][1]) !== exactPass) continue;
+          if (exactCand(base[k]) !== exactPass) continue;
+          // what the strategy that found it says of itself (an element name taken as the element)
+          const taken = base[k][2]?.note ? { taken: base[k][2]!.note } : {};
           const found = within ? this.inside(sc, pre, within, t, intent, k) : { loc: base[k][0], code: pre + base[k][1].slice(4), record: undefined };
           const v = found.loc.filter({ visible: true });
-          const n = await v.count().catch(() => 0);
+          const n = await v.count().catch((e) => this.lookupError(e, t, within, frame));
           if (!n) continue;
+          // A kind of control ("combobox") stands for the only one shown. Several are no match: another strategy may still
+          // find the target, and when none does the step is refused with them, at once (waiting would not name one).
+          if (n > 1 && base[k][2]?.only) { kinds ??= { v, n, chain }; continue; }
           // Strict mode never picks one of several matches: it reports the candidates and lets the caller choose a ref.
           if (n > 1 && strict) throw new AmbiguousTargetError(await this.describeAmbiguous(v, n, t, chain));
           if (n > 1 && guard) throw new AmbiguousTargetError(await this.describeAmbiguous(v, n, t, chain, within ? 'within' : 'guard'));
@@ -897,7 +1326,7 @@ export class Session {
           // row) is a different business entity each time: picking the first one can change the wrong record. Only then
           // is it refused; duplicates within one container (a responsive copy, a repeated link) keep the first match.
           // Costs one evaluation, and only when there are several matches.
-          if (n > 1 && !within && !raw && (intent === 'click' || intent === 'fill') && (await this.distinctContainers(v)) > 1) {
+          if (n > 1 && !within && !raw && intent !== 'any' && (await this.distinctContainers(v)) > 1) {
             throw new AmbiguousTargetError(await this.describeAmbiguous(v, n, t, chain, 'rows'));
           }
           if ((strict || guard) && !within && scopes.length > 1) {
@@ -917,6 +1346,8 @@ export class Session {
           // FQA-14: a step recorded in one of several rows (no stable row id), or a recorded role selector, that now finds
           // the control in different rows: which record it was is unknown, so nothing is clicked or filled.
           if (n > 1 && !within && (o.identity?.row || /^role=/.test(t)) && intent !== 'any' && (await this.distinctContainers(v)) > 1) {
+            // a role selector the agent wrote itself was never recorded: the candidates, with refs, as for any target
+            if (!o.identity?.row) throw new AmbiguousTargetError(await this.describeAmbiguous(v, n, t, chain, 'rows'));
             throw new AmbiguousTargetError(`Not executed: ${JSON.stringify(t)} matches ${n} elements in different rows or cards, and this step does not say which record it was recorded on. Re-record it with within (the row's text or selector) or a stable test id`);
           }
           if (o.identity) {
@@ -929,23 +1360,54 @@ export class Session {
           // (another slide of a carousel, an item far up a list, a field in a closed drawer) and another is in view, that
           // one is the target, and the step says so. A selector, or a step that carries a recorded identity, keeps the
           // first match. One evaluation, only when there are several matches.
-          const seen = n > 1 && !raw && !o.identity ? await this.firstInView(v) : undefined;
+          let seen = n > 1 && !raw && !o.identity ? await this.firstInView(v) : undefined;
+          // none in view, and the first lies outside the page's edges (the copy of a link in a closed drawer): the first a
+          // person reaches by scrolling is the target. One more evaluation, only then.
+          if (seen && seen.i < 0) {
+            const offs = await v.evaluateAll(offPageInPage).catch(() => [] as ReturnType<typeof offPageInPage>);
+            const j = offs[0] ? offs.findIndex((x) => x === null) : -1;
+            seen = j > 0 ? { ...seen, i: j, off: true, ...(offs[0]?.fixed ? { offFixed: true as const } : {}) } : undefined;
+          }
+          // found only by a loose strategy (a name or text that merely contains the target, in any letter case): what was
+          // taken is said, since it may not be what was meant ("EN" finds "Open chat"). One evaluation, only then.
+          const loose = exactPass ? undefined : (l: Locator) => l.evaluate(nameInPage).catch(() => 'an element');
           if (seen) {
             const loc = v.nth(seen.i);
             // the exported code counts all matches of the strategy, hidden ones too
             const at = (await found.loc.count().catch(() => n)) === n ? seen.i
               : await loc.evaluate((el, all) => all.indexOf(el), await found.loc.elementHandles()).catch(() => seen.i);
-            return { loc, record: t, code: `${found.code}.nth(${at})`, frame: fr(chain), ...(found.record ? { within: found.record } : {}), warn: inViewLine(t, n, seen) };
+            return { loc, record: t, code: `${found.code}.nth(${at})`, frame: fr(chain), ...(found.record ? { within: found.record } : {}), warn: inViewLine(t, n, seen), ...(loose ? { loose: await loose(loc) } : {}), ...taken };
           }
           const code = !raw ? `${found.code}.first()` : found.code;
-          return { loc: v.first(), record: t, code, frame: fr(chain), ...(found.record ? { within: found.record } : {}), ...(o.identity ? { identity: o.identity } : {}) };
+          // many: all matches, when there are several (expect_visible looks at the others when the first lies outside the page)
+          return { loc: v.first(), record: t, code, frame: fr(chain), ...(found.record ? { within: found.record } : {}), ...(o.identity ? { identity: o.identity } : {}), ...(loose ? { loose: await loose(v.first()) } : {}), ...taken, ...(n > 1 ? { many: v } : {}) };
         }
       }
+      if (kinds) throw new AmbiguousTargetError(await this.describeAmbiguous(kinds.v, kinds.n, t, kinds.chain, 'kind'));
       await sleep(100);
       if (++polls % 5 === 0 && !Array.isArray(frame) && !wHint) scopes = await this.scopesFor(frame); // frames may appear late
     } while (Date.now() < deadline);
-    if (within) throw new Error(`No visible element matches "${t}" within ${JSON.stringify(within)}${frame ? ` in frame "${frame}"` : ''} (the container limits the search; it is never widened)`);
-    throw new Error(`No visible element matches "${t}"${frame ? ` in frame "${frame}"` : ''} (tried ${intent === 'fill' ? 'label, placeholder, textbox' : 'role+name, label, text'} in page, shadow DOM and iframes)`);
+    if (within) throw new Error(`No visible element matches "${t}" within ${JSON.stringify(within)}${frame ? ` in frame "${frame}"` : ''} (${await this.withinRead(within, t, intent, frame)}; the container limits the search, it is never widened)`);
+    throw new Error(`No visible element matches "${t}"${frame ? ` in frame "${frame}"` : ''} (tried ${intent === 'fill' ? 'label, placeholder, textbox' : intent === 'value' ? 'label, placeholder, role+name' : 'role+name, label, text'} in page, shadow DOM and iframes)`);
+  }
+
+  /**
+   * A lookup that threw. A selector that cannot be parsed fails the step at once, named as the target, the within or the
+   * frame it is; anything else counts as no match yet (a navigation in progress), as before. Only on this error path is
+   * each part tried on its own, once.
+   */
+  private async lookupError(e: unknown, t: string, within?: string, frame?: string | string[]): Promise<number> {
+    const first = invalidSelector(e, t);
+    if (!first) return 0;
+    const parts: Array<[string, string]> = [];
+    if (RAW_SELECTOR.test(t)) parts.push([t, '']);
+    if (within && RAW_SELECTOR.test(within)) parts.push([within, ' in within']);
+    if (typeof frame === 'string') parts.push([frame, ' in frame']);
+    for (const [sel, where] of parts) {
+      const bad = await this.page!.locator(sel.replace(/^css=/, '')).count().then(() => undefined, (x) => invalidSelector(x, sel, where));
+      if (bad) throw bad;
+    }
+    throw first;
   }
 
   /**
@@ -1027,11 +1489,84 @@ export class Session {
     };
   }
 
+  /**
+   * Shown elements of the page whose name holds `text` only in a label, an alt text or a title, not in shown text: a
+   * picture link named by its image's alt text, a button named by aria-label. At most two, with their refs, as
+   * `link "The Milkmaid" (e222)`. Only for an expect_text that failed.
+   */
+  async namedOnly(text: string): Promise<string[]> {
+    return this.page!.evaluate((t) => {
+      const norm = (s: unknown) => String(s ?? '').replace(/\s+/g, ' ').trim();
+      const want = norm(t);
+      const kind = (el: Element) => {
+        const role = el.getAttribute('role');
+        if (role) return role;
+        const tag = el.tagName.toLowerCase();
+        return tag === 'a' ? 'link' : tag === 'button' ? 'button' : tag === 'img' ? 'img' : tag;
+      };
+      const out: string[] = []; const hosts = new Set<Element>();
+      for (const el of Array.from(document.querySelectorAll('[aria-label],img[alt],[title]'))) {
+        const name = norm(el.getAttribute('aria-label') || el.getAttribute('alt') || el.getAttribute('title'));
+        if (!name.includes(want)) continue;
+        const host = el.closest('a[href],button,[role=button],[role=link],[role=tab],[role=menuitem]') || el;
+        const r = host.getBoundingClientRect();
+        if (hosts.has(host) || !r.width || !r.height || getComputedStyle(host).visibility === 'hidden') continue;
+        if (norm((host as HTMLElement).innerText).includes(want)) continue; // shown as text after all
+        hosts.add(host);
+        const ref = host.getAttribute('data-fq');
+        out.push(`${kind(host)} ${JSON.stringify(name.slice(0, 60))}${ref ? ` (${ref})` : ''}`);
+        if (out.length === 2) break;
+      }
+      return out;
+    }, text);
+  }
+
+  /**
+   * A `within` that is the name of an element that marks a part of the page ("header", "nav", "footer", a custom element
+   * name), when no row, card or section shows that word: `css=<name>`, the element. Read as the text, it named no
+   * container, and the step failed with "no visible element matches" inside the page's own header. Undefined when it is
+   * read as text, as before. A count or two, only for such a word.
+   */
+  async withinElement(within: string, frame?: string | string[]): Promise<string | undefined> {
+    if (!ELEMENT_NAME.test(within) || !(within.includes('-') || STRUCTURAL.has(within))) return undefined;
+    let found = 0;
+    for (const chain of await this.scopesFor(frame).catch(() => [] as string[][])) {
+      const sc = this.scope(chain);
+      if (await this.box(sc, within).loc.filter({ visible: true }).count().catch(() => 0)) return undefined;
+      found += await sc.locator(within).filter({ visible: true }).count().catch(() => 0);
+    }
+    return found ? `css=${within}` : undefined;
+  }
+
+  /**
+   * How a `within` was read, for a target that was not found in it: the containers it named, and how many visible
+   * matches of the target lie outside them. Only on that failure path.
+   */
+  private async withinRead(within: string, t: string, intent: Intent, frame?: string | string[]): Promise<string> {
+    const scopes = await this.scopesFor(frame).catch(() => [[]] as string[][]);
+    let boxes = 0; let outside = 0;
+    for (const chain of scopes) {
+      const sc = this.scope(chain);
+      boxes += await this.box(sc, within).loc.filter({ visible: true }).count().catch(() => 0);
+      if (!outside) {
+        for (const [loc] of this.candidates(sc, t, intent)) {
+          outside = await loc.filter({ visible: true }).count().catch(() => 0);
+          if (outside) break;
+        }
+      }
+    }
+    const read = /^e\d+$/.test(within) ? `read as the element ${within}${boxes ? '' : ', which is not shown now'}`
+      : /^testid=/.test(within) || RAW_SELECTOR.test(within) ? `read as a selector: ${boxes ? `${boxes} shown` : 'nothing shown matches it'}`
+        : `read as the row, card or section that shows that text: ${boxes ? `${boxes} shown` : 'nothing shows that text'}`;
+    return `${read}${outside ? `; ${outside} visible match${outside === 1 ? '' : 'es'} outside it` : ''}`;
+  }
+
   /** The texts of the containers a `within` names, per frame (expect_text without a target). Empty: no such container. */
-  async withinTexts(within: string, frame?: string | string[]): Promise<Array<{ chain: string[]; text: string }>> {
+  async withinTexts(within: string, frame?: string | string[], lines = false): Promise<Array<{ chain: string[]; text: string }>> {
     const out: Array<{ chain: string[]; text: string }> = [];
     for (const chain of await this.scopesFor(frame)) {
-      const texts = await this.box(this.scope(chain), within).loc.allInnerTexts().catch(() => [] as string[]);
+      // read as the whole page is read (deepTextInPage): a line in pieces is one text, two blocks never one word
+      const texts = await this.box(this.scope(chain), within).loc.evaluateAll(deepTextInPage, lines ? { lines: true } : undefined).then((x) => x as string[]).catch((e) => { const bad = invalidSelector(e, within, ' in within'); if (bad) throw bad; return [] as string[]; });
       for (const text of texts) out.push({ chain, text });
     }
     return out;
@@ -1071,7 +1606,7 @@ export class Session {
    *  - anything else       -> the visible element, resolved like a click target
    */
   async resolveUpload(target: string | undefined, timeout = DEFAULT_TIMEOUT, frame?: string | string[]):
-    Promise<{ loc: Locator; record?: string; code: string; frame?: string[]; input: boolean }> {
+    Promise<{ loc: Locator; record?: string; code: string; frame?: string[]; input: boolean; loose?: string }> {
     const isInput = (loc: Locator) => loc.evaluate((el: any) => (el.tagName === 'INPUT' && el.type === 'file') || el.control?.type === 'file').catch(() => false);
     const t = target?.trim();
     const fr = (c: string[]) => (c.length ? c : undefined);
@@ -1134,7 +1669,7 @@ export class Session {
         const r = await this.resolve(t, 'click', Math.min(300, Math.max(1, deadline - Date.now())), frame);
         return { ...r, input: await isInput(r.loc) };
       } catch (e) {
-        if (e instanceof AmbiguousTargetError || Date.now() >= deadline) throw e;
+        if (e instanceof AmbiguousTargetError || (e instanceof TargetResolutionError && !e.retry) || Date.now() >= deadline) throw e;
       }
     }
   }
@@ -1145,7 +1680,7 @@ export class Session {
    */
   /**
    * Among several visible matches, the first one a person has in view, when the first match is out of view. Undefined
-   * when the first match is in view or none is: then the first match stays the target.
+   * when the first match is in view; `i` -1 when none is (the caller then looks whether the first lies outside the page).
    * In view: the centre of the element is inside the viewport and inside every parent that cuts its content off (a
    * scroller, a clipping box), or the element is what is painted at its centre. The second test keeps an element that a
    * clipping parent does not cut off at all (an absolutely placed menu) from being taken for hidden.
@@ -1179,7 +1714,7 @@ export class Session {
       const some = els.slice(0, 200);
       if (!some.length || inView(some[0])) return undefined;
       const seen = some.map((el, i) => (inView(el) ? i : -1)).filter((i) => i > 0);
-      return seen.length ? { i: seen[0], inView: seen.length, name: name(some[seen[0]]), first: name(some[0]) } : undefined;
+      return seen.length ? { i: seen[0], inView: seen.length, name: name(some[seen[0]]), first: name(some[0]) } : { i: -1, inView: 0, name: '', first: name(some[0]) };
     }).catch(() => undefined);
   }
 
@@ -1192,7 +1727,7 @@ export class Session {
     }, ROWS).catch(() => 0);
   }
 
-  private async describeAmbiguous(v: Locator, n: number, t: string, chain: string[], mode: 'strict' | 'guard' | 'within' | 'rows' = 'strict'): Promise<string> {
+  private async describeAmbiguous(v: Locator, n: number, t: string, chain: string[], mode: 'strict' | 'guard' | 'within' | 'rows' | 'kind' = 'strict'): Promise<string> {
     let items: Array<{ ref: string; role: string; text: string; near: string; hint: string }> = [];
     try {
       items = await v.evaluateAll((els, base) => {
@@ -1225,24 +1760,47 @@ export class Session {
     const more = n > items.length ? ` | … ${n - items.length} more` : '';
     if (mode === 'guard') return `Not executed: "${t}" matches ${n} elements and fastqa does not guess the target of a destructive action. Use within or a ref: ${list}${more}`;
     if (mode === 'rows') return `Not executed: "${t}" matches ${n} elements in different rows or cards, and fastqa does not guess which record to change. Use within or a ref: ${list}${more}`;
+    if (mode === 'kind') return `Not executed: "${t}" is a kind of control, and ${n} are shown: fastqa does not guess which one. Use its name or a ref: ${list}${more}`;
     if (mode === 'within') return `Not executed: "${t}" still matches ${n} elements inside the container. Use a narrower within or a ref: ${list}${more}`;
     return `"${t}" matches ${n} elements and strict mode will not pick one. Use a ref: ${list}${more}`;
   }
 
-  private candidates(sc: Page | FrameLocator | Locator, t: string, intent: Intent): Array<[Locator, string]> {
+  /**
+   * The strategies a target is looked up by, in order: [locator, its code, exact (counts in the first pass; by default
+   * read from the code), note (said on the step's line when this strategy found it)]. Three forms besides a name are
+   * understood, each told from the target's text alone, so an ordinary target gets the same strategies as before and no
+   * extra lookup: a regular expression (/…/flags), a line copied from the listing (button "Products"), and one lowercase
+   * word that is an element name (main, some-widget) or a kind of control (combobox), taken as that element, or as the
+   * only control of that kind shown, only when nothing has it as its exact name.
+   */
+  private candidates(sc: Page | FrameLocator | Locator, t: string, intent: Intent): Cand[] {
     if (/^testid=/.test(t)) { const id = t.slice(7); return [[sc.getByTestId(id), `page.getByTestId(${JSON.stringify(id)})`]]; }
     if (/^(css=|xpath=|role=|text=|#|\[|\.|\/\/)/.test(t)) {
       const sel = t.replace(/^css=/, '');
       return [[sc.locator(sel), `page.locator(${JSON.stringify(sel)})`]];
     }
+    const re = regexTarget(t);
+    if (re) return regexCandidates(sc, re, intent);
     const s = JSON.stringify(t);
-    const c: Array<[Locator, string]> = [];
-    if (intent === 'fill') {
+    const c: Cand[] = [];
+    const line = listingLine(t);
+    const VALUE_ROLES = ['checkbox', 'radio', 'switch', 'progressbar', 'meter', 'slider', 'spinbutton'] as const;
+    if (intent === 'fill' || intent === 'value') {
       c.push(
         [sc.getByLabel(t, { exact: true }), `page.getByLabel(${s}, { exact: true })`],
         [sc.getByPlaceholder(t, { exact: true }), `page.getByPlaceholder(${s}, { exact: true })`],
         [sc.getByRole('textbox', { name: t, exact: true }), `page.getByRole('textbox', { name: ${s}, exact: true })`],
         [sc.getByRole('combobox', { name: t, exact: true }), `page.getByRole('combobox', { name: ${s}, exact: true })`],
+      );
+      // a control whose value is a state or a number, named by its text or label (a switch "Night mode", a progress bar)
+      if (intent === 'value') for (const r of VALUE_ROLES) c.push([sc.getByRole(r, { name: t, exact: true }), `page.getByRole('${r}', { name: ${s}, exact: true })`]);
+      if (line) c.push(this.lineCandidate(sc, line));
+      if (KIND_WORDS.has(t)) c.push(kindCandidate(sc, t));
+      // loose, the nearest first: the whole label in another letter case ("email" is "Email", not "Confirm email")
+      const { whole, W } = nearPatterns(t);
+      c.push(
+        [sc.getByLabel(whole), `page.getByLabel(${W})`, NEARER],
+        [sc.getByPlaceholder(whole), `page.getByPlaceholder(${W})`, NEARER],
         [sc.getByLabel(t), `page.getByLabel(${s})`],
         [sc.getByPlaceholder(t), `page.getByPlaceholder(${s})`],
       );
@@ -1254,10 +1812,38 @@ export class Session {
       // the snapshot names a control by its title before its text (<button title="Lift hours">Lift closed</button>), and
       // the accessible name is the text: the name the snapshot shows must find it too
       c.push([sc.getByTitle(t, { exact: true }), `page.getByTitle(${s}, { exact: true })`]);
+      // a line copied from the listing, then an element name: after every exact match of the whole target, before any loose one
+      if (line) c.push(this.lineCandidate(sc, line));
+      if (ELEMENT_NAME.test(t) && (t.includes('-') || STRUCTURAL.has(t))) {
+        c.push([sc.locator(t), `page.locator(${s})`, { exact: true, note: `taken as the <${t}> element: nothing has that name` }]);
+      }
+      if (KIND_WORDS.has(t)) c.push(kindCandidate(sc, t));
+      // Loose matches, the nearest first, so that a name which only contains the target is the last resort: the whole
+      // name or text in another letter case ("White" is the option the page shows as "White" and holds as "white", not
+      // the button "Add Whiteboard to basket"), then a name that has the target as a word, then one that has it anywhere.
+      const { whole, W, word, D } = nearPatterns(t);
+      for (const [re, code] of [[whole, W], [word, D]] as const) {
+        for (const r of ['button', 'link'] as const) c.push([sc.getByRole(r, { name: re }), `page.getByRole('${r}', { name: ${code} })`, NEARER]);
+        c.push([sc.getByText(re), `page.getByText(${code})`, NEARER]);
+      }
       for (const r of ['button', 'link'] as const) c.push([sc.getByRole(r, { name: t }), `page.getByRole('${r}', { name: ${s} })`]);
       c.push([sc.getByText(t), `page.getByText(${s})`]);
     }
     return c;
+  }
+
+  /** A listing line's control: by role and exact name (a name the listing cut with "…" by its start), or by its text. */
+  private lineCandidate(sc: Page | FrameLocator | Locator, l: { role: string; name: string }): Cand {
+    const q = JSON.stringify;
+    const clipped = l.name.endsWith('…');
+    const name = clipped ? l.name.slice(0, -1) : l.name;
+    const ex = clipped ? '' : ', exact: true';
+    const h = /^h([1-6])$/.exec(l.role);
+    if (h) return [sc.getByRole('heading', { name, level: Number(h[1]), exact: !clipped }), `page.getByRole('heading', { name: ${q(name)}, level: ${h[1]}${ex} })`];
+    if (l.role === 'file') return [sc.getByLabel(name, { exact: !clipped }).and(this.page!.locator('input[type=file]')), `page.getByLabel(${q(name)}${clipped ? '' : ', { exact: true }'}).and(page.locator("input[type=file]"))`];
+    if (LINE_ROLES.has(l.role)) return [sc.getByRole(l.role as any, { name, exact: !clipped }), `page.getByRole('${l.role}', { name: ${q(name)}${ex} })`];
+    // a status, an alert, a dialog or a control without a role of its own is listed with its text
+    return [sc.getByText(name, { exact: !clipped }), `page.getByText(${q(name)}${clipped ? '' : ', { exact: true }'})`];
   }
 
   /**
@@ -1298,6 +1884,82 @@ export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Targets written as Playwright selectors (raw), as opposed to the text of a control (semantic). */
 const RAW_SELECTOR = /^(testid=|css=|xpath=|role=|text=|#|\[|\.|\/\/)/;
+
+/**
+ * A lookup strategy: locator, its code, and, when the code alone does not say it, whether it is exact; a note for the
+ * step's line; `only`: the strategy counts when it finds one visible element, never one of several; `narrower`: see NEARER.
+ */
+type Cand = [Locator, string, { exact?: boolean; note?: string; only?: boolean; narrower?: boolean }?];
+/** A loose strategy that is a nearer form of a later one (the whole name, the target as a word): what it finds, the later one finds too. */
+const NEARER = { exact: false, narrower: true } as const;
+/** Whether a strategy counts as an exact match (the first pass of Session.resolve). */
+const exactCand = (c: Cand) => c[2]?.exact ?? /exact: true|getByTestId|page\.locator/.test(c[1]);
+
+/**
+ * A plain target as two patterns in any letter case, for the loose strategies: the whole name or text (`whole`), and the
+ * target as a word, not as a part of a longer one (`word`); `W` and `D` are the two as written in exported code. White
+ * space in the target stands for any white space.
+ */
+function nearPatterns(t: string): { whole: RegExp; W: string; word: RegExp; D: string } {
+  const body = t.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+  const whole = new RegExp(`^\\s*${body}\\s*$`, 'i');
+  // \b where the target begins and ends with an ASCII letter or digit: it means the same there and reads well in an
+  // exported spec; otherwise "no letter or digit of any script beside it" (\b knows only ASCII letters)
+  const s = t.trim();
+  const word = /^[A-Za-z0-9]/.test(s) && /[A-Za-z0-9]$/.test(s) ? new RegExp(`\\b${body}\\b`, 'i') : new RegExp(`(?<![\\p{L}\\p{N}])${body}(?![\\p{L}\\p{N}])`, 'iu');
+  return { whole, W: String(whole), word, D: String(word) };
+}
+
+/**
+ * A target written as a regular expression, /…/flags (// starts XPath). Undefined for any other target. A pattern that
+ * is not valid is a final error: it can never match, and waiting for it would end in a false "not found".
+ */
+function regexTarget(t: string): RegExp | undefined {
+  const m = /^\/(?!\/)([\s\S]+)\/([dgimsuyv]*)$/.exec(t);
+  if (!m) return undefined;
+  try { return new RegExp(m[1], m[2].replace(/[gy]/g, '')); }
+  catch (e) {
+    throw new TargetResolutionError(`target ${JSON.stringify(t)} is not a valid regular expression (${String((e as Error).message).replace(/^Invalid regular expression: /, '')}). Fix it, or write the text without the surrounding slashes`);
+  }
+}
+/** A regular expression matched against the same names and texts a plain target is matched against; every one counts as asked for. */
+function regexCandidates(sc: Page | FrameLocator | Locator, re: RegExp, intent: Intent): Cand[] {
+  const r = String(re); const c: Cand[] = []; const ex = { exact: true };
+  const role = (x: string) => c.push([sc.getByRole(x as any, { name: re }), `page.getByRole('${x}', { name: ${r} })`, ex]);
+  if (intent === 'fill' || intent === 'value') {
+    c.push([sc.getByLabel(re), `page.getByLabel(${r})`, ex], [sc.getByPlaceholder(re), `page.getByPlaceholder(${r})`, ex]);
+    for (const x of ['textbox', 'combobox', ...(intent === 'value' ? ['checkbox', 'radio', 'switch', 'progressbar', 'meter', 'slider', 'spinbutton'] : [])]) role(x);
+  } else {
+    for (const x of ['button', 'link', 'tab', 'menuitem', 'checkbox', 'radio', 'switch', 'option', 'combobox']) role(x);
+    c.push([sc.getByLabel(re), `page.getByLabel(${r})`, ex], [sc.getByText(re), `page.getByText(${r})`, ex], [sc.getByTitle(re), `page.getByTitle(${r})`, ex]);
+  }
+  return c;
+}
+/** Roles a listing line can name that a role locator finds by name. */
+const LINE_ROLES = new Set(['button', 'link', 'textbox', 'searchbox', 'checkbox', 'radio', 'switch', 'combobox', 'listbox', 'option', 'slider', 'spinbutton', 'tab', 'menuitem', 'heading']);
+/**
+ * A role the listing names, written alone as the target ("combobox", for a control that has no name to give): the only
+ * control of that kind shown, taken when nothing has the word as its exact name. Several of the kind are never guessed.
+ */
+const KIND_WORDS = new Set([...LINE_ROLES].filter((r) => r !== 'heading'));
+const kindCandidate = (sc: Page | FrameLocator | Locator, role: string): Cand =>
+  [sc.getByRole(role as any), `page.getByRole('${role}')`, { exact: true, only: true, note: `taken as the only ${role} shown: nothing has that name` }];
+/** Words the listing begins a line with besides those roles: a heading level, a message, a file input. */
+const LINE_WORDS = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'status', 'alert', 'dialog', 'file']);
+/**
+ * A line copied from the listing: `button "Products"`, also with its ref in front (`e12 button "Products"`) and what
+ * the listing prints after the name (`[expanded]`, `="value"`). The first word must be one the listing uses: a role, or
+ * the tag a control without a role of its own is listed by. Undefined for any other target.
+ */
+function listingLine(t: string): { role: string; name: string } | undefined {
+  const m = /^(?:e\d+\s+)?([a-z][a-z0-9]*(?:-[a-z0-9]+)*)\s+"((?:[^"\\]|\\.)+)"(?:\s[\s\S]*)?$/.exec(t);
+  if (!m || !(LINE_ROLES.has(m[1]) || LINE_WORDS.has(m[1]) || looksLikeSelector(m[1]))) return undefined;
+  try { return { role: m[1], name: JSON.parse(`"${m[2]}"`) }; } catch { return undefined; }
+}
+/** One lowercase word that can be an element name. */
+const ELEMENT_NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+/** Element names that mark a part of the page, taken as the element when nothing has the word as its name. Custom element names (with a hyphen) are too. */
+const STRUCTURAL = new Set(['main', 'nav', 'header', 'footer', 'aside', 'section', 'article', 'form', 'table', 'dialog', 'body', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
 /** Roles a role locator understands (the snapshot's own "file" is not one). */
 const ARIA_ROLES = new Set(['button', 'link', 'textbox', 'searchbox', 'checkbox', 'radio', 'switch', 'combobox', 'listbox', 'option', 'slider', 'spinbutton', 'tab', 'menuitem', 'heading', 'dialog']);
 /** A recorded selector that only says where an element was (nth-of-type path), not what it is. */
@@ -1320,6 +1982,32 @@ function rowAnchorInPage(el: Element, rows: string): { row: boolean; anchor?: st
   // generated ids (React useId, framework counters) change between renders
   if (id && id.length <= 80 && !/^[:«]|^(ember|mui-|react-|radix-|headlessui-)/i.test(id)) { const sel = `#${CSS.escape(id)}`; if (one(sel)) return { row: true, anchor: sel }; }
   return { row: true };
+}
+
+/**
+ * Runs in the page (serialized): an element as the snapshot names it, its role and name, for the line that says what a
+ * loose match took (button "Open chat"). Never a field's value: its label or placeholder.
+ */
+function nameInPage(el: Element): string {
+  const e = el as any;
+  const tag = el.tagName.toLowerCase();
+  const type = String(e.type || '').toLowerCase();
+  const pressable = tag === 'input' && /^(button|submit|reset|image)$/.test(type);
+  const implicit: Record<string, string> = { a: el.hasAttribute('href') ? 'link' : '', button: 'button', summary: 'button', select: 'combobox', textarea: 'textbox', option: 'option', progress: 'progressbar', meter: 'meter', img: 'img', h1: 'heading', h2: 'heading', h3: 'heading', h4: 'heading', h5: 'heading', h6: 'heading' };
+  const role = el.getAttribute('role') || (tag === 'input' ? (/^(checkbox|radio)$/.test(type) ? type : pressable ? 'button' : type === 'range' ? 'slider' : type === 'number' ? 'spinbutton' : 'textbox') : implicit[tag]) || 'text';
+  const by = (el.getAttribute('aria-labelledby') || '').split(/\s+/).map((id) => el.ownerDocument.getElementById(id)?.textContent || '').join(' ').trim();
+  const field = /^(input|textarea|select)$/.test(tag) && !pressable;
+  // text in the flat tree: a label that comes through a slot (<button><slot></slot></button>) is not in innerText
+  const flat = (n: Node): string => {
+    if (n.nodeType === 3) return n.textContent || '';
+    if (n.nodeType !== 1 || /^(SCRIPT|STYLE|TEMPLATE)$/.test((n as Element).tagName)) return '';
+    const x = n as Element; const slot = x.tagName === 'SLOT' ? (x as HTMLSlotElement).assignedNodes() : [];
+    return Array.from(x.shadowRoot ? x.shadowRoot.childNodes : slot.length ? slot : x.childNodes, flat).join('');
+  };
+  const text = field || pressable ? '' : e.innerText || flat(el);
+  const name = el.getAttribute('aria-label') || by || (field ? e.labels?.[0]?.textContent || el.getAttribute('placeholder') : pressable ? e.value : text) || el.getAttribute('title') || el.getAttribute('alt') || '';
+  const n = String(name).replace(/\s+/g, ' ').trim();
+  return `${role} ${JSON.stringify(n.length > 40 ? n.slice(0, 39) + '…' : n)}`;
 }
 
 /** The number in a request id ("R-12" -> 12): ids are given in the order requests start. */
@@ -1396,6 +2084,15 @@ const shells = new WeakMap<Browser, string>();
 /** Why a browser for touch sessions is the headless shell ("full Chromium is not installed"); undefined for every other browser. */
 export const shellReason = (b?: Browser): string | undefined => (b ? shells.get(b) : undefined);
 
+/** What launch() started: 'bundled' (Playwright's Chromium), 'chrome', 'msedge', 'custom' (a path) or 'cdp'. */
+const kinds = new WeakMap<Browser, string>();
+export const browserKind = (b?: Browser): string | undefined => (b ? kinds.get(b) : undefined);
+/**
+ * FASTQA_CHROME as the name of an installed browser ("chrome", "msedge", "chrome-beta"…), which Playwright finds by
+ * itself; undefined for anything else, which is taken as the path of a browser.
+ */
+export const channelOf = (v?: string): string | undefined => (/^(chrome|msedge)(-(beta|dev|canary))?$/i.test((v ?? '').trim()) ? v!.trim().toLowerCase() : undefined);
+
 const HEADLESS = !/^(1|true|yes)$/i.test(env.FASTQA_HEADED || '');
 /**
  * True when a session with this device gets the full Chromium (see launch): the device has a touch screen ("iPhone 13")
@@ -1434,11 +2131,13 @@ export const FULL_QUIET = [
 
 export async function launch(full = false): Promise<Browser> {
   const { chromium } = await playwright();
-  if (env.FASTQA_CDP_URL) return chromium.connectOverCDP(env.FASTQA_CDP_URL);
+  if (env.FASTQA_CDP_URL) { const b = await chromium.connectOverCDP(env.FASTQA_CDP_URL); kinds.set(b, 'cdp'); return b; }
   const headless = HEADLESS;
   const args = ['--disable-dev-shm-usage', '--no-first-run', '--disable-extensions'];
   const tries: Array<Parameters<typeof chromium.launch>[0]> = [];
-  if (env.FASTQA_CHROME) tries.push({ executablePath: env.FASTQA_CHROME });
+  const named = channelOf(env.FASTQA_CHROME);
+  const custom = named ? { channel: named } : { executablePath: env.FASTQA_CHROME };
+  if (env.FASTQA_CHROME) tries.push(custom);
   const fullChromium = { channel: 'chromium', args: [...args, ...FULL_QUIET] };
   if (full && headless) tries.push(fullChromium);
   const bundled = {}; // headless: the shell (all that "playwright install --only-shell" installs); headed: the full Chromium
@@ -1450,6 +2149,7 @@ export async function launch(full = false): Promise<Browser> {
     try {
       const b = await chromium.launch({ headless, args, ...t });
       if (full && headless && t === bundled) shells.set(b, why);
+      kinds.set(b, t === custom ? (named ? named.replace(/-.*/, '') : 'custom') : t === bundled || t === fullChromium ? 'bundled' : String(t?.channel));
       return b;
     } catch (e) {
       last = e;

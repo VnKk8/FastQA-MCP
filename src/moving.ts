@@ -1,5 +1,5 @@
 /**
- * The click family (click, dblclick, hover, check, uncheck) on a control that may never hold still.
+ * The click family (click, dblclick, rightclick, hover, check, uncheck) on a control that may never hold still.
  *
  * Playwright acts on an element once it holds still for two frames. A control that an endless animation keeps moving (a
  * call-to-action that bobs, pulses, turns or shakes) never does, yet a person clicks it without trouble. That is a limit
@@ -31,24 +31,99 @@
  * Self-contained on purpose: exported specs carry this function's source verbatim (fq.act), so a spec acts on a moving
  * control exactly as fastqa replay does. No imports, no outside helpers.
  */
-export async function pointerAct(target: any, kind: string, timeout: number): Promise<{ moving?: { px: number; endless: boolean } }> {
+export async function pointerAct(target: any, kind: string, timeout: number): Promise<{ moving?: { px: number; endless: boolean }; over?: { how: string; what: string; label?: string; by?: string } }> {
   /** the smallest area (px, each direction) all watched boxes must share: under it, rounding the point to whole pixels
    *  and the frames between two samples leave no margin */
   const SPOT = 4;
   const t0 = Date.now();
   const left = () => Math.max(0, timeout - (Date.now() - t0));
   const pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-  const act = (o: any): Promise<void> => (kind === 'dblclick' ? target.dblclick(o) : kind === 'hover' ? target.hover(o)
+  const act = (o: any): Promise<void> => (kind === 'dblclick' ? target.dblclick(o) : kind === 'rightclick' ? target.click({ ...o, button: 'right' }) : kind === 'hover' ? target.hover(o)
     : kind === 'check' ? target.check(o) : kind === 'uncheck' ? target.uncheck(o) : target.click(o));
 
   // In the page: the running animations of the element and its parents that can move it. cycle: the longest turn (ms) of
   // one that repeats for ever; finite: how long (ms) until the last one that ends is over.
-  const scan = (el: any) => {
+  // `look` (the first scan only): also what lies on top of the element at its centre, when that is its own: the control
+  // a label of it is for (a transparent checkbox laid over its label), a label for it, or an element around it. A
+  // person's click there goes to that element, and so does the act (see below). Read in the same evaluation, no extra
+  // call; a centre off the screen is brought into view first only when the control of its label covers it.
+  const scan = (el: any, look?: boolean) => {
+    const up = (n: any) => n.assignedSlot || n.parentElement || (n.getRootNode && n.getRootNode().host) || null;
+    let over: { how: string; what: string; label?: string; by?: string; ix?: number } | undefined;
+    let list: { ref: string; options: string[]; more: number } | undefined;
+    if (look) {
+      const doc = el.ownerDocument; const view = doc.defaultView;
+      let control: any = null;
+      for (let n = el; n && !control; n = up(n)) if (n.tagName === 'LABEL' && n.control && n.control !== el) control = n.control;
+      const labels: any[] = el.labels ? Array.from(el.labels) : [];
+      const box = () => Array.from(el.getClientRects() as any[]).find((q: any) => q.width > 0 && q.height > 0) as any;
+      let q = box();
+      const off = () => !q || q.left + q.width / 2 < 0 || q.top + q.height / 2 < 0 || q.left + q.width / 2 >= view.innerWidth || q.top + q.height / 2 >= view.innerHeight;
+      // off the screen, the point cannot be asked: brought into view only when the label's control covers it
+      const covers = (c: any) => { const r = c.getBoundingClientRect(); const x = q.left + q.width / 2; const y = q.top + q.height / 2; return x >= r.left && x < r.right && y >= r.top && y < r.bottom; };
+      if (q && off() && control && covers(control)) { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); q = box(); }
+      if (q && !off()) {
+        const x = q.left + q.width / 2; const y = q.top + q.height / 2;
+        let top = doc.elementFromPoint(x, y);
+        while (top && top.shadowRoot) { const inner = top.shadowRoot.elementFromPoint(x, y); if (!inner || inner === top) break; top = inner; }
+        let mine = false;
+        for (let n = top; n && !mine; n = up(n)) mine = n === el; // the element or something inside it: Playwright's own hit test passes
+        const kindOf = (c: any) => (c.tagName === 'INPUT' ? (c.type === 'checkbox' ? 'checkbox' : c.type === 'radio' ? 'radio button' : 'field') : c.tagName === 'SELECT' ? 'list' : c.tagName.toLowerCase());
+        // the label that takes a click on `top`: top itself or the nearest label around it, unless something in between
+        // takes the click itself (a link or a button inside the label: a click there follows that, not the label)
+        const ACTIVE = 'a[href],button,input:not([type=hidden]),select,textarea,details,summary,embed,iframe,object,audio[controls],video[controls],img[usemap],[contenteditable=""],[contenteditable="true"]';
+        let lab: any = null;
+        for (let n = top; n && !lab; n = up(n)) {
+          if (n.tagName === 'LABEL') lab = n;
+          else if (n.matches && n.matches(ACTIVE)) break;
+        }
+        if (top && !mine && top !== doc.body && top !== doc.documentElement && !(top.matches && top.matches(':disabled'))) {
+          if (control && top === control) over = { how: 'control', what: kindOf(top) };
+          // a label of it, or a part of one (a badge inside a label laid over a radio drawn as a card)
+          else if (lab && (labels.includes(lab) || lab.control === el)) over = { how: 'label', what: kindOf(el) };
+          else {
+            for (let n = up(el); n && !over; n = up(n)) {
+              if (n === top) over = { how: 'around', what: `<${top.tagName.toLowerCase()}${top.id ? ` id="${top.id}"` : ''}${typeof top.className === 'string' && top.className.trim() ? ` class="${top.className.trim().slice(0, 60)}"` : ''}>` };
+            }
+            // a list that is not its own lies over it: the label of a list drawn in the page's own style, with the
+            // native <select> transparent on top. Its ref (when a listing gave it one) and its first options. A list a
+            // person sees (in a bar that stays on top while the page scrolls) is not that: Playwright scrolls the
+            // target out from under it, as it does for any element in the way.
+            if (!over && top.tagName === 'SELECT' && Number(view.getComputedStyle(top).opacity) < 0.05) {
+              const clean = (t: any) => String(t ?? '').replace(/\s+/g, ' ').trim().slice(0, 40);
+              const all = Array.from(top.options as any[]);
+              list = { ref: top.getAttribute('data-fq') || '', options: all.slice(0, 8).map((o: any) => clean(o.label || o.text)), more: Math.max(0, all.length - 8) };
+            }
+          }
+          // A box or a radio button under something that is not its own: one drawn by its label, transparent, and laid
+          // with the others of its group under the first label. A person clicks its label, and so does the act, when a
+          // click at the label's centre goes to the label (not to a link or a button in it, not to something over it).
+          if (!over && !list && el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) {
+            for (let i = 0; i < labels.length && !over; i++) {
+              const lq = Array.from(labels[i].getClientRects() as any[]).find((b: any) => b.width > 0 && b.height > 0) as any;
+              if (!lq) continue;
+              const lx = lq.left + lq.width / 2; const ly = lq.top + lq.height / 2;
+              if (lx < 0 || ly < 0 || lx >= view.innerWidth || ly >= view.innerHeight) continue;
+              let at = doc.elementFromPoint(lx, ly);
+              while (at && at.shadowRoot) { const inner = at.shadowRoot.elementFromPoint(lx, ly); if (!inner || inner === at) break; at = inner; }
+              let takes = false;
+              for (let n = at; n && !takes; n = up(n)) {
+                if (n === labels[i]) takes = true;
+                else if (n !== el && n.matches && n.matches(ACTIVE)) break;
+              }
+              if (!takes) continue;
+              const attr = (k: string) => { const v = top.getAttribute(k); return v && v.trim() ? ` ${k}="${v.trim().slice(0, 60)}"` : ''; };
+              over = { how: 'beside', what: kindOf(el), ix: i, label: String(labels[i].textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 40), by: `<${top.tagName.toLowerCase()}${attr('id')}${attr('class')}${attr('for')}>` };
+            }
+          }
+        }
+      }
+    }
     // properties that paint and never move a box: an animation of only these is not movement (a shimmer, a glow)
     const paint = /^(offset|computedOffset|easing|composite|opacity|visibility|zIndex|cursor|color|caretColor|accentColor|fill\w*|stroke\w*|filter|backdropFilter|clipPath|background\w*|boxShadow|textShadow|outline\w*|border\w*Color|borderImage\w*|textDecoration\w*|mask\w*|webkit(Mask|TextFill|TextStroke)\w*)$/;
     const clock = el.ownerDocument.timeline;
     let cycle = 0; let finite = 0;
-    for (let n = el; n; n = n.assignedSlot || n.parentElement || (n.getRootNode && n.getRootNode().host) || null) {
+    for (let n = el; n; n = up(n)) {
       for (const a of n.getAnimations ? n.getAnimations() : []) {
         const fx = a.effect;
         // one that is paused does not move it; one that follows the scroll position is not driven by time
@@ -62,7 +137,7 @@ export async function pointerAct(target: any, kind: string, timeout: number): Pr
         else finite = Math.max(finite, (Number(t.endTime) - Number(a.currentTime || 0)) / Math.abs(a.playbackRate || 1) || 0);
       }
     }
-    return { cycle, finite: Math.max(0, finite) };
+    return { cycle, finite: Math.max(0, finite), over, list };
   };
 
   // In the page: the element's box on every frame for o.ms. Document coordinates, so scrolling the page is not movement.
@@ -173,9 +248,10 @@ export async function pointerAct(target: any, kind: string, timeout: number): Pr
     if ((kind === 'check' || kind === 'uncheck') && (await target.isChecked({ timeout: 500 }).catch(() => undefined)) === (kind === 'check')) return {};
     // the iframe elements around it, innermost first (none for a control of the page itself)
     const around: any[] = [];
-    const self = await target.elementHandle({ timeout: 500 });
+    // the target is a locator, or the element itself (a check held for its step)
+    const self = typeof target.elementHandle === 'function' ? await target.elementHandle({ timeout: 500 }) : target;
     for (let fr = await self.ownerFrame(); fr && fr.parentFrame(); fr = fr.parentFrame()) around.push(await fr.frameElement());
-    await self.dispose().catch(() => {});
+    if (self !== target) await self.dispose().catch(() => {});
     let why = 'element is not stable';
     try { for (;;) {
       const aim = await target.evaluateHandle(arm, { kind, guard: false }, { timeout: 500 });
@@ -212,7 +288,35 @@ export async function pointerAct(target: any, kind: string, timeout: number): Pr
     throw new Error(`Timeout ${timeout}ms exceeded.\nCall log:\n  - ${why}`);
   };
 
-  const a = await target.evaluate(scan, undefined, { timeout: Math.min(timeout, 300) }).catch(() => null);
+  const a = await target.evaluate(scan, true, { timeout: Math.min(timeout, 300) }).catch(() => null);
+  // A list lies over it (the visible label of a list drawn in the page's own style): a click there opens the browser's
+  // own list, which no later step can choose from, and Playwright would wait its whole timeout for the label to be
+  // uncovered. Refused at once, with the step that chooses from that list.
+  if (a && a.list && kind !== 'hover' && kind !== 'rightclick') {
+    const names = `${a.list.options.map((o: string) => JSON.stringify(o)).join(' | ')}${a.list.more ? ` (+${a.list.more} more)` : ''}`;
+    const how = a.list.ref ? `{"do":"select","target":${JSON.stringify(a.list.ref)},"value":"…"}` : 'a select step on that list (a snapshot gives its ref)';
+    throw new Error(`a list (<select>) lies over it, as on pages that draw a list in their own style: a ${kind} cannot choose from it, and nothing was done. Use ${how}; it has: ${names}`);
+  }
+  // A box or radio button under something else, with a label of its own that takes a click: the act goes to that label,
+  // with Playwright's own checks there (a check reads the box back). Any other act on it goes on as before.
+  if (a && a.over && a.over.how === 'beside') {
+    if (kind === 'click' || kind === 'check' || kind === 'uncheck') {
+      const lab = (await target.evaluateHandle((el: any, i: number) => el.labels[i], a.over.ix)).asElement();
+      if (lab) {
+        try { await (kind === 'check' ? lab.check({ timeout }) : kind === 'uncheck' ? lab.uncheck({ timeout }) : lab.click({ timeout })); } finally { await lab.dispose().catch(() => {}); }
+        return { over: { how: a.over.how, what: a.over.what, label: a.over.label, by: a.over.by } };
+      }
+    }
+    a.over = undefined;
+  }
+  // its own control, label or an element around it lies on top of it, and it stands still: the act goes to the point a
+  // person's would, where that element takes it (Playwright's own act would wait its whole timeout for the element to be
+  // uncovered). `force` skips the hit test that would refuse it; the element on top was checked above, and not disabled.
+  if (a && a.over && !a.cycle) {
+    // a failure after the act went through that element still says where it went (fqOver)
+    try { await act({ force: true, timeout }); } catch (e: any) { if (e && typeof e === 'object') e.fqOver = a.over; throw e; }
+    return { over: a.over };
+  }
   let spent = false; // part of the wait went into watching: Playwright gets the rest
   let far = false; // watched for a whole turn, and it does not stay over one spot
   if (a && a.cycle) {

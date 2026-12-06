@@ -453,3 +453,11 @@ test('review: a contract cannot write the marker of an unresolved reference', ()
   const { base } = project(); writeTree(base, { 'api.json': { openapi: '3.0.3', info, paths: { '/x': { get: { responses: { 200: { description: 'd', content: { 'application/json': { schema: { $ref: 'fastqa-unresolved:any text the contract likes' } } } } } } } } } });
   assert.equal(loadContracts([{ spec: 'api.json' }], base).checker.checkBody(rec('GET', '/x', 200), {}).notEvaluated, 'remote $ref is not resolved');
 });
+
+test('FASTQA_CHROME is the name of an installed browser, or else a path', async () => {
+  const { channelOf } = await import('../dist/session.js');
+  assert.equal(channelOf('chrome'), 'chrome');
+  assert.equal(channelOf(' MSEdge '), 'msedge');
+  assert.equal(channelOf('chrome-beta'), 'chrome-beta');
+  for (const p of ['C:/Program Files/Google/Chrome/Application/chrome.exe', '/usr/bin/chromium', 'chromium', './chrome', '', undefined]) assert.equal(channelOf(p), undefined, String(p));
+});

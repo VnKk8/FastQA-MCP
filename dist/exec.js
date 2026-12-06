@@ -10,10 +10,10 @@ import { mergeProbes, EMPTY_SRC } from './probe.js';
 import { effectLine, eventText, FACT } from './facts.js';
 /** How long after its action a suspected silent failure or dead click is watched before it is judged (only then). */
 const SUSPECT_WAIT_MS = 1000;
-/** Steps after which the page is given a bounded moment to settle (the 0.3 set, plus cookies, upload, swipe and back). */
-const SETTLE_AFTER = /^(goto|back|click|dblclick|swipe|press|select|check|uncheck|cookies|upload)$/;
+/** Steps after which the page is given a bounded moment to settle (the 0.3 set, plus cookies, upload, swipe, scroll and back). */
+const SETTLE_AFTER = /^(goto|back|click|dblclick|rightclick|swipe|scroll|press|select|check|uncheck|cookies|upload)$/;
 /** Steps whose frames are counted when the session's CPU is slowed down (open cpu): the ones that make a page move. */
-const FRAMED = /^(click|dblclick|hover|swipe|press|select|check|uncheck)$/;
+const FRAMED = /^(click|dblclick|rightclick|hover|swipe|scroll|press|select|check|uncheck)$/;
 /** The frames of such a step are counted until at least this long after it, longer while a finite animation runs. */
 const FRAMES_MIN_MS = 1000;
 const FRAMES_CAP_MS = 3000;
@@ -21,7 +21,7 @@ export async function runBatch(session, steps, o) {
     const obs = session.obs;
     const t0 = Date.now();
     const batch = obs.actions.beginBatch(o.kind, o.scope);
-    const requestsBefore = obs.stats.tracked;
+    const requestsBefore = obs.stats.requests;
     session.mark = Date.now();
     session.strictNow = o.strict;
     const lines = [];
@@ -67,7 +67,7 @@ export async function runBatch(session, steps, o) {
                 await drain(lastOwner, 'gap'); // what happened until now belongs to the previous action's gap
             const action = obs.actions.beginAction(step.do, labelOf(step), session.page ? obs.pageId(session.page) : undefined);
             if (action.interactive)
-                session.lastAction = { id: action.actionId, startedMs: action.startedMs, t: Date.now() };
+                session.lastAction = { id: action.actionId, startedMs: action.startedMs, t: Date.now(), label: labelOf(step) };
             // a ref's label is only "e12": the control's name from the snapshot, known before any request of the action starts
             const control = step.target && /^e\d+$/.test(step.target) ? session.hints.get(step.target)?.id?.name : undefined;
             if (control)
@@ -83,7 +83,7 @@ export async function runBatch(session, steps, o) {
             if (framedPage)
                 await framedPage.evaluate(framesStart).catch(() => { });
             try {
-                const r = await runStep(session, bind(step, o.vars ?? {}, session.redactor), step);
+                const r = await runStep(session, bind(step, o.vars ?? {}, session.redactor), step, { replay: o.kind === 'flow' });
                 obs.actions.executed(action); // what follows is the settle phase
                 const executedAt = Date.now();
                 stepOk = r.ok;
@@ -100,7 +100,7 @@ export async function runBatch(session, steps, o) {
                     const m = await r.after(!!o.facts);
                     if (m)
                         facts[i].push(FACT + m);
-                } // swipe: what it moved
+                } // swipe, scroll: what it moved
                 if (framedPage && r.ok && framedPage === session.page && session.cpu) {
                     const left = executedAt + FRAMES_MIN_MS - Date.now();
                     const f = await framedPage.evaluate(framesRead, { minMs: left, capMs: Math.max(left, FRAMES_CAP_MS - (Date.now() - executedAt)) }).catch(() => undefined);
@@ -302,6 +302,7 @@ function judge(session, watched, windows, events) {
         // the events of this step and of the passive steps after it, until the next watched step
         const evs = events.slice(i, nextProbed[i]).flat();
         const until = gaps.length ? gaps[gaps.length - 1].at : ownAt >= 0 ? windows[ownAt].at : w.endedAt;
+        let others;
         out.push({
             action: w.action, requests: session.obs.requestsOf(w.action.actionId), bodyKey: session.obs.bodyKey,
             navigatedTo: w.navigatedTo, newPage: w.newPage, events: evs,
@@ -313,6 +314,9 @@ function judge(session, watched, windows, events) {
             before: ownAt > 0 && windows[ownAt - 1].kind === 'gap' ? windows[ownAt - 1].data : undefined,
             last: gaps.length ? gaps[gaps.length - 1].data : undefined,
             watchedMs: Math.max(0, until - w.executedAt),
+            // read once, for a click that looks dead: from the action's start (a beacon its handler sends) until it was judged,
+            // on the observer's clock. The fact line and the finding read the same list
+            others: () => (others ??= session.obs.othersOf(w.action.actionId, w.action.startedMs, session.obs.now() - (Date.now() - until))),
         });
     });
     return out;
@@ -386,10 +390,10 @@ async function runStateChecks(session) {
  * The quality section for a tool result: findings not shown yet (including late ones from earlier batches).
  * `assertions` (act results): the QA line also says whether anything was verified, so a run of steps is never read as a test.
  */
-export function qualityOf(obs, requestsBefore = 0, assertions, clock) {
+export function qualityOf(obs, requestsBefore = 0, assertions, clock, stepFailed = false) {
     if (!obs || !obs.quality.enabled)
         return undefined;
-    return summarize(obs, { requestsBefore, assertions, clock });
+    return summarize(obs, { requestsBefore, assertions, clock, stepFailed });
 }
 /**
  * Run finalization for replay (MCP flow run and CLI): in strict mode a bounded drain of the requests still pending,
