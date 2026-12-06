@@ -3,6 +3,20 @@ export const PROBED = /^(click|dblclick|rightclick|press|select|check|uncheck|up
 const READ = /^(GET|HEAD|OPTIONS)$/;
 /** a submission: a first-party call that is not a read and not a page navigation */
 const submission = (r) => !READ.test(r.method) && !r.navigation;
+/**
+ * What the person sent with the action: its submissions up to the moment the action began to load another page. The
+ * calls a page makes while it loads (statistics, a heartbeat) are that page's own: a click on a link that loads a page
+ * which then posts twenty times submitted nothing, and a notice on that page answers nothing the person did.
+ */
+const sent = (e, left = leftAt(e)) => e.requests.filter((r) => submission(r) && r.startedMs < left);
+/** When the action began to load another page: the first request of that page's own document. Infinity: it loaded none. */
+const leftAt = (e) => {
+    let left = Infinity;
+    for (const r of e.requests)
+        if (r.main && r.startedMs < left)
+            left = r.startedMs;
+    return left;
+};
 export const failed = (r) => (r.status !== undefined && r.status >= 400) || (!!r.failure && !r.aborted);
 /** the call has an outcome: a status, or a transport failure / abort */
 const settled = (r) => r.status !== undefined || !!r.failure;
@@ -234,7 +248,7 @@ export function toldOf(e) {
 export function falseSuccess(e, j) {
     if (!PROBED.test(e.action.do))
         return undefined;
-    const subs = e.requests.filter((r) => submission(r) && r.association.confidence !== 'ambiguous');
+    const subs = sent(e).filter((r) => r.association.confidence !== 'ambiguous');
     // a failed submission the page sent again (an optimistic UI that retries) may have succeeded later: not this rule
     const bad = subs.filter((r) => failed(r) && !/favicon/.test(r.path) && !j.expected(r) && !j.sentAgain?.(r));
     // a success message after a mixed outcome may well be about the part that worked: that is a partial success, not this
@@ -261,7 +275,11 @@ export const rejectedInput = (messages) => messages.length > 0 && messages.every
 export function falseFailure(e, j) {
     if (!PROBED.test(e.action.do))
         return undefined;
-    const subs = e.requests.filter(submission);
+    // An error notice on a page that loaded can only be about a call whose answer the page had when it left. A link that
+    // reports its click and goes on did not wait for that answer: the notice is the next page's own. (A page that says
+    // it worked without waiting is another matter, and stays a FALSE-SUCCESS.)
+    const left = leftAt(e);
+    const subs = sent(e, left).filter((r) => left === Infinity || (r.responseMs ?? r.endedMs ?? Infinity) < left);
     if (!subs.length || e.requests.some((r) => failed(r) || !settled(r)))
         return undefined;
     const t = outcomeTold(e);

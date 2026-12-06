@@ -147,6 +147,13 @@ const writeFlow = (dir, name, steps, extra = {}) => {
   out = await run('unrelated', [{ do: 'click', target: 'Save note' }, { do: 'click', target: 'Show tip' }]);
   matrix.push({ ruleId: 'FALSE-FAILURE', scenario: 'an error toast of a later action', expectFinding: false, got: / FALSE-FAILURE /.test(out) });
   lacks('FALSE-FAILURE not raised: the error toast belongs to a later action without a submission', out, 'FALSE-FAILURE');
+  // the calls a page makes while it loads are that page's own, not what the person sent with the action
+  await rule('golink', 'Read the story', 'FALSE-FAILURE', false, 'a link to a page that sends calls of its own and shows an error notice');
+  await rule('golink', 'Open the story', 'FALSE-FAILURE', false, 'a button that goes to that page by script');
+  out = await rule('golink', 'Read the summary', 'FALSE-SUCCESS', false, 'a link to a page whose own call fails and that shows a success notice');
+  has('…the failed call of that page is still a lead of its own', out, / NET-5XX POST \/api\/intel\/fail returned 500/);
+  await rule('golink', 'Read the review', 'FALSE-FAILURE', false, 'a link that reports its click and goes on: the page did not wait for that answer');
+  await rule('gosubmit', 'Place order', 'FALSE-FAILURE', true, 'a submission from the page, which then goes to a page that says it failed');
   out = await rule('stuck', 'Load report', 'STUCK-LOADING', true, 'the spinner outlives every call');
   has('STUCK-LOADING: the lead names the indicator, so it can be looked at', out, 'a loading indicator was still shown after all its calls finished: <div class="spinner" role="progressbar">');
   await rule('stuckfar', 'Load report', 'STUCK-LOADING', false, 'a placeholder far below the screen, for a part that loads when it comes near');

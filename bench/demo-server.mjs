@@ -234,6 +234,8 @@ export function start(port = 0) {
     if (motionFixture) return send(200, 'text/html', motionFixture);
     const intelFixture = intelPage(pathname);
     if (intelFixture) return send(200, 'text/html', intelFixture);
+    // a click that reports itself: answered only after the page has gone on to the next one
+    if (pathname === '/api/intel/track') return void setTimeout(() => send(201, 'application/json', '{"ok":true}'), 400);
     const intelRoute = intelApi(pathname, (req.url ?? '').split('?')[1] ?? '');
     if (intelRoute) return send(...intelRoute);
     if (pathname === '/img/redir') { res.writeHead(302, { location: '/img/missing.png' }); return void res.end(); }

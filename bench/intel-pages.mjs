@@ -75,6 +75,23 @@ document.getElementById('b').onclick = async () => { await ${post('/api/intel/fa
 document.getElementById('b').onclick = async () => { await ${post('/api/intel/fail', "'{\"p\":2}'")}; const t = document.createElement('div'); t.className = 'toast toast-error'; t.setAttribute('role', 'alert'); t.textContent = 'Could not save your profile'; document.body.appendChild(t); };`),
   falsefailure: () => shell('Intel false failure', `<h1>Order</h1><button type="button" id="b">Submit order</button>`, `
 document.getElementById('b').onclick = async () => { await ${post('/api/intel/ok', "'{\"o\":1}'")}; const t = document.createElement('div'); t.className = 'alert alert-danger'; t.setAttribute('role', 'alert'); t.textContent = 'Something went wrong, please try again'; document.body.appendChild(t); };`),
+  // a link, and a button that goes to a page by script: the page that loads sends calls of its own (statistics) and
+  // holds a notice of its own. Nothing was submitted, so its notice answers nothing
+  golink: () => shell('Intel go link', `<h1>News</h1><a href="/intel/landed">Read the story</a> <button type="button" id="b">Open the story</button> <a href="/intel/landedok">Read the summary</a> <a href="/intel/sorry" id="t">Read the review</a>`, `
+document.getElementById('b').onclick = () => { location.href = '/intel/landed'; };
+// a link that reports its click and goes on without waiting for the answer
+document.getElementById('t').addEventListener('click', () => { fetch('/api/intel/track', { method: 'POST', keepalive: true, headers: { 'content-type': 'application/json' }, body: '{"click":"review"}' }); });`),
+  landed: () => shell('Intel landed', `<h1>Story</h1><div id="n"></div>`, `
+for (let i = 0; i < 3; i++) ${post('/api/intel/ok', "'{\"view\":' + i + '}'")};
+const t = document.createElement('div'); t.className = 'alert alert-danger'; t.setAttribute('role', 'alert'); t.textContent = 'Something went wrong, please try again'; document.getElementById('n').appendChild(t);`),
+  landedok: () => shell('Intel landed ok', `<h1>Summary</h1><div id="n"></div>`, `
+${post('/api/intel/fail', "'{\"view\":9}'")};
+const t = document.createElement('div'); t.className = 'toast toast-success'; t.setAttribute('role', 'status'); t.textContent = 'Profile saved successfully'; document.getElementById('n').appendChild(t);`),
+  // the opposite: a submission from the page, which then goes to a page that says it failed
+  gosubmit: () => shell('Intel go submit', `<h1>Order</h1><button type="button" id="b">Place order</button>`, `
+document.getElementById('b').onclick = async () => { await ${post('/api/intel/ok', "'{\"o\":2}'")}; location.href = '/intel/sorry'; };`),
+  sorry: () => shell('Intel sorry', `<h1>Order</h1><div id="n"></div>`, `
+const t = document.createElement('div'); t.className = 'alert alert-danger'; t.setAttribute('role', 'alert'); t.textContent = 'Something went wrong, please try again'; document.getElementById('n').appendChild(t);`),
   // an input the page rejects: HTTP 200 and an error message that says why. An answer to the person, not a failed operation
   rejected: () => shell('Intel rejected', `<h1>Cart</h1><button type="button" id="b">Apply code</button>`, `
 document.getElementById('b').onclick = async () => { await ${post('/api/intel/ok', "'{\"code\":\"X1\"}'")}; const t = document.createElement('div'); t.className = 'alert alert-danger'; t.setAttribute('role', 'alert'); t.textContent = 'Not a valid coupon code'; document.body.appendChild(t); };`),
