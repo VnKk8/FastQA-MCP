@@ -1,7 +1,8 @@
 // One Observer per browser context (= one session). It turns Playwright events into sanitized, bounded observations,
 // keeps each request's lifecycle, and feeds the quality engine. It never blocks an action: capture failures are recorded, not thrown.
 import { createHash, randomBytes } from 'node:crypto';
-import { ActionTracker, NAVIGATES } from '../correlation/actions.js';
+import { ActionTracker, NAVIGATES, OWN_NAVIGATION } from '../correlation/actions.js';
+import { transportCode } from '../navigation.js';
 import { QualityEngine } from '../quality/engine.js';
 import { endpointMatches, normalizePath, shapeOf } from '../util/paths.js';
 import { oneLine } from '../util/text.js';
@@ -414,6 +415,9 @@ export class Observer {
         rec.failure = req.failure()?.errorText ?? 'failed';
         rec.endedMs = this.now();
         rec.aborted = /ERR_ABORTED/.test(rec.failure);
+        // the document request a goto asked for itself that did not reach the site: nothing was observed about the site
+        if (rec.association.reason === OWN_NAVIGATION && this.actions.get(rec.association.actionId)?.do === 'goto' && transportCode(rec.failure))
+            rec.unreached = true;
         if (!rec.firstParty && !rec.aborted)
             this.stats.thirdPartyFailed++;
         this.settle(rec);
@@ -705,7 +709,7 @@ export class Observer {
         this.lastNav.set(pageId, this.now());
         const cur = this.actions.current;
         // the navigation a goto or back asked for is a known link, everything else is temporal
-        const assoc = cur && NAVIGATES.test(cur.do) ? { actionId: cur.actionId, confidence: 'direct', reason: 'navigation requested by the action' } : this.actions.associateMoment();
+        const assoc = cur && NAVIGATES.test(cur.do) ? { actionId: cur.actionId, confidence: 'direct', reason: OWN_NAVIGATION } : this.actions.associateMoment();
         this.emit('state_change', { type: 'navigation', url: this.redactor.pageUrl(frame.url()) }, assoc, { pageId });
     }
     onPage(page, type) {

@@ -8,6 +8,7 @@ import type { FileChooser, Locator, Page } from 'playwright';
 import { looksLikeSelector } from './util/selector.js';
 import { swipeGesture, swipeLine, movedBefore, movedAfter, movedLine, wheelAsked, wheelLine } from './gesture.js';
 import { pointerAct } from './moving.js';
+import { navigate } from './navigation.js';
 
 /** How long an upload step waits for the file picker once its click on an element that is not a file input has landed. */
 const CHOOSER_WAIT_MS = 2000;
@@ -172,9 +173,11 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
         // a document that came from a form submission is not reloaded: a reload would send the form again
         const posted = again && session.docMethod(page) === 'POST';
         const moved = hash && !again && abs.split('#')[0] === here.split('#')[0];
+        const wait = Math.max(timeout, 15000);
         try {
-          if (again && !posted) await page.reload({ waitUntil: 'domcontentloaded', timeout: Math.max(timeout, 15000) });
-          else await page.goto(url, { waitUntil: 'domcontentloaded', timeout: Math.max(timeout, 15000) });
+          // a name lookup that failed once is tried again at once; a navigation that did not reach the site says so
+          note = await navigate(page, abs, () => (again && !posted ? page.reload({ waitUntil: 'domcontentloaded', timeout: wait }) : page.goto(url, { waitUntil: 'domcontentloaded', timeout: wait })), wait,
+            { shown: (u) => session.redactor.pageUrl(u), beforeRetry: () => session.obs?.actions.ownNavigationAgain() });
         } catch (e: any) {
           if (/ERR_CERT|SSL/i.test(String(e?.message))) throw new Error(`${String(e.message).split('\n')[0]} — to accept invalid certificates set browser.ignoreHTTPSErrors: true in .fastqa/config.json`);
           throw e;

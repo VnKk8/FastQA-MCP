@@ -81,6 +81,8 @@ export interface RequestRecord {
   misreadSpare?: true;
   failure?: string;
   aborted?: boolean;
+  /** the document request of a goto that did not reach the site (a name that did not resolve, a connection refused): no finding */
+  unreached?: true;
   redirectedFrom?: string;
   redirectedTo?: string;
   traceId?: string;

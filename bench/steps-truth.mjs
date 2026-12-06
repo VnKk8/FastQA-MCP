@@ -442,6 +442,120 @@ let out;
   await s.call('open', { url: `${base}/plain`, device: '' });
 }
 
+// ---------------------------------------------------------------- 14. a goto that does not reach the site (C1-C3)
+{
+  // a server of its own: a page, a page that links to a port where nothing listens, a call whose connection is reset, a
+  // document that never answers and a page whose script never answers. Connections of the last two are held open.
+  const held = [];
+  const hits = {};
+  const dead = await new Promise((r) => { const t = http.createServer(); t.listen(0, '127.0.0.1', () => { const p = t.address().port; t.close(() => r(p)); }); });
+  const deadUrl = `http://127.0.0.1:${dead}/`;
+  const nav = http.createServer((req, res) => {
+    const p = new URL(req.url, 'http://x').pathname;
+    hits[p] = (hits[p] ?? 0) + 1;
+    if (p === '/drop') return req.socket.resetAndDestroy();
+    if (p === '/hold-doc' || p === '/hang.js') { held.push(res); return; }
+    const send = (code, body) => { res.writeHead(code, { 'content-type': 'text/html', 'content-length': Buffer.byteLength(body) }); res.end(body); };
+    if (p === '/ok') return send(200, html('Welcome', '<h1>Welcome</h1>', "say('ready');"));
+    if (p === '/links') return send(200, html('Links', `<a href="${deadUrl}">Old shop</a> <button type="button" onclick="fetch('/drop').then(() => say('synced'), () => say('sync failed'))">Sync</button>`));
+    if (p === '/hold-script') return send(200, '<!doctype html><html><head><title>Slow</title><script src="/hang.js"></script></head><body><h1>Slow</h1></body></html>');
+    if (p === '/broken') return send(500, html('Error', '<h1>Server error</h1>'));
+    send(404, 'not found');
+  });
+  await new Promise((r) => nav.listen(0, '127.0.0.1', r));
+  nav.keepAliveTimeout = 120_000;
+  const navBase = `http://127.0.0.1:${nav.address().port}`;
+  // a server that resets every connection, and counts them
+  let resets = 0;
+  const net = await import('node:net');
+  const rst = net.createServer((sock) => { resets++; sock.resetAndDestroy(); });
+  await new Promise((r) => rst.listen(0, '127.0.0.1', r));
+  const rstHost = `127.0.0.1:${rst.address().port}`;
+
+  const n = await connect({ prefix: 'fq-nav-' });
+  // C3: the request for the page never answers, on a tab that shows nothing yet
+  let t = Date.now();
+  out = await n.call('open', { url: `${navBase}/hold-doc` });
+  const heldMs = Date.now() - t;
+  has('timeout: a document that never answers says the request for the page waited, that it was stopped and that no page is shown', out,
+    /✗ goto "[^"]+\/hold-doc" — no answer in 15000ms: the request for the page was still waiting and was stopped, no page is shown/);
+  lacks('timeout: …not Playwright\'s bare timeout', out, 'Timeout 15000ms exceeded', 'page.goto:');
+  has('timeout: the QA line agrees: nothing left pending, no finding, not clean', out, /^QA: no findings · 1 request observed$/m);
+  check('timeout: never tried again', hits['/hold-doc'] === 1 && heldMs < 25_000, `${hits['/hold-doc']} requests, ${heldMs}ms`);
+  out = await n.call('open', { url: `${navBase}/ok` });
+  has('timeout: the next open works', out, 'Welcome');
+  t = Date.now();
+  out = await n.call('act', { steps: [{ do: 'goto', value: `${navBase}/hold-doc` }] });
+  has('timeout: from a page that is open, that page is said to be still shown, and the result can read it', out, /^FAILED at step 1\/1/, 'Welcome',
+    /no answer in 15000ms: the request for the page was still waiting and was stopped, the page before it is still shown \(http:\/\/127\.0\.0\.1:\d+\/ok\)/);
+  check('timeout: …within the wait and a little more', Date.now() - t < 25_000, `${Date.now() - t}ms`);
+  // C3: the document answered, a script it waits for never does
+  out = await n.call('open', { url: `${navBase}/hold-script` });
+  has('timeout: a page that answered but was not ready says so and what was still pending', out,
+    /✗ goto "[^"]+\/hold-script" — the page is there but was not ready in 15000ms: 1 request still pending \(script \/hang\.js\)/);
+  lacks('timeout: …and does not claim the page is missing', out, 'still waiting', 'Timeout 15000ms exceeded');
+  await n.call('open', { url: `${navBase}/ok` });
+  out = await n.call('act', { steps: [{ do: 'goto', value: `${navBase}/hold-script` }] });
+  has('timeout: in act, a page with no body yet is said to be not readable, and the step\'s line is kept', out, /^FAILED at step 1\/1/,
+    'the page is there but was not ready in 15000ms', '--- page now ---\nnot read, the page is not ready:', /^QA: no findings/m);
+  for (const r of held.splice(0)) r.destroy();
+
+  // C1 and C2: a name that never resolves (the reserved .invalid domain), tried twice
+  out = await n.call('open', { url: 'http://shop.invalid/' });
+  has('name: the step says in plain words that the name did not resolve, that it was tried twice, and that nothing was learned', out,
+    '✗ goto "http://shop.invalid/" — the name shop.invalid did not resolve (ERR_NAME_NOT_RESOLVED, tried twice): a wrong address, or a name lookup that failed on this computer. Nothing was learned about the page.');
+  lacks('name: the failed navigation is no finding about the site', out, 'NET-FAIL', 'candidate finding', 'page.goto:');
+  out = await n.call('act', { steps: [{ do: 'goto', value: 'http://shop.invalid/cart' }] });
+  has('name: a goto in act says the same', out, /^FAILED at step 1\/1/, '(ERR_NAME_NOT_RESOLVED, tried twice)', 'Nothing was learned about the page.');
+  lacks('name: …and is no finding either', out, 'NET-FAIL');
+  // C1: a refused and a reset connection; neither is tried again
+  out = await n.call('act', { steps: [{ do: 'goto', value: deadUrl }] });
+  has('refused: the step says the connection was refused', out, /^FAILED at step 1\/1/, `the connection to 127.0.0.1:${dead} was refused (ERR_CONNECTION_REFUSED). Nothing was learned about the page.`);
+  lacks('refused: not tried again, and no finding', out, 'tried twice', 'NET-FAIL');
+  out = await n.call('act', { steps: [{ do: 'goto', value: `http://${rstHost}/` }] });
+  has('reset: the step says the connection was reset', out, /^FAILED at step 1\/1/, `the connection to ${rstHost} was reset (ERR_CONNECTION_RESET). Nothing was learned about the page.`);
+  lacks('reset: no finding', out, 'tried twice', 'NET-FAIL');
+  const resetsAfterGoto = resets;
+  out = await n.call('open', { url: `${navBase}/ok` });
+  has('no lead is carried: the next result is clean', out, /^QA: clean/m);
+  lacks('…with no earlier candidate still open', out, 'earlier candidate');
+  has('the session holds no finding at all', await n.call('evidence', { view: 'findings', status: 'all' }), /^No findings in session/);
+  // everything else stays a finding: a call the page makes, a navigation a click on the page starts, an error status
+  await n.call('open', { url: `${navBase}/links` });
+  out = await n.call('act', { steps: [{ do: 'click', target: 'Sync' }, { do: 'expect_text', value: 'sync failed' }] });
+  has('a call of the page whose connection is reset is still a NET-FAIL finding', out, /NET-FAIL GET \/drop failed: ERR_/);
+  await n.call('open', { url: `${navBase}/links` });
+  out = await n.call('act', { steps: [{ do: 'click', target: 'Old shop' }, { do: 'wait', value: '500' }] });
+  // (the port may have been taken by another program since: then its answer fails in another way, still a finding)
+  has('a link on the page to a port where nothing listens is still a NET-FAIL finding', out, /NET-FAIL GET \/ failed: ERR_[A-Z_]+ — A-\d+ click "Old shop"/);
+  out = await n.call('open', { url: `${navBase}/broken` });
+  has('a document that answers with an error status is still a finding', out, /NET-5XX GET \/broken returned 500/);
+  await n.close();
+  check('reset: the goto was not tried again (one connection)', resetsAfterGoto === 1, `${resetsAfterGoto} connections`);
+
+  // C2: a name lookup that fails once (a test-only hook ends the first try of every goto with that error), then works
+  const h = await connect({ prefix: 'fq-nav-once-', env: { FASTQA_TEST_GOTO_FAIL_ONCE: 'namenotresolved' } });
+  out = await h.call('open', { url: `${navBase}/ok` });
+  has('once: a name lookup that failed once is tried again at once, and open says so', out, '\n↳ reached on the second try: the first ended in ERR_NAME_NOT_RESOLVED\n', 'Welcome');
+  has('once: the first try is no finding, the result is clean', out, /^QA: clean/m);
+  lacks('once: …no NET-FAIL', out, 'NET-FAIL');
+  out = await h.call('act', { steps: [{ do: 'goto', value: `${navBase}/links` }, { do: 'expect_visible', target: 'Old shop' }] });
+  has('once: a goto in act says it on its line', out, /^PASSED 2\/2/, /✓ goto "[^"]+\/links" — reached on the second try: the first ended in ERR_NAME_NOT_RESOLVED \(\d+ms\)/);
+  await h.call('flow', { action: 'save', name: 'retried' });
+  has('once: a replayed flow the same', await h.call('flow', { action: 'run', name: 'retried' }), '1/1 flows passed');
+  const spec = await h.call('flow', { action: 'export', name: 'retried' });
+  has('once: the recorded code stays a plain page.goto', spec, `await page.goto("${navBase}/links");`);
+  has('once: the session holds no finding', await h.call('evidence', { view: 'findings', status: 'all' }), /^No findings in session/);
+  await h.close();
+  // C2: no other error is tried again
+  const r = await connect({ prefix: 'fq-nav-refused-', env: { FASTQA_TEST_GOTO_FAIL_ONCE: 'connectionrefused' } });
+  out = await r.call('open', { url: `${navBase}/ok` });
+  has('once: a refused connection is not tried again', out, /✗ goto "[^"]+\/ok" — the connection to 127\.0\.0\.1:\d+ was refused \(ERR_CONNECTION_REFUSED\)\. Nothing was learned about the page\./);
+  lacks('once: …and is no finding', out, 'NET-FAIL', 'second try');
+  await r.close();
+  nav.closeAllConnections?.(); nav.close(); rst.close();
+}
+
 // ---------------------------------------------------------------- 8. the description says the dialog values and the new step
 {
   const { tools } = await s.c.listTools();

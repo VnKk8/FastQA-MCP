@@ -270,6 +270,8 @@ test('business rule: evaluated only with a captured body; otherwise recorded as 
 test('transport failures, aborts, exceptions and console errors', () => {
   const e = engine();
   e.onFailed(rec({ failure: 'net::ERR_CONNECTION_RESET' })); e.onFailed(rec({ failure: 'net::ERR_ABORTED', aborted: true }));
+  // the agent's own goto that did not reach the site is no finding about the site
+  e.onFailed(rec({ path: '/elsewhere', route: '/elsewhere', failure: 'net::ERR_NAME_NOT_RESOLVED', unreached: true }));
   const ev = (kind, data) => ({ eventId: 'E-1', sequence: 1, at: '', batchId: 'B-1', kind, data, action: { actionId: 'A-1', confidence: 'inferred', reason: '' } });
   e.onPageError(ev('page_error', { message: 'x is not defined at line 12' })); e.onPageError(ev('page_error', { message: 'x is not defined at line 99' }));
   e.onConsoleError(ev('console_error', { text: 'Failed to load resource: 500' })); e.onConsoleError(ev('console_error', { text: 'boom' }));

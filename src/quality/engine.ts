@@ -200,7 +200,8 @@ export class QualityEngine {
   }
 
   onFailed(rec: RequestRecord, ev?: Observation) {
-    if (!this.enabled || !rec.firstParty || rec.aborted) return;
+    // the agent's own goto that did not reach the site says so on its step: nothing was learned about the site
+    if (!this.enabled || !rec.firstParty || rec.aborted || rec.unreached) return;
     const err = (rec.failure ?? 'failed').replace(/^net::/, '');
     this.report({
       ruleId: 'NET-FAIL', severity: rec.tracked ? 'medium' : 'low', rec, ev, association: rec.association, signature: err,

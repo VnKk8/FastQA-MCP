@@ -213,6 +213,9 @@ server.registerTool('open', {
     const said = textLine(session.textFacts(snap.url, snap.texts), page);
     const q = qualityOf(session.obs, b.requestsBefore);
     const banner = b.lines.slice(1).map((l) => `\n${l}`).join(''); // what the cookies step did, when one ran
+    // the page came on a second try (a name lookup that failed once): said, as the goto line of act says it
+    const retried = /— (reached on the second try: [^(]+?) \(\d+ms\)$/.exec(b.lines[0] ?? '')?.[1];
+    const second = retried ? `\n↳ ${retried}` : '';
     const happened = b.events.flat().map((ev) => `\n↳ ${eventText(ev)}`).join(''); // a dialog or download while the page opened
     // a page with a form: how many test ideas its declared constraints give (CPU only: read from the snapshot lines)
     const ideas = snap.page?.forms ? formIdeas(session.lastLines) : undefined;
@@ -222,7 +225,7 @@ server.registerTool('open', {
     // only when a touch session could not get the full Chromium (see launch): a carousel left between two cards is the browser's doing
     const why = shellReason(session.browser);
     const shell = why ? `\n↳ browser: headless shell (${why}): a touch swipe can end without momentum or scroll snap, unlike in Chrome` : '';
-    return text(session, `${page}${pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0)}${layout}${busy}${motionFact}${shell}${said}${happened}${banner}\n(${Date.now() - t0}ms)${tag(lane)}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
+    return text(session, `${page}${pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0)}${layout}${busy}${motionFact}${shell}${said}${happened}${second}${banner}\n(${Date.now() - t0}ms)${tag(lane)}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
 }, { opens: true }));
 /** " · session time 4m36s" at the end of an act result's QA line: the time since the session's first open. The agent cannot read a clock, and guesses badly without one. */
 function sessionClock(session) {
@@ -346,7 +349,15 @@ server.registerTool('act', {
     const stopped = failed && !checksOnly;
     // the screen part of a long page is read only for a result that lists the page: a diff on the same page needs none
     const lists = stopped || snapshot === 'full' || (snapshot === 'diff' && stripHash(session.page.url()) !== stripHash(urlBefore));
-    const snap = await session.snapshot('interactive', undefined, undefined, { screen: lists });
+    // after a failed step the page may not be readable (a goto that timed out on a page with no body yet): the failure is
+    // still returned, with the page said to be unreadable, instead of an error that hides the step's own line
+    let unread = '';
+    const snap = await session.snapshot('interactive', undefined, undefined, { screen: lists }).catch((e) => {
+        if (!failed)
+            throw e;
+        unread = String(e?.message ?? e).split('\n')[0].replace(/^page\.evaluate: (Error: )?/, '');
+        return { items: [], truncated: false, url: session.page.url(), title: '', page: undefined, texts: [], pics: undefined, rootProblem: undefined };
+    });
     const lines = snap.items.map((i) => i.line);
     noteSnapshot(session.obs, snap.url, lines);
     const shown = [...b.text];
@@ -380,7 +391,7 @@ server.registerTool('act', {
         // the page after a failure, and the page asked for with "full": what is new, what is gone, and one line for the
         // lines shown before. Agents ask for "full" on most calls, so listing everything again was most of a session's text;
         // the snapshot tool still lists every line
-        tail = shot + '\n--- page now ---\n' + listing(session, snap, true, same);
+        tail = shot + '\n--- page now ---\n' + (unread ? `not read, the page is not ready: ${unread}` : listing(session, snap, true, same));
     }
     else if (snapshot === 'full') {
         tail = '\n--- page now ---\n' + listing(session, snap, true, same);
