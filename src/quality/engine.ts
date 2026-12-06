@@ -232,9 +232,10 @@ export class QualityEngine {
   onPageError(ev: Observation) {
     if (!this.enabled) return;
     const msg = String(ev.data.message ?? '');
+    const foreign = ev.data.foreign ? ` (in a script of another site: ${String(ev.data.foreign)})` : '';
     this.report({
       ruleId: 'JS-EXCEPTION', severity: 'medium', ev, association: ev.action, signature: normText(msg),
-      title: `Uncaught exception: ${msg.slice(0, 120)}`, actual: msg.slice(0, 300), expected: 'no uncaught exception',
+      title: `Uncaught exception: ${msg.slice(0, 120)}${foreign}`, actual: msg.slice(0, 300), expected: 'no uncaught exception',
       confidence: ev.action.confidence === 'unattributed' ? 'medium' : 'high',
     });
   }

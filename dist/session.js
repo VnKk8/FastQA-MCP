@@ -981,6 +981,51 @@ export class Session {
                 catch { /* frame navigated or detached mid-snapshot */ }
             }
         }
+        else if (await page.evaluate((r) => { try {
+            const el = document.querySelector(r);
+            return !!el && (el.tagName === 'IFRAME' || !!el.querySelector('iframe'));
+        }
+        catch {
+            return false;
+        } }, root).catch(() => false)) {
+            // a root that is a frame or holds one (a consent form in a frame, in a box of the page): the frame's lines, as the
+            // listing of the whole page gives them. One look, and the frames only when the root holds one
+            const inRoot = new Map();
+            for (const fr of await this.listFrames()) {
+                let yes = inRoot.get(fr.chain[0]);
+                if (yes === undefined) {
+                    yes = await page.evaluate(({ r, sel }) => { try {
+                        const box = document.querySelector(r);
+                        const f = document.querySelector(sel);
+                        return !!box && !!f && (box === f || box.contains(f));
+                    }
+                    catch {
+                        return false;
+                    } }, { r: root, sel: fr.chain[0] }).catch(() => false);
+                    inRoot.set(fr.chain[0], yes);
+                }
+                if (!yes)
+                    continue;
+                const budget = max - items.length - 1;
+                if (budget <= 0) {
+                    truncated = true;
+                    break;
+                }
+                try {
+                    const r = await fr.frame.evaluate(snapshotInPage, { mode, max: budget, base: this.refBase });
+                    this.refBase = Math.max(this.refBase, r.maxRef);
+                    const indent = '  '.repeat(fr.chain.length);
+                    items.push({ line: `${'  '.repeat(fr.chain.length - 1)}frame ${JSON.stringify(fr.label)} [${fr.chain[fr.chain.length - 1]}]` });
+                    for (const it of r.items)
+                        items.push({ ...it, line: indent + it.line, frame: fr.chain });
+                    for (const t of r.texts)
+                        if (texts.length < 400 && !texts.includes(t))
+                            texts.push(t);
+                    truncated ||= r.truncated;
+                }
+                catch { /* frame navigated or detached mid-snapshot */ }
+            }
+        }
         // a control without a role of its own has no role a replay could check it by: its identity is not recorded
         for (const it of [...items, ...(screen?.items ?? [])])
             if (it.ref && it.hint)
@@ -1702,6 +1747,43 @@ export class Session {
             loc: boxes.filter({ has: inner }).filter({ hasNot: nested.filter({ has: inner }) }).filter({ hasNot: P.locator(ITEMS).filter({ hasNotText: within }).filter({ has: inner }) }),
             record: within,
         };
+    }
+    /**
+     * Shown elements of the page whose name holds `text` only in a label, an alt text or a title, not in shown text: a
+     * picture link named by its image's alt text, a button named by aria-label. At most two, with their refs, as
+     * `link "The Milkmaid" (e222)`. Only for an expect_text that failed.
+     */
+    async namedOnly(text) {
+        return this.page.evaluate((t) => {
+            const norm = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
+            const want = norm(t);
+            const kind = (el) => {
+                const role = el.getAttribute('role');
+                if (role)
+                    return role;
+                const tag = el.tagName.toLowerCase();
+                return tag === 'a' ? 'link' : tag === 'button' ? 'button' : tag === 'img' ? 'img' : tag;
+            };
+            const out = [];
+            const hosts = new Set();
+            for (const el of Array.from(document.querySelectorAll('[aria-label],img[alt],[title]'))) {
+                const name = norm(el.getAttribute('aria-label') || el.getAttribute('alt') || el.getAttribute('title'));
+                if (!name.includes(want))
+                    continue;
+                const host = el.closest('a[href],button,[role=button],[role=link],[role=tab],[role=menuitem]') || el;
+                const r = host.getBoundingClientRect();
+                if (hosts.has(host) || !r.width || !r.height || getComputedStyle(host).visibility === 'hidden')
+                    continue;
+                if (norm(host.innerText).includes(want))
+                    continue; // shown as text after all
+                hosts.add(host);
+                const ref = host.getAttribute('data-fq');
+                out.push(`${kind(host)} ${JSON.stringify(name.slice(0, 60))}${ref ? ` (${ref})` : ''}`);
+                if (out.length === 2)
+                    break;
+            }
+            return out;
+        }, text);
     }
     /**
      * A `within` that is the name of an element that marks a part of the page ("header", "nav", "footer", a custom element

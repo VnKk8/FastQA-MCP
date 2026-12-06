@@ -218,6 +218,9 @@ server.registerTool('open', {
   // the page came on a second try (a name lookup that failed once): said, as the goto line of act says it
   const retried = /— (reached on the second try: [^(]+?) \(\d+ms\)$/.exec(b.lines[0] ?? '')?.[1];
   const second = retried ? `\n↳ ${retried}` : '';
+  // a bot check page that was waited for (see runner's goto): said, whether it gave way or not
+  const guard = /((?:a|the) bot check page \(.*?(?:nothing on it was touched|of waiting))/.exec(b.lines[0] ?? '')?.[1];
+  const guardLine = guard ? `\n↳ ${guard}` : '';
   const happened = b.events.flat().map((ev) => `\n↳ ${eventText(ev)}`).join(''); // a dialog or download while the page opened
   // a page with a form: how many test ideas its declared constraints give (CPU only: read from the snapshot lines)
   const ideas = snap.page?.forms ? formIdeas(session.lastLines) : undefined;
@@ -227,7 +230,7 @@ server.registerTool('open', {
   // only when a touch session could not get the full Chromium (see launch): a carousel left between two cards is the browser's doing
   const why = shellReason(session.browser);
   const shell = why ? `\n↳ browser: headless shell (${why}): a touch swipe can end without momentum or scroll snap, unlike in Chrome` : '';
-  return text(session, `${page}${pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0)}${layout}${busy}${motionFact}${shell}${said}${happened}${second}${banner}\n(${Date.now() - t0}ms)${tag(lane)}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
+  return text(session, `${page}${pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0)}${layout}${busy}${motionFact}${shell}${said}${happened}${second}${guardLine}${banner}\n(${Date.now() - t0}ms)${tag(lane)}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
 }, { opens: true }));
 
 /** " · session time 4m36s" at the end of an act result's QA line: the time since the session's first open. The agent cannot read a clock, and guesses badly without one. */

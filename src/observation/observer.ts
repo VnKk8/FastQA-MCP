@@ -551,7 +551,13 @@ export class Observer {
     if (this.disposed) return;
     this.stats.pageErrors++;
     const stack = String(e?.stack ?? '').slice(0, 4000).split('\n').slice(1, 4).map((l) => this.redactor.text(l.trim().slice(0, 400)).slice(0, 200));
-    const ev = this.emit('page_error', { message: this.redactor.text(String(e?.message || e).slice(0, 2000)).slice(0, 500), stack: stack.length ? stack : undefined }, this.actions.associateMoment(), { pageId: this.pageId(page) });
+    // the script it was thrown in, when that is another site's (an advertisement, a widget): its host, so the finding
+    // says whose error it is without a call for the stack. Read from the first frame of the stack that has an address
+    let foreign: string | undefined;
+    const frame = String(e?.stack ?? '').slice(0, 4000).split('\n').find((l) => /^\s*at\s/.test(l));
+    const at = frame ? /(https?:\/\/[^\s)]+?):\d+:\d+/.exec(frame)?.[1] : undefined;
+    if (at) { try { const u = new URL(at); if (!this.isFirstParty(u.origin)) foreign = u.host; } catch { /* no address */ } }
+    const ev = this.emit('page_error', { message: this.redactor.text(String(e?.message || e).slice(0, 2000)).slice(0, 500), stack: stack.length ? stack : undefined, ...(foreign ? { foreign } : {}) }, this.actions.associateMoment(), { pageId: this.pageId(page) });
     this.quality.onPageError(ev);
   }
 

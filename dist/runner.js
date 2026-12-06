@@ -232,6 +232,32 @@ export function labelOf(L) {
 }
 /** " → button "Open chat" (not an exact match)": the element a loose match took, after the step's label; '' for an exact one. */
 const tookPart = (took) => (took ? ` → ${took} (not an exact match)` : '');
+/** How long a goto waits for a bot check page to let the browser on by itself (Playwright MCP's agent waited 5 s). */
+const BOT_WAIT = 8000;
+/** The fixed titles of the bot check pages of protection services (the words snapshot.ts judges a page's title by). */
+const BOT_TITLE = /^(just a moment\b|attention required!?\s*\|\s*cloudflare|verify(ing)? (that )?you are (a )?human|are you a robot\b|checking your browser\b|checking if the site connection is secure|ddos protection by|please verify you are a human)/i;
+/**
+ * After a goto: when the page is a bot check page, waits up to `max` ms for it to give way to the site, reading the title
+ * four times a second and touching nothing on the page. '' when it was no bot check; else what happened, for the line.
+ */
+async function botCheckWait(page, max, signal) {
+    const t0 = Date.now();
+    let first = '';
+    for (;;) {
+        const title = await page.title().then((t) => t.trim(), () => undefined); // undefined: the page is being replaced
+        if (title !== undefined && !BOT_TITLE.test(title)) {
+            if (!first)
+                return '';
+            await page.waitForLoadState('domcontentloaded', { timeout: 5000 }).catch(() => { });
+            return `a bot check page (${q(first)}) was shown and finished by itself after ${((Date.now() - t0) / 1000).toFixed(1).replace(/\.0$/, '')}s: nothing on it was touched`;
+        }
+        if (title)
+            first ||= title.slice(0, 60);
+        if (Date.now() - t0 >= max || signal?.aborted)
+            return first ? `the bot check page (${q(first)}) is still shown after ${Math.round(max / 1000)}s of waiting` : '';
+        await sleep(250);
+    }
+}
 /** The placeholder a recording gets instead of a literal prompt answer, which fastqa never stores. */
 export const PROMPT_VAR = 'dialog_answer';
 /** `replay`: the step comes from a saved flow (flow run, CLI), which runs as it was recorded. */
@@ -330,6 +356,12 @@ export async function runStep(session, s, tmpl, o = {}) {
                 if (posted)
                     note = 'the page came from a form submission: not loaded again, which would send the form again';
                 session.obs?.noteFirstParty(page.url()); // and where that navigation ended up (e.g. http -> https)
+                // the bot check page of a protection service in place of the site: one often lets the browser on by itself in a
+                // few seconds, as it does for a person. Waited for, with nothing on it touched; a page that is no bot check costs
+                // one read of its title
+                const bot = await botCheckWait(page, BOT_WAIT, session.signal);
+                if (bot)
+                    note = note ? `${note}; ${bot}` : bot;
                 // an exported spec decides as the step does, when it runs: the open address is loaded again
                 recorded.code = hash ? `await (page.url() === ${q(abs)} ? page.reload() : page.goto(${q(url)}));` : `await page.goto(${q(url)});`;
                 break;
@@ -803,7 +835,11 @@ export async function runStep(session, s, tmpl, o = {}) {
                     // on the whole page: the lines nearest to what was asked for (a count that differs by a few, another
                     // wording), which is what the next call would have been made to read. One more look, only on this failure.
                     const near = s.target || s.within ? [] : nearLines((await session.deepTexts(true).catch(() => [])).map((x) => x.text), text);
-                    throw new Error(`text ${q(text)} not found${s.within ? ` within ${q(s.within)}` : ''}${read}. ${near.length ? `Nearest on the page: ${near.map((l) => q(l)).join(' | ')}` : `Visible text starts: ${q(oneSpace(sample).slice(0, 300))}`}`);
+                    // the text is the name of an element (a picture link's alt text, a button's label) and not shown as text: said,
+                    // with the element, since a check of the name is what was meant. One more look, only on this failure
+                    const named = s.target || s.within || isRe(text) ? [] : await session.namedOnly(text).catch(() => []);
+                    const name = named.length ? ` It is not shown as text, but it is the name of ${named.join(' and ')}, from a label, an alt text or a title: expect_visible checks an element by its name.` : '';
+                    throw new Error(`text ${q(text)} not found${s.within ? ` within ${q(s.within)}` : ''}${read}.${name} ${near.length ? `Nearest on the page: ${near.map((l) => q(l)).join(' | ')}` : `Visible text starts: ${q(oneSpace(sample).slice(0, 300))}`}`);
                 }
                 if (!ok)
                     throw new Error(`text ${q(text)} is still present${s.within ? ` within ${q(s.within)}` : ''}${read}`);

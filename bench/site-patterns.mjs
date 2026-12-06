@@ -160,6 +160,14 @@ function more() { document.getElementById('m2').innerHTML = Array.from({ length:
   '/hdr': () => html('Header', `<header><a href="#home">Home</a> <button type="button" onclick="document.getElementById('menu').hidden = false; say('menu open')">Menu</button><nav id="menu" hidden><a href="#docs">Docs</a></nav></header><main><section><h2>Guides</h2><p><a href="#docs2">Docs</a> <a href="#more">Read more</a></p></section></main>`),
   // a part of the page that shows the word: it is read as that text, as before
   '/hdr-text': () => html('Header text', `<header><a href="#home">Home</a></header><section><p>Header colours</p><button type="button" onclick="say('reset')">Reset</button></section>`),
+  // a picture link whose name is its alt text, and a button named by its label: names, not text on the page
+  '/named': () => html('Named', `<p><a href="#m"><img alt="The Milkmaid" src="${PIXEL}" width="40" height="40"></a> <button type="button" aria-label="Close panel">×</button></p><p>Works by the painter</p>`),
+  // an error thrown in a script of another site (an advertisement), and one in the page's own script
+  '/third-js': (u) => html('Third', '<p>Front page</p>', `const sc = document.createElement('script'); sc.src = 'http://localhost:' + location.port + '/ads.js'; document.head.append(sc);`),
+  '/own-js': () => html('Own', '<p>Front page</p><script src="/own.js"></script>'),
+  // a consent form in a frame, in a box of the page
+  '/consent': () => html('Consent', '<main><p>Recipes of the week</p></main><div id="cmp"><iframe id="cmpf" title="Consent" src="/cmp" style="width:300px;height:120px"></iframe></div>'),
+  '/cmp': () => html('Choices', '<p>We use cookies</p><button type="button">Accept all</button> <button type="button">Reject all</button>'),
   // the same link in two lists
   '/langs': () => html('Languages', `<ul><li><a href="#de1">Deutsch</a></li><li><a href="#en1">English</a></li></ul><ul><li><a href="#de2">Deutsch (Schweiz)</a></li></ul>`),
   // a dialog with many controls that closes
@@ -174,6 +182,15 @@ const app = http.createServer((req, res) => {
   if (/^\/(cyc|data)\/\d\.gif$/.test(u.pathname)) { const gif = Buffer.from(PIXEL.split(',')[1], 'base64'); res.writeHead(200, { 'content-type': 'image/gif', 'content-length': gif.length }); return res.end(gif); }
   if (u.pathname === '/data/list.json') { res.writeHead(500, { 'content-type': 'application/json', 'content-length': 2 }); return res.end('{}'); }
   if (u.pathname === '/collect/ev') { res.writeHead(204); return res.end(); }
+  if (u.pathname === '/ads.js' || u.pathname === '/own.js') { const js = `throw new Error('No slots found in ${u.pathname}')`; res.writeHead(200, { 'content-type': 'text/javascript', 'content-length': js.length }); return res.end(js); }
+  // a bot check page of a protection service: one that lets the browser on after a moment, and one that never does
+  if (u.pathname === '/guard' || u.pathname === '/guard-stuck') {
+    const passed = u.pathname === '/guard' && /(^|; )pass=1/.test(req.headers.cookie ?? '');
+    const body = passed ? html('Questions', '<h1>Newest questions</h1><p><a href="#q1">How to wait for a list</a></p>')
+      : `<!doctype html><html><head><title>Just a moment...</title></head><body><h1>example.test</h1><p>Performing security verification</p>${u.pathname === '/guard' ? "<script>setTimeout(() => { document.cookie = 'pass=1; path=/'; location.reload(); }, 1200)</script>" : ''}</body></html>`;
+    res.writeHead(passed ? 200 : 403, { 'content-type': 'text/html', 'content-length': Buffer.byteLength(body) });
+    return res.end(body);
+  }
   const body = pages[u.pathname]?.(u);
   res.writeHead(body ? 200 : 404, { 'content-type': 'text/html', 'content-length': Buffer.byteLength(body ?? '') });
   res.end(body ?? '');
@@ -559,6 +576,52 @@ let out; let r;
   out = await act([{ do: 'click', target: 'Reset', within: 'header' }, { do: 'expect_text', value: 'reset' }]);
   has('within: a part of the page that shows the word is read as the text, as before', out, /^PASSED 2\/2/);
   lacks('within: …and not as the element', out, 'taken as the <header>');
+}
+
+// ---------------------------------------------------------------- 16. a bot check page that finishes by itself
+{
+  r = { t: Date.now() };
+  out = await s.call('open', { url: `${base}/guard` });
+  has('guard: a bot check page that lets the browser on is waited for, and the site\'s page is listed', out, 'title: Questions', 'How to wait for a list', /bot check page \("Just a moment\.\.\."\) was shown and finished by itself after \d+(\.\d)?s: nothing on it was touched/);
+  lacks('guard: …and it is not called the page', out, 'this is not the site\'s own page');
+  out = await s.call('open', { url: `${base}/guard-stuck` });
+  has('guard: one that stays is said to stay, after a bounded wait', out, 'this is not the site\'s own page', /still shown after 8s of waiting/);
+  r = await timed([{ do: 'goto', value: `${base}/named` }]);
+  check('guard: a page that is no bot check is not waited for', r.ms < 2500, `${r.ms}ms`);
+}
+
+// ---------------------------------------------------------------- 17. a text that is only a name
+{
+  await s.call('open', { url: `${base}/named` });
+  out = await act([{ do: 'expect_text', value: 'The Milkmaid', timeout: 800 }]);
+  has('named: a text that is only the name of a picture link fails, and says whose name it is', out, /^FAILED at step 1\/1/, 'not shown as text', /link "The Milkmaid" \(e\d+\)/, 'expect_visible');
+  out = await act([{ do: 'expect_text', value: 'Close panel', timeout: 800 }]);
+  has('named: …and a button named by its label', out, /^FAILED at step 1\/1/, /button "Close panel" \(e\d+\)/);
+  out = await act([{ do: 'expect_text', value: 'Nothing like it', timeout: 800 }]);
+  lacks('named: a text that is nowhere is not said to be a name', out, 'not shown as text');
+}
+
+// ---------------------------------------------------------------- 18. an error thrown in another site's script
+{
+  out = await s.call('open', { url: `${base}/third-js` });
+  has('script error: one thrown in another site\'s script names that site', out, /JS-EXCEPTION Uncaught exception: No slots found in \/ads\.js \(in a script of another site: localhost:\d+\)/);
+  out = await s.call('open', { url: `${base}/own-js` });
+  has('script error: one thrown in the site\'s own script', out, /JS-EXCEPTION Uncaught exception: No slots found in \/own\.js/);
+  lacks('script error: …says no other site', out, 'another site');
+}
+
+// ---------------------------------------------------------------- 19. a snapshot whose root is a frame
+{
+  await s.call('open', { url: `${base}/consent` });
+  out = await s.call('snapshot', { root: 'iframe#cmpf' });
+  has('frame root: a root that is a frame lists the frame', out, /e\d+ button "Reject all"/, /e\d+ button "Accept all"/);
+  out = await s.call('snapshot', { root: '#cmp' });
+  has('frame root: …and so does a root that holds it', out, /e\d+ button "Reject all"/);
+  out = await s.call('snapshot', { root: 'main' });
+  lacks('frame root: a root without it does not', out, 'Reject all');
+  const reject = refOf(await s.call('snapshot', { root: 'iframe#cmpf' }), /(e\d+) button "Reject all"/);
+  out = await act([{ do: 'click', target: reject }]);
+  has('frame root: …and its refs work', out, /^PASSED 1\/1/);
 }
 
 // ---------------------------------------------------------------- 15. a role= selector in two rows, on a live step
