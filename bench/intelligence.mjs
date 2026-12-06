@@ -98,6 +98,30 @@ const writeFlow = (dir, name, steps, extra = {}) => {
   out = await s.call('act', { steps: [{ do: 'click', target: 'Drop approve' }, { do: 'click', target: ref2 }] });
   has('a ref whose control is gone is refused', out, /^FAILED at step 2\/2/, `Stale ref ${ref2}`);
   lacks('a ref whose control is gone never clicks another control', out, 'clicked reject');
+
+  // A field keeps its ref when the page draws it again, whatever role the browser gives it: the snapshot calls a number
+  // field a textbox, the browser a spinbutton. A cart draws its line again after every update.
+  out = await s.call('open', { url: `${base}/intel/refields` });
+  const refOf = (re) => re.exec(out)?.[1];
+  const fields = [
+    ['a number field', refOf(/(e\d+) \S+ "Quantity"/), { do: 'fill', value: '5' }, '5'],
+    ['a text field with suggestions', refOf(/(e\d+) \S+ "City"/), { do: 'fill', value: 'Paris' }, 'Paris'],
+    ['a search field with suggestions', refOf(/(e\d+) \S+ "Find"/), { do: 'fill', value: 'Rome' }, 'Rome'],
+    ['a list shown open', refOf(/(e\d+) \S+ "Size"/), { do: 'select', value: 'M' }, 'M'],
+    ['a date field', refOf(/(e\d+) \S+ "Delivery date"/), { do: 'fill', value: '2026-12-06' }, '2026-12-06'],
+    ['a plain text field', refOf(/(e\d+) \S+ "Name"/), { do: 'fill', value: 'Ann' }, 'Ann'],
+  ];
+  for (const [what, r, step, value] of fields) {
+    check(`${what} is listed with a ref`, !!r, out);
+    const got = await s.call('act', { steps: [{ do: 'click', target: 'Draw again' }, { ...step, target: r }, { do: 'expect_value', target: r, value }], snapshot: 'none' });
+    has(`${what} drawn again is found by its ref`, got, /^PASSED 3\/3/);
+  }
+  const more = refOf(/(e\d+) \S+ "More options"/);
+  let got = await s.call('act', { steps: [{ do: 'click', target: 'Draw again' }, { do: 'click', target: more }, { do: 'expect_text', value: 'Gift wrap is free' }], snapshot: 'none' });
+  has('a summary drawn again is found by its ref', got, /^PASSED 3\/3/);
+  // the opposite: another kind of control under the same name and in the same place is not the field
+  got = await s.call('act', { steps: [{ do: 'click', target: 'Change kind' }, { do: 'fill', target: fields[0][1], value: '7' }], snapshot: 'none' });
+  has('a box that took the place of the number field is not filled', got, /^FAILED at step 2\/2/, `Stale ref ${fields[0][1]}`);
   await s.close();
 }
 

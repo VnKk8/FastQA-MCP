@@ -216,6 +216,8 @@ export class Session {
     page;
     /** last snapshot lines (for diffs) and ref -> selector hints (for stale refs + recording) */
     lastLines = [];
+    /** form test ideas already named with their values in a page line of this session (forms.ts): each is named once */
+    ideasSaid = new Set();
     /** whether lastLines was cut at the line limit: what stood past it is not known */
     lastCut = false;
     /** per line of lastLines: listed after the cut, as part of what lies on top (a dialog, a frame over the screen) */
@@ -1691,7 +1693,7 @@ export class Session {
                 const a = await byRef.first().evaluate(rowAnchorInPage, ROWS).catch(() => undefined);
                 const hintCode = h.code ?? `page.locator(${JSON.stringify(h.hint)})`;
                 if (a?.anchor) {
-                    const target = positional(h.hint) && h.id ? identitySelector(h.id) : { record: recordOf(h.hint), code: hintCode };
+                    const target = positional(h.hint) && h.id ? await identitySelectorIn(sc, h.id, this.page) : { record: recordOf(h.hint), code: hintCode };
                     return { loc: byRef.first(), record: target.record, code: `${pre}.locator(${JSON.stringify(a.anchor)})${target.code.slice(4)}`, frame: fr(h.frame), within: a.anchor };
                 }
                 if (a?.row) {
@@ -1719,7 +1721,7 @@ export class Session {
         if (idLoc && !strict) {
             const v = idLoc.filter({ visible: true });
             if ((await v.count().catch(() => 0)) === 1) {
-                const sel = identitySelector(h.id);
+                const sel = await identitySelectorIn(sc, h.id, this.page);
                 return { loc: v.first(), record: sel.record, code: pre + sel.code.slice(4), frame: fr(h.frame) };
             }
         }
@@ -2363,8 +2365,19 @@ function identityLocator(sc, id, page) {
         return sc.getByLabel(name, { exact: !clipped }).and(page.locator('input[type=file]'));
     if (!ARIA_ROLES.has(id.role))
         return undefined;
-    return sc.getByRole(id.role, { name, exact: !clipped });
+    let loc = sc.getByRole(id.role, { name, exact: !clipped });
+    for (const f of otherForms(id.role))
+        loc = loc.or(formLocator(sc, f, name, clipped, page));
+    return loc;
 }
+const OTHER_FORMS = {
+    textbox: [{ role: 'spinbutton', tag: 'input' }, { role: 'combobox', tag: 'input' }],
+    searchbox: [{ role: 'combobox', tag: 'input' }],
+    combobox: [{ role: 'listbox', tag: 'select' }],
+    button: [{ tag: 'summary' }],
+};
+const otherForms = (role) => OTHER_FORMS[role] ?? [];
+const formLocator = (sc, f, name, clipped, page) => ('role' in f ? sc.getByRole(f.role, { name, exact: !clipped }) : sc.getByText(name, { exact: !clipped })).and(page.locator(f.tag));
 /** The same identity as a replayable selector and as export code. */
 function identitySelector(id) {
     const q = JSON.stringify;
@@ -2372,6 +2385,30 @@ function identitySelector(id) {
     const name = clipped ? id.name.slice(0, -1) : id.name;
     // the same form as the snapshot's own role hints (role=…[name="…"])
     return { record: `role=${id.role}[name=${q(name)}]`, code: `page.getByRole(${q(id.role)}, { name: ${q(name)}${clipped ? '' : ', exact: true'} })` };
+}
+/**
+ * The identity as a selector that finds the control in the page as it is now: under the role the browser gives it,
+ * when that is another one than the snapshot's (see OTHER_FORMS). A recording of it is then one a replay can find.
+ */
+async function identitySelectorIn(sc, id, page) {
+    const plain = identitySelector(id);
+    const forms = otherForms(id.role);
+    if (!forms.length)
+        return plain;
+    const q = JSON.stringify;
+    const clipped = id.name.endsWith('…');
+    const name = clipped ? id.name.slice(0, -1) : id.name;
+    if (await sc.getByRole(id.role, { name, exact: !clipped }).count().catch(() => 1))
+        return plain;
+    for (const f of forms) {
+        if (!(await formLocator(sc, f, name, clipped, page).count().catch(() => 0)))
+            continue;
+        if ('role' in f)
+            return identitySelector({ ...id, role: f.role });
+        const css = `${f.tag}:${clipped ? 'has-text' : 'text-is'}(${q(name)})`;
+        return { record: `css=${css}`, code: `page.locator(${q(css)})` };
+    }
+    return plain;
 }
 /** Longest `close` waits for the browser process to exit. */
 export const CLOSE_MAX_MS = 10_000;

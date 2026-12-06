@@ -1,4 +1,4 @@
-import { deadClick, deadClickSent, failed } from './quality/effects.js';
+import { deadClick, deadClickSent, deadSubmit, deadSubmitSeen, failed } from './quality/effects.js';
 const q = JSON.stringify;
 const clip = (s, n) => { s = s.replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
 export const FACT = '  ↳ ';
@@ -73,6 +73,9 @@ export function effectLine(e, own, gone) {
             parts.push(`nothing sent: the browser blocked the form. Invalid: ${fields}${p.invalid.length > 4 ? `, +${p.invalid.length - 4} more` : ''}`);
         }
     }
+    const unsent = deadSubmit(e);
+    if (unsent)
+        parts.push(`the form was not sent and nothing says why: ${deadSubmitSeen(unsent)}`);
     if (deadClick(e)) {
         const s = deadClickSent(e);
         parts.push(`no effect within ${e.watchedMs}ms: ${s.none}, no page change${s.meanwhile}`);
@@ -123,15 +126,18 @@ function lev(a, b) {
     }
     return prev[b.length];
 }
-/** The one line about a page that open adds, or '' when there is nothing to say. `ideas`: form test ideas available. */
-export function pageLine(f, ideas = 0) {
+/**
+ * The one line about a page that open adds, or '' when there is nothing to say. `ideas`: form test ideas available;
+ * `examples`: a few of them with their values, not yet named in this session (see forms.ts).
+ */
+export function pageLine(f, ideas = 0, examples = '') {
     if (!f)
         return '';
     if (f.botCheck)
         return `\n↳ bot check: this is not the site's own page (${q(f.botCheck)}). fastqa does not try to get past it`;
     const parts = [];
     if (f.forms)
-        parts.push(`${f.forms} form${f.forms === 1 ? '' : 's'}, ${f.fields} field${f.fields === 1 ? '' : 's'} (${f.required} required)${ideas ? `, ${ideas} test idea${ideas === 1 ? '' : 's'} in evidence view "forms"` : ''}`);
+        parts.push(`${f.forms} form${f.forms === 1 ? '' : 's'}, ${f.fields} field${f.fields === 1 ? '' : 's'} (${f.required} required)${ideas ? `, ${ideas} test idea${ideas === 1 ? '' : 's'} in evidence view "forms"${examples ? `, e.g. ${examples}` : ''}` : ''}`);
     if (f.captcha)
         parts.push('a captcha is shown (fastqa does not solve it)');
     return parts.length ? `\n↳ page: ${parts.join(' · ')}` : '';

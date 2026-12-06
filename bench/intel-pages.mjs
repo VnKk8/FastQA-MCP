@@ -53,6 +53,21 @@ const render = () => { const l = document.getElementById('list'); l.innerHTML = 
 render();
 document.getElementById('swap').onclick = () => { order = order.slice().reverse(); render(); };
 document.getElementById('drop').onclick = () => { order = ['reject']; render(); };`),
+  // fields the snapshot names by what a person does with them, while the browser gives them another role (a number
+  // field, a field with suggestions, a list shown open): drawn again as they were, or as another kind of control
+  refields: () => shell('Intel refields', `<h1>Order line</h1><div id="form"></div>
+<button type="button" id="again">Draw again</button> <button type="button" id="kind">Change kind</button>
+<datalist id="cities"><option value="Paris"></option><option value="Rome"></option></datalist><p role="status" id="st"></p>`, `
+const draw = (other) => { document.getElementById('form').innerHTML = (other
+  ? '<label><input id="q" type="checkbox"> Quantity</label>'
+  : '<label>Quantity <input id="q" type="number" value="1"></label>')
+  + ' <label>City <input id="c" list="cities"></label> <label>Find <input id="f" type="search" list="cities"></label>'
+  + ' <label>Size <select id="z" size="3"><option>S</option><option>M</option><option>L</option></select></label>'
+  + ' <label>Delivery date <input id="d" type="date"></label> <label>Name <input id="n"></label>'
+  + ' <details><summary>More options</summary><p>Gift wrap is free</p></details>'; };
+draw(false);
+document.getElementById('again').onclick = () => draw(false);
+document.getElementById('kind').onclick = () => draw(true);`),
   // feedback rules
   falsesuccess: () => shell('Intel false success', `<h1>Profile</h1><button type="button" id="b">Save profile</button><div id="t"></div>`, `
 document.getElementById('b').onclick = async () => { await ${post('/api/intel/fail', "'{\"p\":1}'")}; const t = document.createElement('div'); t.className = 'toast toast-success'; t.setAttribute('role', 'status'); t.textContent = 'Profile saved successfully'; document.body.appendChild(t); };`),

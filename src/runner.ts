@@ -10,6 +10,7 @@ import { swipeGesture, swipeLine, movedBefore, movedAfter, movedLine, wheelAsked
 import { pointerAct } from './moving.js';
 import { navigate } from './navigation.js';
 import { reachInPage, reachLine } from './reach.js';
+import { heldInPage, type Held } from './kept.js';
 
 /** How long an upload step waits for the file picker once its click on an element that is not a file input has landed. */
 const CHOOSER_WAIT_MS = 2000;
@@ -38,7 +39,18 @@ export interface StepResult {
   facts?: string[];
   /** read once the step has settled: a fact when `want` (facts are shown), otherwise only the clean-up (swipe: what moved) */
   after?: (want: boolean) => Promise<string | undefined>;
+  /**
+   * The step set a field, a list or a box (only with `track`, never for a secret): what the control held right after,
+   * and how to read it again once later steps have run (see kept.ts). `read` gives undefined when it cannot be said:
+   * the page is another one by then, or the control is not there any more.
+   */
+  entered?: { was: Held; read: () => Promise<Held | undefined> };
 }
+
+/** How long a control that was set is read for again at the end of its batch: it is there or it is not. */
+const HELD_READ_MS = 300;
+/** A page, for the question whether a control is still on the one it was set on: its address without the fragment. */
+const pageKey = (u: string) => { try { const x = new URL(u); return x.origin + x.pathname + x.search; } catch { return u; } };
 
 /** How long a swipe's effect (a snap, a transition) is waited for once the step settled, before it is read anyway. */
 const MOVED_CAP_MS = 1000;
@@ -314,7 +326,7 @@ async function botCheckWait(page: Page, max: number, signal?: AbortSignal): Prom
 export const PROMPT_VAR = 'dialog_answer';
 
 /** `replay`: the step comes from a saved flow (flow run, CLI), which runs as it was recorded. */
-export async function runStep(session: Session, s: Step, tmpl?: Step, o: { replay?: boolean } = {}): Promise<StepResult> {
+export async function runStep(session: Session, s: Step, tmpl?: Step, o: { replay?: boolean; track?: boolean } = {}): Promise<StepResult> {
   // V(): how a value appears in exported code. Templated values ({{x}}) become env lookups, never literals.
   const V = (bound: string) => (tmpl?.value && /\{\{\w+\}\}/.test(tmpl.value) ? envLiteral(tmpl.value) : q(bound));
   const page = session.page!;
@@ -325,6 +337,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
   let note = '';
   const facts: string[] = [];
   let after: StepResult['after'];
+  let entered: StepResult['entered'];
   let target: Locator | undefined; // the element the step acted on, to explain a failure
   // the container limit and the recorded identity go with every target lookup, and back into the recording
   const opt = { within: s.within, identity: s.id };
@@ -347,6 +360,25 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
     if (r.many && nth === undefined) nth = await severalNote(r.many);
     return r;
   };
+  // A control this step set, for the batch to read again after its later steps (kept.ts). Read without waiting: it is
+  // there or it is not. A name finds the control the page drew in its place by itself; a ref is looked up once more
+  // (its element carried the ref, the one in its place does not). Nothing is read on another page.
+  const tracked = (loc: Locator, was: Held): StepResult['entered'] => {
+    const at = pageKey(page.url());
+    const held = async (l: Locator) => ((await l.count().catch(() => 0)) ? (await l.evaluate(heldInPage, undefined, { timeout: HELD_READ_MS }).catch(() => null)) ?? undefined : undefined);
+    return {
+      was,
+      read: async () => {
+        if (session.page !== page || page.isClosed() || pageKey(page.url()) !== at) return undefined;
+        const now = await held(loc);
+        if (now || !s.target || !/^e\d+$/.test(s.target.trim())) return now;
+        const again = await session.resolve(s.target, 'fill', HELD_READ_MS, s.frame, opt).catch(() => undefined);
+        return again ? held(again.loc) : undefined;
+      },
+    };
+  };
+  /** A value that is never read back: one from a placeholder, and one for a field named like a secret. */
+  const secret = () => !!boundVars.get(s)?.length || /pass|pwd|secret|token/i.test(s.target || '');
   // a within read as an element (see Session.withinElement): said on the line
   let whole = '';
   try {
@@ -457,6 +489,11 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
         }
         // a box the page takes out when it changes is clicked in the spec: check() would wait for it there as well; one
         // under its label is clicked as a person's click is, through the label (fq.act)
+        // a box that was ticked or cleared: its state now, for a batch that goes on (one the page took out was not read)
+        if (o.track && held && !replaced) {
+          const was = await r.loc.evaluate(heldInPage, undefined, { timeout: HELD_READ_MS }).catch(() => null);
+          if (was?.kind === 'box' && was.v === (s.do === 'check' ? 'checked' : 'unchecked')) entered = tracked(r.loc, was);
+        }
         const act = s.do === 'rightclick' ? "click({ button: 'right' })" : replaced ? 'click()' : `${s.do}()`;
         recorded = { ...s, target: r.record, frame: r.frame, ...keep(r), code: moving || over ? `await fq.act(${r.code}, ${q(replaced ? 'click' : s.do)}${s.timeout !== undefined ? `, ${timeout}` : ''});` : `await ${r.code}.${act};` };
         break;
@@ -594,6 +631,8 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
               const cut = held.ml > 0 && value.length > held.ml && held.v === value.slice(0, held.ml);
               facts.push(`field holds ${q(held.v.length > 60 ? held.v.slice(0, 59) + '…' : held.v)}${cut ? ` (maxlength ${held.ml})` : ''}`);
             }
+            // what the field holds now is what a later step of the batch is expected to leave in it
+            if (o.track && held) entered = tracked(inner?.loc ?? r.loc, { kind: 'text', v: held.v });
           }
         }
         if (s.do === 'type') { await r.loc.click({ timeout }); await r.loc.pressSequentially(value, { delay: 10 }); }
@@ -636,7 +675,12 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
           } else await r.loc.selectOption(value, { timeout });
         }
         if (reach) facts.push(reachLine(reach, s.do === 'select' ? 'The option was chosen' : 'The value was set'));
-        const method = s.do === 'select' ? 'selectOption' : s.do === 'type' ? 'pressSequentially' : 'fill';
+        // typed keys and a chosen option: what the control holds now, read once and only for a batch that goes on
+        if (o.track && s.do !== 'fill' && !secret()) {
+          const was = await r.loc.evaluate(heldInPage, undefined, { timeout: HELD_READ_MS }).catch(() => null);
+          if (was) entered = tracked(r.loc, was);
+        }
+        const method =s.do === 'select' ? 'selectOption' : s.do === 'type' ? 'pressSequentially' : 'fill';
         recorded = { ...s, target: r.record, frame: r.frame, ...keep(r), code: `await ${inner?.code ?? r.code}.${method}(${picked ?? V(value)});` };
         break;
       }
@@ -1132,7 +1176,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
     }
     // a value read from the target (expect_text with no value) is kept as recorded above
     if (recorded && tmpl?.value !== undefined && tmpl.value !== '' && s.do !== 'dialog') recorded.value = tmpl.value;
-    return { ok: true, ms: Date.now() - t0, line: `✓ ${label}${tookPart(took)}${taken}${nth ?? ''}${whole}${note ? ' — ' + note : ''} (${Date.now() - t0}ms)`, recorded, facts, after };
+    return { ok: true, ms: Date.now() - t0, line: `✓ ${label}${tookPart(took)}${taken}${nth ?? ''}${whole}${note ? ' — ' + note : ''} (${Date.now() - t0}ms)`, recorded, facts, after, ...(entered ? { entered } : {}) };
   } catch (e: any) {
     const full = String(e?.message || e);
     const msg = full.split('\n')[0].replace(/^(?:locator|elementHandle)\.\w+: /, '');

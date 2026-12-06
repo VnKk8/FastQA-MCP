@@ -22,7 +22,7 @@ import { VERSION } from './version.js';
 import { COOKIE_CHOICES } from './cookies.js';
 import { closest, pageLine, eventText, FACT } from './facts.js';
 import { AGENT_GUIDE } from './guide.js';
-import { formIdeas, renderFormIdeas } from './forms.js';
+import { formIdeas, renderFormIdeas, ideaExamples } from './forms.js';
 import { visualAuditInPage, renderVisual, sanitizeVisual, sanitizeCover, mergeVisual } from './visual.js';
 import { reducedMotionLine } from './motion.js';
 installServices();
@@ -232,7 +232,7 @@ server.registerTool('open', {
         // a session in the installed Chrome or Edge, because Playwright's Chromium was not there or did not start, says so
         // on every open; that the server downloaded the browser first is said once
         + (browserKind(session.browser) === 'bundled' ? install.news() : fallbackLine(browserKind(session.browser) ?? '', fallbackReason(session.browser), install.state, { version: install.version, now: Date.now() }));
-    return text(session, `${page}${pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0)}${layout}${busy}${motionFact}${shell}${said}${happened}${second}${guardLine}${banner}\n(${Date.now() - t0}ms)${tag(lane)}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
+    return text(session, `${page}${pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0, ideas ? ideaExamples(ideas, session.ideasSaid) : undefined)}${layout}${busy}${motionFact}${shell}${said}${happened}${second}${guardLine}${banner}\n(${Date.now() - t0}ms)${tag(lane)}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
 }, { opens: true }));
 /** " · session time 4m36s" at the end of an act result's QA line: the time since the session's first open. The agent cannot read a clock, and guesses badly without one. */
 function sessionClock(session) {
@@ -461,7 +461,7 @@ server.registerTool('act', {
     const busy = busyLine(session);
     if (stripHash(snap.url) !== stripHash(urlBefore)) {
         const ideas = snap.page?.forms ? formIdeas(lines) : undefined;
-        arrived = pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0) + await layoutLine(session);
+        arrived = pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0, ideas ? ideaExamples(ideas, session.ideasSaid) : undefined) + await layoutLine(session);
     }
     // with motion "reduce": how a page the batch arrived at answers the setting (after the busy line: both come from the
     // same wait), or, once on a page seen before, what became of the elements a script was changing; nothing otherwise

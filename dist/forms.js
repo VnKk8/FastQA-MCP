@@ -87,7 +87,28 @@ function ideasFor(f) {
     if (f.required)
         add('required: empty, and only spaces', ['', '   ']);
     const t = (f.type ?? '').toLowerCase();
+    // What the field is for, where the page declares nothing that guards it: a phone number typed as plain text takes
+    // letters unless the form checks it itself, and that check is what a tester tries first. Read from the field's name
+    // and type; a field with a pattern of its own, a secret one and one that only sounds alike ("Photo title") get none.
+    const lead = (what, values) => out.push({ field: label, ref: f.ref, what, values, lead: true });
+    const named = (re) => re.test(f.name);
+    if (!secret && t !== 'password' && !f.pattern) {
+        if (t === 'tel' || named(/\b(phone|telephone|mobile|cell ?phone)\b/i))
+            lead('not a phone number: letters, which a form that checks its fields refuses', ['abc']);
+        else if (t !== 'email' && named(/\be-?mail\b/i))
+            lead('not an e-mail address: the field is plain text, so only the form itself can refuse it', ['user@']);
+        else if (named(/\b(zip|postal|post ?code)\b/i))
+            lead('not a postal code: letters only', ['abc']);
+        else if (named(/\b(coupon|promo(tion)?|voucher|discount|gift ?card) ?(code)?\b/i))
+            lead('a code that does not exist: it should be refused with a message', ['FAKE123']);
+        else if (f.role === 'searchbox' || t === 'search' || named(/^search\b/i))
+            lead('a term nothing matches: the page should say so', ['zzqqx']);
+        else if (t !== 'number' && f.role !== 'slider' && !['date', 'time', 'datetime-local', 'month', 'week'].includes(t) && named(/\b(qty|quantity|amount|how many|number of)\b/i))
+            lead('not a number, zero, a negative number', ['abc', '0', '-1']);
+    }
     if (t === 'number' || f.role === 'slider') {
+        if (t === 'number' && !isNum(f.min))
+            lead('no lower limit is declared: zero, a negative number', ['0', '-1']);
         const step = isNum(f.step) ? Number(f.step) : undefined;
         const d = Math.max(decimals(f.min ?? '0'), decimals(f.max ?? '0'), decimals(f.step ?? '1'));
         const delta = step && step > 0 ? step : d ? 10 ** -d : 1;
@@ -137,11 +158,24 @@ export function formIdeas(lines, max = MAX_IDEAS) {
         all.push({ field: '(form)', ref: '', what: `all ${required} required fields empty, then submit: each should be flagged`, values: [] });
     return { fields: fields.length, ideas: all.slice(0, max), omitted: Math.max(0, all.length - max), notEditable };
 }
+/**
+ * A few ideas as examples for the page line, each with its values: the ones drawn from what a field is for first. An
+ * idea is named once in a session (`said`), so a search box that every page carries costs its words once.
+ */
+export function ideaExamples(r, said, max = 3) {
+    const key = (i) => `${i.field}|${i.what}`;
+    // not the ideas every tester has without being told: a required field left empty (the line counts those), an option of a list
+    const fresh = r.ideas.filter((i) => i.values.length && !/^(options seen|required)/.test(i.what) && !said.has(key(i)));
+    const picked = [...fresh.filter((i) => i.lead), ...fresh.filter((i) => !i.lead)].slice(0, max);
+    for (const i of picked)
+        said.add(key(i));
+    return picked.map((i) => `${q(i.field)} ← ${i.values.map((v) => q(v)).join(', ')} (${i.what.split(':')[0]})`).join('; ');
+}
 /** The text view of the ideas, grouped by field. */
 export function renderFormIdeas(r) {
     if (!r.fields)
         return 'forms: no form fields in the current snapshot (open the page with the form, or take a snapshot, then ask again)';
-    const head = `forms: ${r.ideas.length + r.omitted} test idea${r.ideas.length + r.omitted === 1 ? '' : 's'} for ${r.fields} field${r.fields === 1 ? '' : 's'}${r.omitted ? ` (${r.ideas.length} shown, ${r.omitted} more)` : ''} — from the constraints the page declares; nothing was filled or submitted`;
+    const head = `forms: ${r.ideas.length + r.omitted} test idea${r.ideas.length + r.omitted === 1 ? '' : 's'} for ${r.fields} field${r.fields === 1 ? '' : 's'}${r.omitted ? ` (${r.ideas.length} shown, ${r.omitted} more)` : ''} — from the constraints the page declares and from what a field is for; nothing was filled or submitted`;
     const byField = new Map();
     for (const i of r.ideas)
         byField.set(`${i.field}${i.ref ? ` (${i.ref})` : ''}`, [...(byField.get(`${i.field}${i.ref ? ` (${i.ref})` : ''}`) ?? []), i]);
@@ -150,6 +184,6 @@ export function renderFormIdeas(r) {
         head,
         ...lines,
         ...(r.notEditable.length ? [`not editable here (disabled): ${r.notEditable.slice(0, 8).map((n) => q(n)).join(', ')}`] : []),
-        'Provenance: client constraints declared in the page; server enforcement is not verified. Check the safe ones first (fill, then expect the field\'s invalid:"…" message); a submission that creates data is a separate, deliberate test.',
+        'Provenance: client constraints declared in the page, and what a field is for where nothing is declared (its name and type: a guess at what the form should refuse); server enforcement is not verified. Check the safe ones first (fill, then expect the field\'s invalid:"…" message); a submission that creates data is a separate, deliberate test.',
     ].join('\n');
 }

@@ -24,12 +24,14 @@ const baseline = stable(slashes(readFileSync('bench/fixtures/legacy/responses-1.
 //  - the first clean QA line of a session says what clean covers: "QA: clean (no failed request …) · …"
 //  - 1.0.12: a failed expect_text on the whole page names the nearest lines of the page ("Nearest on the page: …") in
 //    place of the start of its text ("Visible text starts: …"); on both sides the line is compared up to "not found."
+//  - 1.0.12: the "↳ page: …" line names up to three of its test ideas with their values (", e.g. …"); compared without them
 const now = await runContractScript({ FASTQA_FOLD: 'off' });
+const EXAMPLES = /^(↳ page: .* test ideas? in evidence view "forms"), e\.g\. .*$/;
 const ADDED = /^\s*↳ (text|layout) /;
 const CLOCK = /^(QA: .*) · session time (\d+m)?\d+s$/;
 const COVERS = /^QA: clean \(no failed request to the site, no JS or console error\) · /;
 const NEAR = / not found\. (?:Visible text starts|Nearest on the page): .*$/gm;
-const strip = (s) => stable(s).split('\n').filter((l) => !ADDED.test(l)).map((l) => l.replace(CLOCK, '$1').replace(COVERS, 'QA: clean · ')).join('\n').replace(NEAR, ' not found. …');
+const strip = (s) => stable(s).split('\n').filter((l) => !ADDED.test(l)).map((l) => l.replace(CLOCK, '$1').replace(COVERS, 'QA: clean · ').replace(EXAMPLES, '$1')).join('\n').replace(NEAR, ' not found. …');
 const sections = (s) => new Map(s.split(/^### /m).filter(Boolean).map((b) => { const i = b.indexOf('\n'); return [b.slice(0, i), b.slice(i + 1).trimEnd()]; }));
 const want = sections(baseline.replace(NEAR, ' not found. …')); const got = sections(strip(now.responses));
 for (const [key, body] of got) if (key.startsWith('act ')) got.set(key, body.split('\n').filter((l) => !/^↳ page: /.test(l)).join('\n'));

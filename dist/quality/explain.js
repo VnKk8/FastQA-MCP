@@ -1,6 +1,8 @@
 const READ = /^(GET|HEAD|OPTIONS)$/;
 /** The `actual` of a BROKEN-IMAGE finding for a shown image without a source: nothing was requested, so there is no response to look at. */
 export const NO_SOURCE = 'the image is shown but its src is empty';
+/** The end of the `actual` of a NET-4XX finding for a page the browser went to (not a call the page made). */
+export const PAGE_ANSWER = ' for a page the browser went to';
 /** How sure the link between an observation and an action is, in plain words. */
 export function relationOf(a, describe) {
     switch (a.confidence) {
@@ -25,6 +27,10 @@ export function explain(f, describe) {
                 ? { relation, impact: `the server failed ${call}; what it should have saved or sent may be missing (not verified)`, next: `check the resulting state (the record, message or email it should create) ${noResubmit}` }
                 : { relation, impact: `the server failed to deliver ${call}; the page may show incomplete or stale data (not verified)`, next: 'check in a snapshot whether the page shows complete data (a snapshot reads the page, not the server)' };
         case 'NET-4XX':
+            // a page the browser went to: there are no inputs to compare, and the lead is the link that led there
+            if (ep && f.actual?.endsWith(PAGE_ANSWER)) {
+                return { relation, impact: `the site has no page at ${ep.route}, or refuses it (not verified why)`, next: 'if a link or button of the site led there, that link is the defect: note the page it is on. An address that was typed or guessed is none; for an intended negative test, give it an expect_request step' };
+            }
             return { relation, impact: `the server refused ${call}; expected only in a negative test (not verified)`, next: `compare the inputs with what the endpoint accepts; if it was an intended negative test, give that test an expect_request step${write ? ', and do not send it again now to confirm' : ''}` };
         case 'NET-FAIL':
             return write
@@ -56,6 +62,8 @@ export function explain(f, describe) {
             return { relation, impact: 'the client retried with one idempotency key; that is safe only if the backend honours the key (not verified)', next: `check that only one record or charge exists ${noResubmit}` };
         case 'DEAD-CLICK':
             return { relation, impact: 'the control did nothing visible; it may be broken, or it may need a precondition', next: 'check in a snapshot whether the control is disabled or waits for a precondition (a selection, a required field); do not click it again to find out' };
+        case 'DEAD-SUBMIT':
+            return { relation, impact: 'a person who filled the form cannot tell whether it was sent; the submission may be broken, or refused without a message', next: 'look at the form in a snapshot or a screenshot for a field that is refused without words (a missing required value, a highlight); do not submit it again to find out' };
         case 'STUCK-LOADING':
             return { relation, impact: 'the page still shows it is loading although its calls finished; the person may wait forever', next: 'if it matters, take one snapshot to see whether the indicator has cleared' };
         case 'BROKEN-IMAGE':

@@ -54,8 +54,40 @@ export function deadClick(e) {
         || (c.tag === 'a' && !!c.href);
     if (!control)
         return false;
+    // a filled form that was not sent is said as that (deadSubmit), not as a click without effect
+    if (deadSubmit(e))
+        return false;
     return !e.requests.length && !e.navigatedTo && !e.newPage && !e.events.length && !changedIn(p) && !changedIn(e.gap)
         && !(e.others?.() ?? []).some((r) => mayBeOwn(r, e.action.actionId));
+}
+/**
+ * A form that held values was submitted by a click, and nothing came of it that a person or a server could notice: no
+ * request that could carry it, no navigation, no dialog; the form is still there with its values, the text of the page
+ * is what it was, and no field is marked invalid. Fields that only changed their look are counted (`styled`): a
+ * highlight without words. Returned as the form was last seen; undefined when the page answered in any way, when it
+ * shows other text for any reason (a page that keeps changing is never judged), and for a form the page took away.
+ */
+export function deadSubmit(e) {
+    const p = e.probe;
+    if (!p?.click?.submit || !/^(click|dblclick)$/.test(e.action.do))
+        return undefined;
+    const f = e.gap?.form ?? p.form;
+    if (!f || !f.shown || !f.same)
+        return undefined;
+    const answered = (x) => !!x && (x.changed || x.invalid.length > 0 || x.messages.length > 0 || x.marked > 0);
+    if (answered(p) || answered(e.gap))
+        return undefined;
+    if (e.requests.length || e.navigatedTo || e.newPage || e.events.length)
+        return undefined;
+    // whoever sent it: a call, a document, a beacon or anything that is not a plain GET may have carried the form away
+    if ((e.others?.() ?? []).some((r) => r.method !== 'GET' || /^(fetch|xhr|document|ping|websocket|eventsource|other)$/.test(r.resourceType)))
+        return undefined;
+    return f;
+}
+/** What was seen of a form that was not sent (deadSubmit), said the same in its fact line and its finding. */
+export function deadSubmitSeen(f) {
+    const look = f.styled ? `; ${f.styled} element${f.styled === 1 ? '' : 's'} of the form changed style only (a highlight without words?)` : '';
+    return `no request, the text of the page is unchanged, no field is marked invalid${look}; its ${f.filled} filled field${f.filled === 1 ? ' is as it was' : 's are as they were'}`;
 }
 /**
  * A call to the site this action may have sent: it started while another action still had calls in flight, so the

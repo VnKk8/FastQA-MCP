@@ -5,9 +5,10 @@ import { runStep, bind, labelOf } from './runner.js';
 import { summarize } from './quality/summary.js';
 import { INTERACTIVE, NAVIGATES } from './correlation/actions.js';
 import { framesStart, framesRead, framesLine } from './frames.js';
-import { PROBED, failed, deadClick, silentFailures, stuckLoading, toldOf } from './quality/effects.js';
+import { PROBED, failed, deadClick, deadSubmit, silentFailures, stuckLoading, toldOf } from './quality/effects.js';
 import { mergeProbes, EMPTY_SRC } from './probe.js';
 import { effectLine, eventText, FACT } from './facts.js';
+import { keptLine, emptied } from './kept.js';
 /** How long after its action a suspected silent failure or dead click is watched before it is judged (only then). */
 const SUSPECT_WAIT_MS = 1000;
 /** Steps after which the page is given a bounded moment to settle (the 0.3 set, plus cookies, upload, swipe, scroll and back). */
@@ -17,6 +18,12 @@ const FRAMED = /^(click|dblclick|rightclick|hover|swipe|scroll|press|select|chec
 /** The frames of such a step are counted until at least this long after it, longer while a finite animation runs. */
 const FRAMES_MIN_MS = 1000;
 const FRAMES_CAP_MS = 3000;
+/**
+ * Steps after which a value the batch set earlier is read again (kept.ts): the ones that save, submit or change the
+ * page around it. Not another entry (a fill, typed keys), and not a navigation: a page loaded again has lost what was
+ * only typed.
+ */
+const READ_AFTER = /^(click|dblclick|rightclick|press|select|check|uncheck|upload)$/;
 export async function runBatch(session, steps, o) {
     const obs = session.obs;
     const t0 = Date.now();
@@ -37,6 +44,8 @@ export async function runBatch(session, steps, o) {
         brokenImages(session, owner >= 0 ? watched[owner]?.action : undefined, data);
         return data;
     };
+    // what the batch set, by control: the last entry of a control is the one a later step is expected to leave in it
+    const entered = new Map();
     const earlier = session.takeEvents(); // between the previous batch and this one
     const assertions = { passed: 0, failed: 0 };
     let ok = true;
@@ -83,10 +92,14 @@ export async function runBatch(session, steps, o) {
             if (framedPage)
                 await framedPage.evaluate(framesStart).catch(() => { });
             try {
-                const r = await runStep(session, bind(step, o.vars ?? {}, session.redactor), step, { replay: o.kind === 'flow' });
+                // a value is tracked only where it can be said: facts are shown and a step that may change it follows
+                const track = !!o.facts && steps.slice(i + 1).some((x) => READ_AFTER.test(x.do));
+                const r = await runStep(session, bind(step, o.vars ?? {}, session.redactor), step, { replay: o.kind === 'flow', track });
                 obs.actions.executed(action); // what follows is the settle phase
                 const executedAt = Date.now();
                 stepOk = r.ok;
+                if (r.ok && r.entered)
+                    entered.set(JSON.stringify([r.recorded?.target ?? step.target, r.recorded?.frame ?? step.frame, r.recorded?.within ?? step.within]), { i, e: r.entered });
                 lines.push(o.number ? `${String(i + 1).padStart(2)}. ${r.line}` : r.line);
                 facts[i] = (r.facts ?? []).map((f) => FACT + f);
                 // the settle belongs to the action: requests it triggers are attributed while it runs
@@ -181,6 +194,33 @@ export async function runBatch(session, steps, o) {
         if (o.finalSettleMs && !cancelled && (unsettled || !ok || session.inflightSince(t0)))
             await session.settle(o.finalSettleMs, t0);
         await runStateChecks(session);
+        // A value that did not hold (kept.ts): each control the batch set is read once more, now that the page is at rest,
+        // when a step that may have changed it ran after it. Said under the step that set it.
+        if (entered.size && !cancelled) {
+            const read = await Promise.all([...entered.values()].map(async ({ i, e }) => {
+                let last = -1;
+                for (let j = watched.length - 1; j > i && last < 0; j--)
+                    if (watched[j] && READ_AFTER.test(steps[j].do))
+                        last = j;
+                if (last < 0)
+                    return undefined; // no such step ran after it (it failed, or the batch ended before it)
+                const now = await e.read().catch(() => undefined);
+                if (!now)
+                    return undefined;
+                // the step is named by its control, not by a bare ref: click "Update" says more than click "e12"
+                const by = steps[last];
+                const name = by.target && /^e\d+$/.test(by.target.trim()) ? session.hints.get(by.target.trim())?.id?.name : undefined;
+                return { i, was: e.was, now, after: labelOf(name ? { ...by, target: name } : by) };
+            }));
+            const got = read.filter((x) => !!x);
+            // a text of this batch that is empty now: the form was reset, and its boxes and lists went back with it
+            const reset = got.some((g) => emptied(g.was, g.now));
+            for (const g of got) {
+                const line = reset && g.was.kind !== 'text' ? undefined : keptLine(g.was, g.now, g.after);
+                if (line)
+                    (facts[g.i] ??= []).push(FACT + line);
+            }
+        }
         // the gap after the last watched action closes now; a batch of navigations only (open) has nothing to judge
         if (watched.some((w) => w?.probed) && lastOwner >= 0)
             await drain(lastOwner, 'gap');
@@ -323,7 +363,7 @@ function judge(session, watched, windows, events) {
 }
 const suspicious = (e, obs) => {
     try {
-        return !NAVIGATES.test(e.action.do) && (deadClick(e) || silentFailures(e, (r) => obs.sentAgain(r)).length > 0 || stuckLoading(e).length > 0);
+        return !NAVIGATES.test(e.action.do) && (deadClick(e) || !!deadSubmit(e) || silentFailures(e, (r) => obs.sentAgain(r)).length > 0 || stuckLoading(e).length > 0);
     }
     catch {
         return false;

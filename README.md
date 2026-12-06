@@ -465,7 +465,7 @@ While steps run, FastQA watches the browser and applies deterministic rules (no 
 | :---: | :--- | :--- |
 | 🌐 | **Network and page errors** | `NET-5XX`, `NET-4XX`, `NET-FAIL`, `JS-EXCEPTION`, `CONSOLE-ERROR` (first party only), `NET-UNPARSED` (a 200 the page could not read as JSON) |
 | 💬 | **What the person was told** | `SILENT-FAILURE` (a save failed and the page said nothing), `FALSE-SUCCESS` ("Saved!" although every save failed), `FALSE-FAILURE` (an error message although every call succeeded), `STUCK-LOADING` (a spinner outlives its calls) |
-| 🖱️ | **Clicks and submits** | `DUPLICATE-SUBMIT` (same body sent twice; idempotency keys respected), `KEYED-RETRY`, `DEAD-CLICK`, `BROKEN-IMAGE` |
+| 🖱️ | **Clicks and submits** | `DUPLICATE-SUBMIT` (same body sent twice; idempotency keys respected), `KEYED-RETRY`, `DEAD-CLICK`, `DEAD-SUBMIT` (a filled form that was not sent, and nothing says why), `BROKEN-IMAGE` |
 | ⚙️ | **Optional, when configured** | `BUSINESS-ERROR` (e.g. HTTP 200 with `success: false`), `ENVELOPE-ERROR`, `CONTRACT-*` (OpenAPI or Swagger, JSON or YAML; body schemas need payload capture), `PERF-SLOW`, `PERF-CALLS`, `PERF-BASELINE`, `STATE-INVARIANT` |
 
 - **Honest attribution.** A request belongs to the action that started it, labelled `direct`, `inferred`, `ambiguous` or `unattributed`.
