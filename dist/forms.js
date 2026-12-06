@@ -87,7 +87,28 @@ function ideasFor(f) {
     if (f.required)
         add('required: empty, and only spaces', ['', '   ']);
     const t = (f.type ?? '').toLowerCase();
+    // What the field is for, where the page declares nothing that guards it: a phone number typed as plain text takes
+    // letters unless the form checks it itself, and that check is what a tester tries first. Read from the field's name
+    // and type; a field with a pattern of its own, a secret one and one that only sounds alike ("Photo title") get none.
+    const lead = (what, values, kind) => out.push({ field: label, ref: f.ref, what, values, lead: true, ...(kind ? { kind } : {}) });
+    const named = (re) => re.test(f.name);
+    if (!secret && t !== 'password' && !f.pattern) {
+        if (t === 'tel' || named(/\b(phone|telephone|mobile|cell ?phone)\b/i))
+            lead('not a phone number: letters, which a form that checks its fields refuses', ['abc'], 'phone');
+        else if (t !== 'email' && named(/\be-?mail\b/i))
+            lead('not an e-mail address: the field is plain text, so only the form itself can refuse it', ['user@'], 'email');
+        else if (named(/\b(zip|postal|post ?code)\b/i))
+            lead('not a postal code: letters only', ['abc'], 'postal');
+        else if (named(/\b(coupon|promo(tion)?|voucher|discount|gift ?card) ?(code)?\b/i))
+            lead('a code that does not exist: it should be refused with a message', ['FAKE123'], 'code');
+        else if (f.role === 'searchbox' || t === 'search' || named(/^search\b/i))
+            lead('a term nothing matches: the page should say so', ['zzqqx']);
+        else if (t !== 'number' && f.role !== 'slider' && !['date', 'time', 'datetime-local', 'month', 'week'].includes(t) && named(/\b(qty|quantity|amount|how many|number of)\b/i))
+            lead('not a number, zero, a negative number', ['abc', '0', '-1'], 'amount');
+    }
     if (t === 'number' || f.role === 'slider') {
+        if (t === 'number' && !isNum(f.min))
+            lead('no lower limit is declared: zero, a negative number', ['0', '-1'], 'floor');
         const step = isNum(f.step) ? Number(f.step) : undefined;
         const d = Math.max(decimals(f.min ?? '0'), decimals(f.max ?? '0'), decimals(f.step ?? '1'));
         const delta = step && step > 0 ? step : d ? 10 ** -d : 1;
@@ -137,11 +158,136 @@ export function formIdeas(lines, max = MAX_IDEAS) {
         all.push({ field: '(form)', ref: '', what: `all ${required} required fields empty, then submit: each should be flagged`, values: [] });
     return { fields: fields.length, ideas: all.slice(0, max), omitted: Math.max(0, all.length - max), notEditable };
 }
+/**
+ * What makes an idea the same idea, for naming it once in a session: its field's name and what it is about, without the
+ * numbers. The quantity field of a shop has another maximum on every product page ("max 15", "max 12"), and one
+ * without a name is listed by a ref that is another one each time: named by ref and number, its ideas were repeated on
+ * every product page of a test run.
+ */
+const ideaKey = (i) => `${i.field === i.ref ? '' : i.field}|${i.what.replace(/\d+(?:\.\d+)?/g, 'N')}`;
+/**
+ * A few ideas as examples for the page line, each with its values: the ones drawn from what a field is for first. An
+ * idea is named once in a session (`said`), so a search box that every page carries costs its words once.
+ */
+export function ideaExamples(r, said, max = 3) {
+    const key = ideaKey;
+    // not the ideas every tester has without being told: a required field left empty (the line counts those), an option of a list
+    const fresh = r.ideas.filter((i) => i.values.length && !/^(options seen|required)/.test(i.what) && !said.has(key(i)));
+    const picked = [...fresh.filter((i) => i.lead), ...fresh.filter((i) => !i.lead)].slice(0, max);
+    for (const i of picked)
+        said.add(key(i));
+    // How to make those checks at no call of their own. In test runs agents read the ideas at a checkout and sent good
+    // values only: a wrong value in a send of its own costs a call each. In the first send it costs none when the form
+    // takes it, and one when the form refuses it. Said in full with the first such ideas of a session and in a few words
+    // with each later ones: said once, on a product page, it was forgotten at the checkout nine calls later.
+    const wrong = picked.some((i) => i.kind);
+    const first = wrong && !said.has(FIRST_SEND);
+    if (first)
+        said.add(FIRST_SEND);
+    return picked.map((i) => `${q(i.field)} ← ${i.values.map((v) => q(v)).join(', ')} (${i.what.split(':')[0]})`).join('; ') + (first ? ` — ${FIRST_SEND}` : wrong ? ` — put them into the form's first send` : '');
+}
+const FIRST_SEND = `put wrong values into a form's first send, all at once: a form that takes them is a finding in that call, one that refuses them shows which fields it checks`;
+const ADDRESS = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+/**
+ * For a lead idea, by what it is about. made: a value that was sent has made the check, so it is not asked for again.
+ * none: that value is none of its kind, which is worth a word when the form went out with it. Deliberately narrow: a
+ * phone number or a postal code without a single digit, an address without its "@" part. A code that was entered has
+ * made its check whatever it was: whether it exists is not known here.
+ */
+const KINDS = {
+    phone: { made: (v) => !/\d/.test(v), none: (v) => !/\d/.test(v), word: /phone|mobile|\btel/ },
+    email: { made: (v) => !ADDRESS.test(v), none: (v) => !ADDRESS.test(v), word: /e-?mail/ },
+    postal: { made: (v) => !/\d/.test(v), none: (v) => !/\d/.test(v), word: /\bzip|post/ },
+    code: { made: () => true },
+    amount: { made: (v) => !(Number(v) > 0), none: (v) => !/\d/.test(v), is: 'not a number' },
+    floor: { made: (v) => Number(v) <= 0 },
+};
+const SMALL = new Set(['the', 'and', 'for', 'you', 'your', 'our', 'new', 'one', 'please', 'enter']);
+/** The words of a field's name that an answer would use for it: "Zip Code*" → zip, code. */
+const words = (name) => name.toLowerCase().split(/[^\p{L}]+/u).filter((w) => w.length >= 3 && !SMALL.has(w));
+/**
+ * For a form a click has just submitted. The values are noted as tried, by field name, whatever came of the submission
+ * (`tried`, kept for the session). Then, for the line under that click:
+ * - `came: 'sent'` (the form went out): a value it was sent with that is none of its kind, and the checks its fields
+ *   still wait for: ideas that no line of this session has named (`said`, shared with the page line: in test runs a
+ *   second naming under the click was acted on in none of three) and that no value sent in this session has made.
+ * - `came: 'silent'` (no answer of any kind, see deadSubmit): a value it held that is none of its kind. The silence
+ *   proves nothing about that value: in test runs an address without its "@" part went into a form that never sends,
+ *   and two of three agents reported the silence as the bad address being refused.
+ * - `came: 'refused'` with an answer that is about some field of the form (`refusal`): a value the form held that is
+ *   none of its kind and that the answer passes over. It is not named in the words of the answer, not reported by the
+ *   browser and not marked by the page. Left in while the rest is corrected, it is in the form when the form goes out,
+ *   and that send is its check at no call of its own. An answer that is about no field ("please correct the form") may
+ *   be about any of them: nothing is said. A form that gave no words but marks one of its fields was refused, not silent.
+ * - otherwise nothing.
+ * Each clause is said once. `typed`: the values the agent wrote into its own steps; no other value of a field is ever
+ * put into a result.
+ */
+export function sentIdeas(lines, sent, came, said, tried, typed, refusal, max = 2) {
+    const refs = new Set(sent.map((f) => f.ref));
+    const mine = lines.filter((l) => refs.has(/^\s*(e\d+) /.exec(l)?.[1] ?? ''));
+    const names = new Map(parseFields(mine).map((f) => [f.ref, f.name || f.ref]));
+    for (const f of sent) {
+        const name = names.get(f.ref);
+        const v = f.v.trim();
+        if (name && v)
+            tried.set(name, (tried.get(name) ?? new Set()).add(v));
+    }
+    if (came === 'silent' && refusal && sent.some((f) => refusal.marked.has(f.ref)))
+        came = 'refused';
+    if (came === 'refused' && !refusal)
+        return [];
+    const ideas = formIdeas(mine, 200).ideas.filter((i) => i.values.length && !/^(options seen|required)/.test(i.what));
+    const what = (i) => i.what.split(':')[0];
+    const made = (i, v) => (i.kind ? KINDS[i.kind].made(v) : i.values.some((x) => x.trim().toLowerCase() === v.toLowerCase()));
+    const out = [];
+    // what the answer of a refusal is about: a field it reports, marks or names in its words
+    const answer = (refusal?.said ?? []).join('\n').toLowerCase();
+    const reported = (refusal?.invalid ?? []).map((n) => n.toLowerCase());
+    const about = (ref, kind) => {
+        const name = (names.get(ref) ?? '').toLowerCase();
+        return !!refusal && (refusal.marked.has(ref) || (!!name && reported.some((n) => n === name || n.includes(name) || name.includes(n)))
+            || words(name).some((w) => answer.includes(w)) || !!(kind && KINDS[kind].word?.test(answer)));
+    };
+    if (came === 'refused' && !(refusal.invalid.length || sent.some((f) => about(f.ref))))
+        return [];
+    // a value the form went out with, or was refused with, that is none of its kind
+    const wrong = [];
+    for (const i of ideas) {
+        const k = i.kind ? KINDS[i.kind] : undefined;
+        // only a value the agent wrote itself is echoed: not what a {{placeholder}} held, not what the page had put there
+        const v = k?.none ? sent.filter((f) => names.get(f.ref) === i.field).map((f) => f.v.trim()).find((x) => x && k.none(x) && typed.has(x)) : undefined;
+        const key = `${came}|${i.field}|${i.what}`;
+        if (v === undefined || said.has(key) || wrong.length >= max)
+            continue;
+        if (came === 'refused' && about(i.ref, i.kind))
+            continue;
+        said.add(key);
+        wrong.push(`${q(i.field)} = ${q(v.length > 40 ? v.slice(0, 39) + '…' : v)} (${k.is ?? what(i)})`);
+    }
+    if (came === 'refused')
+        return wrong.length ? [`the refusal does not name ${wrong.join(', ')}: leave ${wrong.length > 1 ? 'them' : 'it'} in when you correct the rest, to see whether the form takes ${wrong.length > 1 ? 'them' : 'it'}`] : [];
+    if (wrong.length && came === 'silent')
+        return [`it held ${wrong.join(', ')}: send it with good values as well, to tell a refusal from a form that never sends`];
+    if (came === 'silent')
+        return [];
+    if (wrong.length)
+        out.push(`sent with ${wrong.join(', ')}: see whether the answer refuses ${wrong.length > 1 ? 'them' : 'it'}`);
+    // the checks not made yet, and not named yet
+    const key = ideaKey;
+    const open = ideas.filter((i) => !said.has(key(i)) && ![...(tried.get(i.field) ?? [])].some((v) => made(i, v)));
+    const picked = [...open.filter((i) => i.lead), ...open.filter((i) => !i.lead)].slice(0, max);
+    for (const i of picked)
+        said.add(key(i));
+    if (picked.length)
+        out.push(`not tried in this form yet: ${picked.map((i) => `${q(i.field)} ← ${i.values.map((v) => q(v)).join(', ')} (${what(i)})`).join('; ')}`);
+    return out;
+}
 /** The text view of the ideas, grouped by field. */
 export function renderFormIdeas(r) {
     if (!r.fields)
         return 'forms: no form fields in the current snapshot (open the page with the form, or take a snapshot, then ask again)';
-    const head = `forms: ${r.ideas.length + r.omitted} test idea${r.ideas.length + r.omitted === 1 ? '' : 's'} for ${r.fields} field${r.fields === 1 ? '' : 's'}${r.omitted ? ` (${r.ideas.length} shown, ${r.omitted} more)` : ''} — from the constraints the page declares; nothing was filled or submitted`;
+    const head = `forms: ${r.ideas.length + r.omitted} test idea${r.ideas.length + r.omitted === 1 ? '' : 's'} for ${r.fields} field${r.fields === 1 ? '' : 's'}${r.omitted ? ` (${r.ideas.length} shown, ${r.omitted} more)` : ''} — from the constraints the page declares and from what a field is for; nothing was filled or submitted`;
     const byField = new Map();
     for (const i of r.ideas)
         byField.set(`${i.field}${i.ref ? ` (${i.ref})` : ''}`, [...(byField.get(`${i.field}${i.ref ? ` (${i.ref})` : ''}`) ?? []), i]);
@@ -150,6 +296,6 @@ export function renderFormIdeas(r) {
         head,
         ...lines,
         ...(r.notEditable.length ? [`not editable here (disabled): ${r.notEditable.slice(0, 8).map((n) => q(n)).join(', ')}`] : []),
-        'Provenance: client constraints declared in the page; server enforcement is not verified. Check the safe ones first (fill, then expect the field\'s invalid:"…" message); a submission that creates data is a separate, deliberate test.',
+        'Provenance: client constraints declared in the page, and what a field is for where nothing is declared (its name and type: a guess at what the form should refuse); server enforcement is not verified. Check the safe ones first (fill, then expect the field\'s invalid:"…" message); a submission that creates data is a separate, deliberate test.',
     ].join('\n');
 }

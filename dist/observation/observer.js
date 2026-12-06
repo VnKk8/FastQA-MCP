@@ -348,15 +348,16 @@ export class Observer {
         const from = req.redirectedFrom();
         const prev = from ? this.byReq.get(from) : undefined;
         const navigation = req.isNavigationRequest();
+        const mainNav = navigation && !!frame && frame === page.mainFrame();
         const association = prev
             ? { ...prev.association, reason: `redirect of ${prev.id}` }
             : tracked
-                ? this.actions.associate({ endpointKey: `${method} ${origin}${route}`, mainFrameNavigation: navigation && !!frame && frame === page.mainFrame() })
+                ? this.actions.associate({ endpointKey: `${method} ${origin}${route}`, mainFrameNavigation: mainNav })
                 : this.actions.associateMoment();
         const pageId = this.pageId(page);
         const rec = {
             id: `R-${++this.nReq}`, method, url: this.redactor.networkUrl(rawUrl), origin, path: this.redactor.text(pathname.slice(0, 500)), route: this.redactor.text(route.slice(0, 500)),
-            resourceType, firstParty, tracked, navigation, pageId, frameId: this.frameId(page, frame),
+            resourceType, firstParty, tracked, navigation, ...(mainNav ? { main: true } : {}), pageId, frameId: this.frameId(page, frame),
             batchId: this.actions.get(association.actionId)?.batchId ?? this.actions.currentBatch?.batchId,
             association, startedMs: this.now(), redirectedFrom: prev?.id, eventIds: [], done: false,
         };

@@ -2,7 +2,7 @@
 // call the agent would otherwise make (evidence, snapshot, a retry) and appears only when there is something to say.
 import type { RequestRecord } from './observation/types.js';
 import type { SessionEvent } from './session.js';
-import { deadClick, deadClickSent, failed, type ActionEffects } from './quality/effects.js';
+import { deadClick, deadClickSent, deadSubmit, deadSubmitSeen, failed, type ActionEffects } from './quality/effects.js';
 
 const q = JSON.stringify;
 const clip = (s: string, n: number) => { s = s.replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
@@ -69,6 +69,8 @@ export function effectLine(e: ActionEffects, own: SessionEvent[], gone: Set<stri
       parts.push(`nothing sent: the browser blocked the form. Invalid: ${fields}${p.invalid.length > 4 ? `, +${p.invalid.length - 4} more` : ''}`);
     }
   }
+  const unsent = deadSubmit(e);
+  if (unsent) parts.push(`the form was not sent and nothing says why: ${deadSubmitSeen(unsent)}`);
   if (deadClick(e)) { const s = deadClickSent(e); parts.push(`no effect within ${e.watchedMs}ms: ${s.none}, no page change${s.meanwhile}`); }
   return parts.length ? FACT + parts.join(' · ') : undefined;
 }
@@ -110,12 +112,15 @@ function lev(a: string, b: string): number {
 
 export interface PageFacts { forms: number; fields: number; required: number; botCheck?: string; captcha: boolean }
 
-/** The one line about a page that open adds, or '' when there is nothing to say. `ideas`: form test ideas available. */
-export function pageLine(f?: PageFacts, ideas = 0): string {
+/**
+ * The one line about a page that open adds, or '' when there is nothing to say. `ideas`: form test ideas available;
+ * `examples`: a few of them with their values, not yet named in this session (see forms.ts).
+ */
+export function pageLine(f?: PageFacts, ideas = 0, examples = ''): string {
   if (!f) return '';
   if (f.botCheck) return `\n↳ bot check: this is not the site's own page (${q(f.botCheck)}). fastqa does not try to get past it`;
   const parts: string[] = [];
-  if (f.forms) parts.push(`${f.forms} form${f.forms === 1 ? '' : 's'}, ${f.fields} field${f.fields === 1 ? '' : 's'} (${f.required} required)${ideas ? `, ${ideas} test idea${ideas === 1 ? '' : 's'} in evidence view "forms"` : ''}`);
+  if (f.forms) parts.push(`${f.forms} form${f.forms === 1 ? '' : 's'}, ${f.fields} field${f.fields === 1 ? '' : 's'} (${f.required} required)${ideas ? `, ${ideas} test idea${ideas === 1 ? '' : 's'} in evidence view "forms"${examples ? `, e.g. ${examples}` : ''}` : ''}`);
   if (f.captcha) parts.push('a captcha is shown (fastqa does not solve it)');
   return parts.length ? `\n↳ page: ${parts.join(' · ')}` : '';
 }

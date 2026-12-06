@@ -208,6 +208,10 @@ export function probeInit() {
         toned: [],
     };
     const groups = new Set();
+    // A form that held values when a trusted click submitted it: what the page shows is compared with what it showed at
+    // the click, so a submission the page cancels without a word can be told from one it answers (see ProbeData.form).
+    let sent;
+    const pageText = () => document.body?.innerText ?? '';
     const addText = (t) => { if (t && win.texts.length < 10 && !win.texts.includes(t))
         win.texts.push(t); };
     const noteMessage = (el) => {
@@ -229,6 +233,8 @@ export function probeInit() {
                 const el = r.target;
                 if (r.attributeName === 'aria-invalid' && el.getAttribute('aria-invalid') === 'true')
                     win.marked++;
+                if (sent && (r.attributeName === 'class' || r.attributeName === 'style') && sent.form.contains(el))
+                    sent.styled.add(el);
                 // a pre-rendered message revealed by a class, style or hidden change is something the person sees
                 if (/^(class|style|hidden|open|aria-hidden)$/.test(r.attributeName || '') && el.textContent?.trim()) {
                     budget--;
@@ -278,6 +284,24 @@ export function probeInit() {
         if (!el?.tagName)
             return;
         win.click = { tag: el.tagName.toLowerCase(), role: el.getAttribute('role') || '', type: String(el.type || '').toLowerCase(), href: el.getAttribute('href') || '', download: el.hasAttribute('download') };
+        // the submit control of a form that holds values (a form that opens the mail program sends nothing to watch)
+        sent = undefined;
+        const by = t?.closest?.('button,input');
+        const form = by?.form;
+        const submits = !!by && (by.tagName === 'BUTTON' ? by.type === 'submit' : by.type === 'submit' || by.type === 'image');
+        if (!form || !submits || /^\s*(mailto|tel|sms|javascript):/i.test(form.getAttribute('action') || ''))
+            return;
+        let filled = 0;
+        for (let i = 0; i < form.elements.length && i < 300; i++) {
+            const f = form.elements[i];
+            const text = f.tagName === 'TEXTAREA' || (f.tagName === 'INPUT' && !/^(hidden|submit|button|image|reset|checkbox|radio|file|range|color)$/.test(f.type));
+            if (text && String(f.value || '').trim() && shown(f))
+                filled++;
+        }
+        if (!filled)
+            return;
+        sent = { form, text: pageText(), styled: new Set(), filled, reads: 0 };
+        win.click.submit = true;
     }, true);
     addEventListener('scroll', () => { win.scrolled = true; }, { capture: true, passive: true });
     addEventListener('error', (e) => {
@@ -420,12 +444,19 @@ export function probeInit() {
             const changed = lastState !== undefined && s !== lastState;
             lastState = s;
             emptyNow();
+            let form;
+            if (sent) {
+                form = { filled: sent.filled, shown: shown(sent.form), same: pageText() === sent.text, styled: sent.styled.size };
+                if (++sent.reads >= 3)
+                    sent = undefined; // its own window, the gap after it and one late look: then it is history
+            }
             const out = {
                 mutations: win.mutations, texts: win.texts, invalid: win.invalid, marked: win.marked, click: win.click, scrolled: win.scrolled, images: win.images,
                 messages: Array.from(win.messages, ([id, m]) => (m.tone ? { id, kind: m.kind, text: m.text, tone: m.tone, by: m.by } : { id, kind: m.kind, text: m.text })), gone, changed,
                 ...(win.toned.length ? { toned: win.toned } : {}),
                 ...(busy.length ? { busy, busyWhat } : {}),
                 ...(busyShown.length ? { busyShown } : {}),
+                ...(form ? { form } : {}),
             };
             win.mutations = 0;
             win.texts = [];
@@ -460,5 +491,7 @@ export function mergeProbes(parts) {
         ...(got.some((p) => p.toned?.length) ? { toned: got.flatMap((p) => p.toned ?? []).slice(0, 6) } : {}),
         ...(got.some((p) => p.busy?.length) ? { busy: [...new Set(got.flatMap((p) => p.busy ?? []))].slice(0, 20), busyWhat: Object.assign({}, ...got.map((p) => p.busyWhat ?? {})) } : {}),
         ...(got.some((p) => p.busyShown?.length) ? { busyShown: [...new Set(got.flatMap((p) => p.busyShown ?? []))].slice(0, 300) } : {}),
+        // the latest look at a submitted form is the one that counts
+        ...(got.some((p) => p.form) ? { form: [...got].reverse().find((p) => p.form).form } : {}),
     };
 }

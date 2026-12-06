@@ -98,6 +98,30 @@ const writeFlow = (dir, name, steps, extra = {}) => {
   out = await s.call('act', { steps: [{ do: 'click', target: 'Drop approve' }, { do: 'click', target: ref2 }] });
   has('a ref whose control is gone is refused', out, /^FAILED at step 2\/2/, `Stale ref ${ref2}`);
   lacks('a ref whose control is gone never clicks another control', out, 'clicked reject');
+
+  // A field keeps its ref when the page draws it again, whatever role the browser gives it: the snapshot calls a number
+  // field a textbox, the browser a spinbutton. A cart draws its line again after every update.
+  out = await s.call('open', { url: `${base}/intel/refields` });
+  const refOf = (re) => re.exec(out)?.[1];
+  const fields = [
+    ['a number field', refOf(/(e\d+) \S+ "Quantity"/), { do: 'fill', value: '5' }, '5'],
+    ['a text field with suggestions', refOf(/(e\d+) \S+ "City"/), { do: 'fill', value: 'Paris' }, 'Paris'],
+    ['a search field with suggestions', refOf(/(e\d+) \S+ "Find"/), { do: 'fill', value: 'Rome' }, 'Rome'],
+    ['a list shown open', refOf(/(e\d+) \S+ "Size"/), { do: 'select', value: 'M' }, 'M'],
+    ['a date field', refOf(/(e\d+) \S+ "Delivery date"/), { do: 'fill', value: '2026-12-06' }, '2026-12-06'],
+    ['a plain text field', refOf(/(e\d+) \S+ "Name"/), { do: 'fill', value: 'Ann' }, 'Ann'],
+  ];
+  for (const [what, r, step, value] of fields) {
+    check(`${what} is listed with a ref`, !!r, out);
+    const got = await s.call('act', { steps: [{ do: 'click', target: 'Draw again' }, { ...step, target: r }, { do: 'expect_value', target: r, value }], snapshot: 'none' });
+    has(`${what} drawn again is found by its ref`, got, /^PASSED 3\/3/);
+  }
+  const more = refOf(/(e\d+) \S+ "More options"/);
+  let got = await s.call('act', { steps: [{ do: 'click', target: 'Draw again' }, { do: 'click', target: more }, { do: 'expect_text', value: 'Gift wrap is free' }], snapshot: 'none' });
+  has('a summary drawn again is found by its ref', got, /^PASSED 3\/3/);
+  // the opposite: another kind of control under the same name and in the same place is not the field
+  got = await s.call('act', { steps: [{ do: 'click', target: 'Change kind' }, { do: 'fill', target: fields[0][1], value: '7' }], snapshot: 'none' });
+  has('a box that took the place of the number field is not filled', got, /^FAILED at step 2\/2/, `Stale ref ${fields[0][1]}`);
   await s.close();
 }
 
@@ -123,6 +147,13 @@ const writeFlow = (dir, name, steps, extra = {}) => {
   out = await run('unrelated', [{ do: 'click', target: 'Save note' }, { do: 'click', target: 'Show tip' }]);
   matrix.push({ ruleId: 'FALSE-FAILURE', scenario: 'an error toast of a later action', expectFinding: false, got: / FALSE-FAILURE /.test(out) });
   lacks('FALSE-FAILURE not raised: the error toast belongs to a later action without a submission', out, 'FALSE-FAILURE');
+  // the calls a page makes while it loads are that page's own, not what the person sent with the action
+  await rule('golink', 'Read the story', 'FALSE-FAILURE', false, 'a link to a page that sends calls of its own and shows an error notice');
+  await rule('golink', 'Open the story', 'FALSE-FAILURE', false, 'a button that goes to that page by script');
+  out = await rule('golink', 'Read the summary', 'FALSE-SUCCESS', false, 'a link to a page whose own call fails and that shows a success notice');
+  has('…the failed call of that page is still a lead of its own', out, / NET-5XX POST \/api\/intel\/fail returned 500/);
+  await rule('golink', 'Read the review', 'FALSE-FAILURE', false, 'a link that reports its click and goes on: the page did not wait for that answer');
+  await rule('gosubmit', 'Place order', 'FALSE-FAILURE', true, 'a submission from the page, which then goes to a page that says it failed');
   out = await rule('stuck', 'Load report', 'STUCK-LOADING', true, 'the spinner outlives every call');
   has('STUCK-LOADING: the lead names the indicator, so it can be looked at', out, 'a loading indicator was still shown after all its calls finished: <div class="spinner" role="progressbar">');
   await rule('stuckfar', 'Load report', 'STUCK-LOADING', false, 'a placeholder far below the screen, for a part that loads when it comes near');

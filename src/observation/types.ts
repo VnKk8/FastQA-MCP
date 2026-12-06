@@ -59,6 +59,8 @@ export interface RequestRecord {
   /** fetch / xhr / document: counted for pending and coverage */
   tracked: boolean;
   navigation: boolean;
+  /** the document of the page itself (its main frame), each request of a redirect chain: a new page is being loaded */
+  main?: true;
   pageId?: string;
   frameId?: string;
   batchId?: string;

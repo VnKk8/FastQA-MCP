@@ -6,6 +6,7 @@ import { redactor as sharedRedactor, Redactor } from './privacy/redact.js';
 import { FLOW_DIR } from './dirs.js';
 import { madeDir, removeMadeDirs } from './upload.js';
 import { probeInit, mergeProbes, type ProbeData } from './probe.js';
+import type { Plan } from './plan.js';
 import { watchMotion } from './motion.js';
 import { oneLine } from './util/text.js';
 import { looksLikeSelector } from './util/selector.js';
@@ -268,6 +269,14 @@ export class Session {
   page?: Page;
   /** last snapshot lines (for diffs) and ref -> selector hints (for stale refs + recording) */
   lastLines: string[] = [];
+  /** form test ideas already named with their values in a page line of this session (forms.ts): each is named once */
+  ideasSaid = new Set<string>();
+  /** the values forms were sent with, by field name (forms.ts sentIdeas) */
+  sentWith = new Map<string, Set<string>>();
+  /** the values the agent itself wrote into fill and type steps: the only ones a result ever echoes from a form */
+  typed = new Set<string>();
+  /** the checks the user asked for, when the agent passed them on (plan.ts) */
+  plan?: Plan;
   /** whether lastLines was cut at the line limit: what stood past it is not known */
   lastCut = false;
   /** per line of lastLines: listed after the cut, as part of what lies on top (a dialog, a frame over the screen) */
@@ -1435,7 +1444,7 @@ export class Session {
         const a = await byRef.first().evaluate(rowAnchorInPage, ROWS).catch(() => undefined);
         const hintCode = h.code ?? `page.locator(${JSON.stringify(h.hint)})`;
         if (a?.anchor) {
-          const target = positional(h.hint) && h.id ? identitySelector(h.id) : { record: recordOf(h.hint), code: hintCode };
+          const target = positional(h.hint) && h.id ? await identitySelectorIn(sc, h.id, this.page!) : { record: recordOf(h.hint), code: hintCode };
           return { loc: byRef.first(), record: target.record, code: `${pre}.locator(${JSON.stringify(a.anchor)})${target.code.slice(4)}`, frame: fr(h.frame), within: a.anchor };
         }
         if (a?.row) {
@@ -1460,7 +1469,7 @@ export class Session {
     if (idLoc && !strict) {
       const v = idLoc.filter({ visible: true });
       if ((await v.count().catch(() => 0)) === 1) {
-        const sel = identitySelector(h.id!);
+        const sel = await identitySelectorIn(sc, h.id!, this.page!);
         return { loc: v.first(), record: sel.record, code: pre + sel.code.slice(4), frame: fr(h.frame) };
       }
     }
@@ -2030,8 +2039,26 @@ function identityLocator(sc: Page | FrameLocator, id: Identity, page: Page): Loc
   if (!name) return undefined;
   if (id.role === 'file') return sc.getByLabel(name, { exact: !clipped }).and(page.locator('input[type=file]'));
   if (!ARIA_ROLES.has(id.role)) return undefined;
-  return sc.getByRole(id.role as any, { name, exact: !clipped });
+  let loc = sc.getByRole(id.role as any, { name, exact: !clipped });
+  for (const f of otherForms(id.role)) loc = loc.or(formLocator(sc, f, name, clipped, page));
+  return loc;
 }
+/**
+ * The snapshot names a control by what a person does with it, and the browser can give it another role: a number field
+ * is a textbox in the snapshot and a spinbutton to the browser, a field with a list of suggestions a combobox, a list
+ * shown open a listbox, and a summary has no role at all. A control drawn again is the same control under each of
+ * them, as long as it is that kind of element: a list named like the field is not the field.
+ */
+type Form = { role: string; tag: string } | { tag: 'summary' };
+const OTHER_FORMS: Record<string, Form[]> = {
+  textbox: [{ role: 'spinbutton', tag: 'input' }, { role: 'combobox', tag: 'input' }],
+  searchbox: [{ role: 'combobox', tag: 'input' }],
+  combobox: [{ role: 'listbox', tag: 'select' }],
+  button: [{ tag: 'summary' }],
+};
+const otherForms = (role: string): Form[] => OTHER_FORMS[role] ?? [];
+const formLocator = (sc: Page | FrameLocator, f: Form, name: string, clipped: boolean, page: Page): Locator =>
+  ('role' in f ? sc.getByRole(f.role as any, { name, exact: !clipped }) : sc.getByText(name, { exact: !clipped })).and(page.locator(f.tag));
 /** The same identity as a replayable selector and as export code. */
 function identitySelector(id: Identity): { record: string; code: string } {
   const q = JSON.stringify;
@@ -2039,6 +2066,26 @@ function identitySelector(id: Identity): { record: string; code: string } {
   const name = clipped ? id.name.slice(0, -1) : id.name;
   // the same form as the snapshot's own role hints (role=…[name="…"])
   return { record: `role=${id.role}[name=${q(name)}]`, code: `page.getByRole(${q(id.role)}, { name: ${q(name)}${clipped ? '' : ', exact: true'} })` };
+}
+/**
+ * The identity as a selector that finds the control in the page as it is now: under the role the browser gives it,
+ * when that is another one than the snapshot's (see OTHER_FORMS). A recording of it is then one a replay can find.
+ */
+async function identitySelectorIn(sc: Page | FrameLocator, id: Identity, page: Page): Promise<{ record: string; code: string }> {
+  const plain = identitySelector(id);
+  const forms = otherForms(id.role);
+  if (!forms.length) return plain;
+  const q = JSON.stringify;
+  const clipped = id.name.endsWith('…');
+  const name = clipped ? id.name.slice(0, -1) : id.name;
+  if (await sc.getByRole(id.role as any, { name, exact: !clipped }).count().catch(() => 1)) return plain;
+  for (const f of forms) {
+    if (!(await formLocator(sc, f, name, clipped, page).count().catch(() => 0))) continue;
+    if ('role' in f) return identitySelector({ ...id, role: f.role });
+    const css = `${f.tag}:${clipped ? 'has-text' : 'text-is'}(${q(name)})`;
+    return { record: `css=${css}`, code: `page.locator(${q(css)})` };
+  }
+  return plain;
 }
 
 /** Longest `close` waits for the browser process to exit. */

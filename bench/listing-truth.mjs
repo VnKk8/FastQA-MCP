@@ -87,6 +87,18 @@ ${Array.from({ length: 300 }, (_, i) => `<div class="card"><h3>Desk ${i + 1}</h3
 <table><tr><td>Subtotal</td><td>21.99 EUR</td></tr><tr><th>Grand total</th><td><span>25</span><span>.98</span> EUR</td></tr>
 <tr><td>Note</td><td>${'A long note about the delivery of this order. '.repeat(4)}</td></tr></table>
 <h2>Delivery</h2><p>Free above 40 EUR</p></main>`),
+  // text the page shows struck through: an old price by a class, by <del> around the amount, inside a line, a task
+  // that is done; and text that is not struck: underlined, a <del> the page shows without its line, a box of its own
+  // inside struck text (the browser does not draw the line through it)
+  '/sale': () => html('Sale', `<main><h1>Sale</h1>
+<div class="item"><span class="name">Coat</span> <span class="old">149.95 EUR</span> <span class="now">109.95 EUR</span></div>
+<div class="item"><span class="name">Scarf</span> <del><span class="amount">80.00 EUR</span></del> <ins><span class="amount">60.00 EUR</span></ins></div>
+<p class="line">Was <s>45.00 EUR</s> now 30.00 EUR</p>
+<ul><li class="done-task">Buy milk</li><li>Call the bank</li></ul>
+<div class="item"><span class="name">Hat</span> <span class="under">12.00 EUR</span></div>
+<div class="item"><span class="name">Belt</span> <del class="plain"><span class="amount">19.00 EUR</span></del></div>
+<div class="item"><span class="name">Sock</span> <del><span class="box">7.00 EUR</span></del></div></main>`,
+  '', '.old,.done-task{text-decoration:line-through}.under{text-decoration:underline}del.plain{text-decoration:none}.box{display:inline-block}'),
 };
 
 const app = http.createServer((req, res) => {
@@ -193,10 +205,10 @@ let out;
 // ---------------------------------------------------------------- 4. the first clean QA line says what clean covers
 {
   const c = await connect({ prefix: 'fq-listing-qa-' });
-  const CLEAN_NOTE = 'QA: clean (no failed request to the site, no JS or console error) · ';
+  const CLEAN_NOTE = 'QA: clean (no failed request to the site, no JS or console error; whether the content is right is not checked) · ';
   out = await c.call('open', { url: `${base}/plain` });
   has('clean: the first clean line of a session says what clean covers', out, CLEAN_NOTE);
-  check('…in at most 60 characters', /\(([^)]*)\)/.exec(CLEAN_NOTE)[0].length <= 60);
+  check('…in at most 100 characters', /\(([^)]*)\)/.exec(CLEAN_NOTE)[0].length <= 100);
   out = await c.call('act', { steps: [{ do: 'click', target: 'Go' }, { do: 'expect_text', value: 'ok' }] });
   has('clean: a later clean line is as before', out, /\nQA: clean · \d+ requests? observed/);
   out = await c.call('open', { url: `${base}/plain`, fresh: true });
@@ -389,6 +401,31 @@ let out;
   out = await s.call('open', { url: `${base}/long-dialog` });
   out = await s.call('snapshot', {});
   has('screen: the dialog on top of a long page is still listed after the cut of a snapshot', out, /e\d+ button "Accept all"/, '… (truncated; the dialog on top is listed;');
+}
+
+// ---------------------------------------------------------------- 9. text the page shows struck through says so
+{
+  await s.call('open', { url: `${base}/sale` });
+  out = await s.call('snapshot', { mode: 'full' });
+  has('struck: an old price struck by a class says so', out, /^· "149\.95 EUR" \[struck through\]$/m);
+  has('struck: …and the price beside it is listed as before', out, /^· "109\.95 EUR"$/m);
+  has('struck: an amount inside <del> says so, the one inside <ins> does not', out, /^· "80\.00 EUR" \[struck through\]$/m, /^· "60\.00 EUR"$/m);
+  has('struck: a line with a struck part names the part', out, /^· "Was 45\.00 EUR now 30\.00 EUR" \[struck through: "45\.00 EUR"\]$/m);
+  has('struck: text that is no price (a task that is done) says so too', out, /^· "Buy milk" \[struck through\]$/m, /^· "Call the bank"$/m);
+  has('struck: underlined text is not marked', out, /^· "12\.00 EUR"$/m);
+  has('struck: a <del> the page shows without its line is not marked', out, /^· "19\.00 EUR"$/m);
+  has('struck: a box of its own inside struck text, which the browser draws no line through, is not marked', out, /^· "7\.00 EUR"$/m);
+  check('struck: the mark stands on the four struck lines only', (out.match(/\[struck through/g) ?? []).length === 4, out);
+  out = await s.call('snapshot', { seek: '149.95' });
+  check('struck: a seek that finds the old price says it is struck', out === '· "149.95 EUR" [struck through]', out);
+  out = await s.call('snapshot', { seek: '/\\d\\d\\.00 EUR/' });
+  has('struck: …a seek over the amounts marks the struck ones', out, /^· "80\.00 EUR" \[struck through\]$/m, /^· "60\.00 EUR"$/m, /^· "Was 45\.00 EUR now 30\.00 EUR" \[struck through: "45\.00 EUR"\]$/m);
+  await s.call('open', { url: `${base}/pieces` });
+  out = await s.call('snapshot', { seek: '£15' });
+  check('struck: a line seek puts together from pieces names its struck part', out === '· "£15 £9" [struck through: "£15"]', out);
+  await s.call('open', { url: `${base}/prices` });
+  out = await s.call('snapshot', { mode: 'full' });
+  lacks('struck: a page with nothing struck says nothing of it', out, 'struck');
 }
 
 await s.close();

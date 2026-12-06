@@ -50,6 +50,18 @@ export const PROBED = /^(click|dblclick|rightclick|press|select|check|uncheck|up
 const READ = /^(GET|HEAD|OPTIONS)$/;
 /** a submission: a first-party call that is not a read and not a page navigation */
 const submission = (r: RequestRecord) => !READ.test(r.method) && !r.navigation;
+/**
+ * What the person sent with the action: its submissions up to the moment the action began to load another page. The
+ * calls a page makes while it loads (statistics, a heartbeat) are that page's own: a click on a link that loads a page
+ * which then posts twenty times submitted nothing, and a notice on that page answers nothing the person did.
+ */
+const sent = (e: Pick<ActionEffects, 'requests'>, left = leftAt(e)): RequestRecord[] => e.requests.filter((r) => submission(r) && r.startedMs < left);
+/** When the action began to load another page: the first request of that page's own document. Infinity: it loaded none. */
+const leftAt = (e: Pick<ActionEffects, 'requests'>): number => {
+  let left = Infinity;
+  for (const r of e.requests) if (r.main && r.startedMs < left) left = r.startedMs;
+  return left;
+};
 
 export const failed = (r: RequestRecord) => (r.status !== undefined && r.status >= 400) || (!!r.failure && !r.aborted);
 /** the call has an outcome: a status, or a transport failure / abort */
@@ -102,8 +114,51 @@ export function deadClick(e: ActionEffects): boolean {
     || (c.tag === 'input' && ['submit', 'button', 'image'].includes(c.type))
     || (c.tag === 'a' && !!c.href);
   if (!control) return false;
+  // a filled form that was not sent is said as that (deadSubmit), not as a click without effect
+  if (deadSubmit(e)) return false;
   return !e.requests.length && !e.navigatedTo && !e.newPage && !e.events.length && !changedIn(p) && !changedIn(e.gap)
     && !(e.others?.() ?? []).some((r) => mayBeOwn(r, e.action.actionId));
+}
+
+/**
+ * A form that held values was submitted by a click, and nothing came of it that a person or a server could notice: no
+ * request that could carry it, no navigation, no dialog; the form is still there with its values, the text of the page
+ * is what it was, and no field is marked invalid. Fields that only changed their look are counted (`styled`): a
+ * highlight without words. Returned as the form was last seen; undefined when the page answered in any way, when it
+ * shows other text for any reason (a page that keeps changing is never judged), and for a form the page took away.
+ */
+/**
+ * A form went out and nothing refused it: a request of the site that did not fail, or the page went on; no field was
+ * marked, the browser blocked nothing, and no message of the page reads as an error or a warning. Not "accepted": what
+ * the server made of it is not known. Only then is a form asked for further checks (forms.ts).
+ */
+export function formSent(e: ActionEffects): boolean {
+  for (const p of [e.probe, e.gap]) {
+    if (!p) continue;
+    if (p.invalid.length || p.marked) return false;
+    if (p.messages.some((m) => m.tone && m.tone !== 'success') || p.toned?.some((t) => t.tone !== 'success')) return false;
+  }
+  if (e.requests.some(failed)) return false;
+  return !!e.navigatedTo || e.requests.some((r) => r.firstParty && (r.navigation || (r.method !== 'GET' && /^(fetch|xhr|document)$/.test(r.resourceType ?? ''))));
+}
+
+export function deadSubmit(e: ActionEffects): NonNullable<ProbeData['form']> | undefined {
+  const p = e.probe;
+  if (!p?.click?.submit || !/^(click|dblclick)$/.test(e.action.do)) return undefined;
+  const f = e.gap?.form ?? p.form;
+  if (!f || !f.shown || !f.same) return undefined;
+  const answered = (x?: ProbeData) => !!x && (x.changed || x.invalid.length > 0 || x.messages.length > 0 || x.marked > 0);
+  if (answered(p) || answered(e.gap)) return undefined;
+  if (e.requests.length || e.navigatedTo || e.newPage || e.events.length) return undefined;
+  // whoever sent it: a call, a document, a beacon or anything that is not a plain GET may have carried the form away
+  if ((e.others?.() ?? []).some((r) => r.method !== 'GET' || /^(fetch|xhr|document|ping|websocket|eventsource|other)$/.test(r.resourceType))) return undefined;
+  return f;
+}
+
+/** What was seen of a form that was not sent (deadSubmit), said the same in its fact line and its finding. */
+export function deadSubmitSeen(f: { filled: number; styled: number }): string {
+  const look = f.styled ? `; ${f.styled} element${f.styled === 1 ? '' : 's'} of the form changed style only (a highlight without words?)` : '';
+  return `no request, the text of the page is unchanged, no field is marked invalid${look}; its ${f.filled} filled field${f.filled === 1 ? ' is as it was' : 's are as they were'}`;
 }
 
 /**
@@ -225,7 +280,7 @@ export function toldOf(e: ActionEffects): string[] {
  */
 export function falseSuccess(e: ActionEffects, j: Pick<Judging, 'expected'> & Partial<Pick<Judging, 'sentAgain'>>): { rec: RequestRecord; said: string; strong: boolean } | undefined {
   if (!PROBED.test(e.action.do)) return undefined;
-  const subs = e.requests.filter((r) => submission(r) && r.association.confidence !== 'ambiguous');
+  const subs = sent(e).filter((r) => r.association.confidence !== 'ambiguous');
   // a failed submission the page sent again (an optimistic UI that retries) may have succeeded later: not this rule
   const bad = subs.filter((r) => failed(r) && !/favicon/.test(r.path) && !j.expected(r) && !j.sentAgain?.(r));
   // a success message after a mixed outcome may well be about the part that worked: that is a partial success, not this
@@ -251,7 +306,11 @@ export const rejectedInput = (messages: string[]) => messages.length > 0 && mess
  */
 export function falseFailure(e: ActionEffects, j?: Pick<Judging, 'failedSince'>): { rec: RequestRecord; said: string; strong: boolean } | undefined {
   if (!PROBED.test(e.action.do)) return undefined;
-  const subs = e.requests.filter(submission);
+  // An error notice on a page that loaded can only be about a call whose answer the page had when it left. A link that
+  // reports its click and goes on did not wait for that answer: the notice is the next page's own. (A page that says
+  // it worked without waiting is another matter, and stays a FALSE-SUCCESS.)
+  const left = leftAt(e);
+  const subs = sent(e, left).filter((r) => left === Infinity || (r.responseMs ?? r.endedMs ?? Infinity) < left);
   if (!subs.length || e.requests.some((r) => failed(r) || !settled(r))) return undefined;
   const t = outcomeTold(e);
   if (!t.error.length || t.success.length || t.mixed || t.validation) return undefined;

@@ -86,6 +86,23 @@ test('FALSE-SUCCESS: every submission failed and the page said it worked, right 
   assert.equal(fx.falseSuccess(eff({ requests: [bad], probe: probe({}) }), notExpected), undefined, 'nothing said');
 });
 
+test('FALSE-FAILURE and FALSE-SUCCESS: the calls of a page that loaded with the action are not what the person sent', () => {
+  const doc = req({ id: 'R-9', method: 'GET', route: '/next', path: '/next', navigation: true, main: true, startedMs: 100 });
+  const hop = req({ id: 'R-8', method: 'GET', route: '/go', path: '/go', status: 302, navigation: true, main: true, startedMs: 90 });
+  const pageCall = req({ id: 'R-10', startedMs: 400 });
+  const failedSaid = probe({ messages: [toast('error', 'Something went wrong, please try again', 'alert')] });
+  const okSaid = probe({ messages: [toast('success', 'Saved!')] });
+  assert.equal(fx.falseFailure(eff({ requests: [doc, pageCall], probe: failedSaid })), undefined, 'a link to a page that sends POSTs of its own');
+  assert.equal(fx.falseFailure(eff({ requests: [hop, doc, req({ id: 'R-10', startedMs: 95 })], probe: failedSaid })), undefined, 'through a redirect: from its first request on');
+  assert.equal(fx.falseSuccess(eff({ requests: [doc, req({ id: 'R-10', status: 500, startedMs: 400 })], probe: okSaid }), notExpected), undefined, 'a failed call of the page that loaded');
+  assert.equal(fx.falseFailure(eff({ requests: [req({ startedMs: 50, responseMs: 180, endedMs: 181 }), doc], probe: failedSaid })), undefined, 'a call the page did not wait for: a link that reports its click and goes on');
+  assert.ok(fx.falseSuccess(eff({ requests: [req({ status: 500, startedMs: 50, responseMs: 180, endedMs: 181 }), doc], probe: okSaid }), notExpected), 'a page that says it worked without waiting for the answer is still found');
+  // the opposite: what was sent before the page was left is the person's
+  assert.ok(fx.falseFailure(eff({ requests: [req({ startedMs: 50 }), doc, pageCall], probe: failedSaid })), 'a submission, then a page that says it failed');
+  assert.ok(fx.falseSuccess(eff({ requests: [req({ status: 500, startedMs: 50 }), doc], probe: okSaid }), notExpected), 'a failed submission, then a page that says it worked');
+  assert.ok(fx.falseFailure(eff({ requests: [req({ id: 'R-9', method: 'GET', navigation: true, startedMs: 10 }), req({ startedMs: 50 })], probe: failedSaid })), 'a frame that loads is not a new page');
+});
+
 test('FALSE-FAILURE: every call succeeded and the page said it failed; never with validation, pending calls or failures', () => {
   const ok = req({ status: 201 });
   assert.ok(fx.falseFailure(eff({ requests: [ok], probe: probe({ messages: [toast('error', 'Could not save', 'alert')] }) })));

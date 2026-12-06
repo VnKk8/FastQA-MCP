@@ -228,7 +228,7 @@ test('FQA-34 review fixes: session gaps in every result, bounded gaps never sile
     quality.onResponse(ok('/api/known'));
     quality.onResponse(ok('/api/b'));
     // once something matched, a route outside the contracts is not a gap (the first clean line says what clean covers)
-    assert.match(line(obs), /^QA: clean \(no failed request to the site, no JS or console error\) · /);
+    assert.match(line(obs), /^QA: clean \(no failed request to the site, no JS or console error; whether the content is right is not checked\) · /);
   }
   // routes outside the contracts never crowd out a real gap; real gaps over the bound are counted, never silent
   {

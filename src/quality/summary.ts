@@ -218,8 +218,10 @@ export function summarize(obs: Observer, o: { requestsBefore?: number; final?: b
     // expected failure): there it is exactly true. A first-party 4xx or 5xx, a request that failed (not aborted), a
     // response the page could not parse, an uncaught exception and a console.error are findings that make it unclean.
     // Not in a replay's final line (flow run, CLI, reports): each replay is a session of its own, and it would repeat.
+    // It also says what clean is not: a page that answers 200 and logs nothing can still show the wrong price, and an
+    // agent that reads "clean" as "the page is right" stops looking.
     let covers = '';
-    if (head === 'clean' && tail.length === 1 && !o.final && !q.cleanExplained) { q.cleanExplained = true; covers = ' (no failed request to the site, no JS or console error)'; }
+    if (head === 'clean' && tail.length === 1 && !o.final && !q.cleanExplained) { q.cleanExplained = true; covers = ' (no failed request to the site, no JS or console error; whether the content is right is not checked)'; }
     lines.push(`QA: ${head}${covers} · ${tail.join(' · ')}${asserted}`);
   }
   if (policy.outcome === 'failed') lines.push(`QA policy (strict): FAILED — ${policy.reasons.join('; ')}`);

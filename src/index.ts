@@ -26,7 +26,8 @@ import { VERSION } from './version.js';
 import { COOKIE_CHOICES, type CookieChoice } from './cookies.js';
 import { closest, pageLine, eventText, FACT } from './facts.js';
 import { AGENT_GUIDE } from './guide.js';
-import { formIdeas, renderFormIdeas } from './forms.js';
+import { Plan, noPlan } from './plan.js';
+import { formIdeas, renderFormIdeas, ideaExamples } from './forms.js';
 import { visualAuditInPage, renderVisual, sanitizeVisual, sanitizeCover, mergeVisual, type VisualCover } from './visual.js';
 import { reducedMotionLine } from './motion.js';
 installServices();
@@ -190,10 +191,15 @@ server.registerTool('open', {
     cookies: z.enum(['accept', 'reject', 'keep']).optional().describe('Cookie banner: accept or reject it. keep (default) leaves it.'),
     motion: z.enum(['reduce', 'no-preference']).optional().describe('prefers-reduced-motion: "reduce" asks the site for less animation. Kept like device.'),
     cpu: z.number().min(0).max(20).optional().describe('Slow the CPU down this many times (4 ≈ a mid-range phone); actions then report their frames. Kept like device; 0 = full speed.'),
+    plan: z.array(z.string()).max(60).optional().describe('The checks the user asked for, a few words each, given once. Results then say what of it is still open.'),
+    plan_item: z.number().optional().describe('Number of the plan item this open tests.'),
     lane: LANE_OPEN,
   },
-}, tool(async ({ url, fresh, device, cookies, motion, cpu }: { url: string; fresh?: boolean; device?: string; cookies?: 'accept' | 'reject' | 'keep'; motion?: 'reduce' | 'no-preference'; cpu?: number; lane?: string }, lane) => {
+}, tool(async ({ url, fresh, device, cookies, motion, cpu, plan, plan_item }: { url: string; fresh?: boolean; device?: string; cookies?: 'accept' | 'reject' | 'keep'; motion?: 'reduce' | 'no-preference'; cpu?: number; plan?: string[]; plan_item?: number; lane?: string }, lane) => {
   const session = lane.session;
+  // the user's scope, passed on once: what later results measure coverage against (plan.ts)
+  if (plan?.length) session.plan = new Plan(plan);
+  const planNoted = plan?.length ? `\n${session.plan!.noted()}` : '';
   try {
     await useBrowser(session, device ?? session.device);
     session.firstOpenAt ??= Date.now();
@@ -216,6 +222,10 @@ server.registerTool('open', {
   const said = textLine(session.textFacts(snap.url, snap.texts), page);
   const q = qualityOf(session.obs, b.requestsBefore);
   const banner = b.lines.slice(1).map((l) => `\n${l}`).join(''); // what the cookies step did, when one ran
+  // a check the open itself makes (the page loads, the banner is refused) is a plan item like any other; an open that
+  // names none says nothing of the plan: it is how a session moves
+  const itemNote = plan_item === undefined ? '' : session.plan ? session.plan.note(plan_item, true) : noPlan(plan_item);
+  const planned = itemNote ? `\n${itemNote}` : '';
   // the page came on a second try (a name lookup that failed once): said, as the goto line of act says it
   const retried = /— (reached on the second try: [^(]+?) \(\d+ms\)$/.exec(b.lines[0] ?? '')?.[1];
   const second = retried ? `\n↳ ${retried}` : '';
@@ -234,7 +244,7 @@ server.registerTool('open', {
     // a session in the installed Chrome or Edge, because Playwright's Chromium was not there or did not start, says so
     // on every open; that the server downloaded the browser first is said once
     + (browserKind(session.browser) === 'bundled' ? install.news() : fallbackLine(browserKind(session.browser) ?? '', fallbackReason(session.browser), install.state, { version: install.version, now: Date.now() }));
-  return text(session, `${page}${pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0)}${layout}${busy}${motionFact}${shell}${said}${happened}${second}${guardLine}${banner}\n(${Date.now() - t0}ms)${tag(lane)}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
+  return text(session, `${page}${pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0, ideas ? ideaExamples(ideas, session.ideasSaid) : undefined)}${layout}${busy}${motionFact}${shell}${said}${happened}${second}${guardLine}${banner}${planNoted}${planned}\n(${Date.now() - t0}ms)${tag(lane)}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
 }, { opens: true }));
 
 /** " · session time 4m36s" at the end of an act result's QA line: the time since the session's first open. The agent cannot read a clock, and guesses badly without one. */
@@ -358,9 +368,10 @@ server.registerTool('act', {
     strict: z.boolean().optional().describe('Fail when a target matches several elements; the error lists refs.'),
     keep_going: z.boolean().optional().describe('Run every step even when an expect_* fails, and report each failed check: several questions in one call. A failed action still stops the batch.'),
     scope: z.string().optional().describe('Label for this batch; expected-error policies match on it.'),
+    plan_item: z.number().optional().describe('Number of the plan item (open) this batch tests.'),
     lane: LANE,
   },
-}, tool(async ({ steps, snapshot = 'diff', strict, scope, keep_going }: { steps: z.infer<typeof StepSchema>[]; snapshot?: 'diff' | 'full' | 'none'; strict?: boolean; scope?: string; keep_going?: boolean; lane?: string }, lane) => {
+}, tool(async ({ steps, snapshot = 'diff', strict, scope, keep_going, plan_item }: { steps: z.infer<typeof StepSchema>[]; snapshot?: 'diff' | 'full' | 'none'; strict?: boolean; scope?: string; keep_going?: boolean; plan_item?: number; lane?: string }, lane) => {
   const session = lane.session;
   if (!session.page) return text(session, 'No page open. Call open first.');
   const t0 = Date.now();
@@ -453,12 +464,14 @@ server.registerTool('act', {
   const busy = busyLine(session);
   if (stripHash(snap.url) !== stripHash(urlBefore)) {
     const ideas = snap.page?.forms ? formIdeas(lines) : undefined;
-    arrived = pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0) + await layoutLine(session);
+    arrived = pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0, ideas ? ideaExamples(ideas, session.ideasSaid) : undefined) + await layoutLine(session);
   }
   // with motion "reduce": how a page the batch arrived at answers the setting (after the busy line: both come from the
   // same wait), or, once on a page seen before, what became of the elements a script was changing; nothing otherwise
   const motionFact = await reducedMotionLine(session);
-  return text(session, `${head}${tag(lane)}\n${shown.join('\n')}${arrived}${busy}${motionFact}${said}${pics}${tail}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
+  // the plan, when this batch changed what of it is still open (plan.ts): the last line, after the QA line
+  const planned = session.plan ? session.plan.note(plan_item, !stopped) : noPlan(plan_item);
+  return text(session, `${head}${tag(lane)}\n${shown.join('\n')}${arrived}${busy}${motionFact}${said}${pics}${tail}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}${planned ? `\n${planned}` : ''}`, structured(b, q));
 }));
 
 server.registerTool('snapshot', {

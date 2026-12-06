@@ -673,3 +673,44 @@ test('browser install: the command is Playwright\'s own installer, run by this N
   assert.match(c.args[0].replace(/\\/g, '/'), /node_modules\/playwright\/cli\.js$/);
   assert.ok(existsSync(c.args[0]));
 });
+
+// ── a value that did not hold: what counts as another value, and how it is said ──
+test('kept: the same value written differently is the same value', async () => {
+  const { sameValue } = await import('../dist/kept.js');
+  for (const [a, b] of [
+    ['4', '4'], ['4', '4.00'], ['4', ' 4 '], ['1000', '1,000.00'], ['1000', '1.000,00'], ['1000', '1 000'], ['12.5', '12,50'], ['46', '$46.00'], ['15', '15%'],
+    ['5555550123', '(555) 555-0123'], ['+1 555 555 0123', '15555550123'], [' ann lee', 'Ann Lee'], ['EUR', 'eur'],
+    ['2026-12-06', '06/12/2026'], ['12.06.2026', '2026-12-06'], ['New Y', 'New York'], ['abcdefghij', 'abcde'], ['', ''],
+    // a unit or a word around the number, a date with its month as a word or a short year, a time, a country code
+    ['5', '5 kg'], ['4', 'Qty: 4'], ['2026-12-06', 'Dec 6, 2026'], ['2026-12-06', 'Sunday, 6th December 2026'], ['06/12/26', '2026-12-06'],
+    ['9:00', '09:00 AM'], ['5555550123', '+1 (555) 555-0123'], ['york', 'New York, NY'], ['Lee', 'Ann Lee'],
+  ]) assert.equal(sameValue(a, b), true, `${JSON.stringify(a)} and ${JSON.stringify(b)}`);
+  // and the other way round: what was entered and what is held now are compared, not ordered
+  for (const [a, b] of [['4.00', '4'], ['5 kg', '5'], ['Dec 6, 2026', '2026-12-06'], ['New York', 'New Y']]) assert.equal(sameValue(a, b), true, `${JSON.stringify(a)} and ${JSON.stringify(b)}`);
+});
+
+test('kept: another value is another value', async () => {
+  const { sameValue } = await import('../dist/kept.js');
+  for (const [a, b] of [
+    ['4', '2'], ['4', '42'], ['4', '14'], ['10.5', '105'], ['1000', '100'], ['3', '3.5'], ['EUR', 'USD'], ['ann', 'bob'],
+    ['2026-12-06', '2026-12-07'], ['5555550123', '5555550124'], ['qa.one@example.com', 'someone.else@example.com'], ['x', 'y'], ['', 'back again'],
+    // a name inside another name, another amount with the same unit, another day, another year, a number that only starts the same
+    ['ann', 'joanna'], ['5', '6 kg'], ['10', '100 kg'], ['2026-12-06', 'Dec 7, 2026'], ['2026-12-06', '2025-12-06'], ['12.06.2026', '13.06.2026'], ['2026-12-02', '2026-12-26'],
+  ]) assert.equal(sameValue(a, b), false, `${JSON.stringify(a)} and ${JSON.stringify(b)}`);
+});
+
+test('kept: the line for a field, a list and a box, and no line when there is nothing to say', async () => {
+  const { keptLine } = await import('../dist/kept.js');
+  const t = (v) => ({ kind: 'text', v }); const l = (v) => ({ kind: 'list', v }); const b = (v) => ({ kind: 'box', v });
+  assert.equal(keptLine(t('4'), t('2'), 'click "Update"'), 'holds "2" after click "Update", not the "4" entered');
+  assert.equal(keptLine(l('EUR'), l('USD'), 'click "Apply"'), 'shows "USD" after click "Apply", not the "EUR" chosen');
+  assert.equal(keptLine(b('checked'), b('unchecked'), 'click "Save"'), 'unchecked again after click "Save"');
+  assert.equal(keptLine(b('unchecked'), b('checked'), 'press "Enter"'), 'checked again after press "Enter"');
+  // a long value is cut, so a line stays a line
+  const long = keptLine(t('a'.repeat(200)), t('b'.repeat(200)), 'click "Save"');
+  assert.ok(long.length < 190 && long.includes('…'), long);
+  // nothing to say: kept, written differently, emptied, and a control that became another kind of control
+  for (const [was, now] of [[t('4'), t('4')], [t('4'), t('4.00')], [t('A comment'), t('')], [l('EUR'), l('eur')], [b('checked'), b('checked')], [t('4'), b('checked')]]) {
+    assert.equal(keptLine(was, now, 'click "Save"'), undefined, JSON.stringify([was, now]));
+  }
+});

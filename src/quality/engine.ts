@@ -4,7 +4,8 @@ import type { Association, Finding, Misread, Observation, RequestRecord, Severit
 import { sevRank } from '../observation/types.js';
 import type { Config } from '../config.js';
 import { endpointMatches, jsonPointer } from '../util/paths.js';
-import { deadClick, deadClickSent, duplicates, keyedRetries, silentFailures, falseSuccess, falseFailure, stuckLoading, type ActionEffects, type Judging } from './effects.js';
+import { PAGE_ANSWER } from './explain.js';
+import { deadClick, deadClickSent, deadSubmit, deadSubmitSeen, duplicates, keyedRetries, silentFailures, falseSuccess, falseFailure, stuckLoading, type ActionEffects, type Judging } from './effects.js';
 import { oneLine } from '../util/text.js';
 import { NO_SOURCE } from './explain.js';
 
@@ -31,6 +32,7 @@ export const RULES = [
   // an idempotency key marks the client's intent, not the backend's behaviour: reported as a lead to verify (info)
   { id: 'KEYED-RETRY', version: 1, description: 'One action sent the same idempotency key more than once: possibly a safe retry, not verified that only one operation took effect' },
   { id: 'DEAD-CLICK', version: 1, description: 'A click on a button or link changed nothing while it was watched: no call to the site, navigation, DOM or form change, dialog, download or picker' },
+  { id: 'DEAD-SUBMIT', version: 1, description: 'A click submitted a form that held values and nothing came of it: no request, no navigation, the text of the page unchanged, no field marked invalid, the form still there with its values' },
   { id: 'BROKEN-IMAGE', version: 1, description: 'A first-party image arrived but could not be shown (its request did not fail)' },
   { id: 'FALSE-SUCCESS', version: 1, description: 'A submission of the action failed, yet right after it the page showed a success message and no error' },
   { id: 'FALSE-FAILURE', version: 1, description: 'Every call of the action succeeded at HTTP level, yet right after it the page showed an error message (2xx is not proof of business success)' },
@@ -165,9 +167,12 @@ export class QualityEngine {
     } else if (st >= 400) {
       // 401/403 are routinely probed by apps (session checks), so they stay informational.
       const sev: Severity = st === 401 || st === 403 ? 'info' : 'low';
+      // a page the browser went to is not a call with inputs: its lead speaks of the page and the link (see explain)
+      const page = rec.navigation && rec.resourceType === 'document';
       this.report({
         ruleId: 'NET-4XX', severity: sev, rec, ev, association: rec.association, signature: String(st),
-        title: `${rec.method} ${rec.route} returned ${st}`, actual: `HTTP ${st}`, expected: 'no client error, unless this is a negative test',
+        title: `${rec.method} ${rec.route} returned ${st}`, actual: page ? `HTTP ${st}${PAGE_ANSWER}` : `HTTP ${st}`,
+        expected: page ? 'the page exists, unless its address was a guess or this is a negative test' : 'no client error, unless this is a negative test',
       });
     }
     // a server error is already NET-5XX; reporting "500 is not documented" on top would only be noise
@@ -307,6 +312,13 @@ export class QualityEngine {
         ruleId: 'KEYED-RETRY', severity: 'info', rec, association: rec.association, signature: `${g.length}`, confidence: 'low',
         title: `${rec.method} ${rec.route} sent ${g.length}× with the same idempotency key by one ${e.action.do}`,
         actual: `${g.length} requests with one idempotency key (${g.map((r) => r.id).join(', ')})`, expected: 'the backend applies the operation once (not verified)',
+      });
+    }
+    const unsent = deadSubmit(e);
+    if (unsent) {
+      this.report({
+        ruleId: 'DEAD-SUBMIT', severity: 'medium', association: assoc, signature: e.action.label, confidence: 'medium',
+        title: `${e.action.label}: a filled form was not sent and nothing says why`, actual: deadSubmitSeen(unsent), expected: 'the form is sent, or a message says what is wrong',
       });
     }
     if (deadClick(e)) {

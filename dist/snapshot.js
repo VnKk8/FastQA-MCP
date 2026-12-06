@@ -588,10 +588,51 @@ export function snapshotInPage(opts) {
         }
         return { el, ctl: false, body: `· ${q(txt)}`, label: '·', txt, ...(p.hay ? { hay: readText(el, 1000) } : {}) };
     };
+    // Text the page shows struck through (an old price beside the new one, a task that is done) reads like any other
+    // text once it is a line of a listing, and a sort by price read from such lines looks wrong. The line says so, from
+    // what the browser draws: the line of the element or of one around it, which is not drawn through a box of its own
+    // (inline-block, floated, positioned) inside struck text.
+    const struckMemo = new WeakMap();
+    const struckAt = (el) => {
+        let v = struckMemo.get(el);
+        if (v !== undefined)
+            return v;
+        const cs = getComputedStyle(el);
+        if (cs.textDecorationLine.includes('line-through'))
+            v = true;
+        else {
+            const up = parentOf(el);
+            const ownBox = /^inline-(block|flex|grid|table)$/.test(cs.display) || cs.float !== 'none' || cs.position === 'absolute' || cs.position === 'fixed';
+            v = !ownBox && !!up && struckAt(up);
+        }
+        struckMemo.set(el, v);
+        return v;
+    };
+    /** what follows a text line: ' [struck through]', ' [struck through: "the part"]' when only a part of it is, or '' */
+    const struckOf = (el, shown) => {
+        if (struckAt(el))
+            return ' [struck through]';
+        if (!el.firstElementChild)
+            return '';
+        const parts = [];
+        for (const d of Array.from(el.querySelectorAll('*')).slice(0, 40)) {
+            const up = parentOf(d);
+            if (!struckAt(d) || (up && struckAt(up)) || !visible(d))
+                continue; // the outermost struck element only
+            const t = clip(d.innerText || d.textContent || '', 40);
+            if (t && !parts.includes(t))
+                parts.push(t);
+        }
+        if (!parts.length)
+            return '';
+        if (parts.length === 1 && parts[0] === shown)
+            return ' [struck through]';
+        return ` [struck through: ${parts.slice(0, 2).map(q).join(', ')}${parts.length > 2 ? ', …' : ''}]`;
+    };
     /** the line as it is given: a control with its ref, stamped now if it has none */
     const give = (c) => {
         if (!c.ctl)
-            return { line: c.body };
+            return { line: c.label === '·' ? c.body + struckOf(c.at ?? c.el, c.txt ?? '') : c.body };
         let ref = c.el.getAttribute('data-fq');
         if (!ref) {
             ref = 'e' + (++w.__fq.n);
@@ -684,6 +725,8 @@ export function snapshotInPage(opts) {
                             continue;
                         rowSaid.add(row);
                         c.body = `· ${q(t)}`;
+                        c.at = row;
+                        c.txt = t;
                         h.hay = ''; // the whole row is shown
                     }
                 }
