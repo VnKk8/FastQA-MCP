@@ -152,6 +152,16 @@ function unlock() { document.getElementById('dr').hidden = true; document.body.s
 function pay() { document.getElementById('rows2').innerHTML = ''; document.body.insertAdjacentHTML('beforeend', '<iframe src="/card" title="Card" style="width:300px;height:80px"></iframe>'); say('paying'); }
 function more() { document.getElementById('m2').innerHTML = Array.from({ length: 12 }, (_, i) => '<a href="/m' + i + '">Topic ' + (i + 1) + '</a>').join(' '); say('more shown'); }`, 'p{margin:0}'),
   '/card': () => html('Card', '<p><input aria-label="Card number"></p>'),
+  // choices drawn as cards: a label laid over each radio fills its card, and a part inside the label (a badge) is what
+  // lies on top. And a label over a checkbox that holds a link: a click there follows the link, not the label
+  '/cards': () => html('Cards', `<div><span class="card"><input type="radio" name="layer" id="l1" checked onchange="say('layer standard')"><label for="l1" class="cover"><span class="badge">Standard</span></label></span><span class="card"><input type="radio" name="layer" id="l2" onchange="say('layer cycle')"><label for="l2" class="cover"><span class="badge">Cycle</span></label></span><span class="card"><input type="checkbox" id="terms" onchange="say('terms ' + this.checked)"><label for="terms" class="cover"><a href="#read-terms" class="badge">Read the terms</a></label></span></div>`,
+  `addEventListener('hashchange', () => say('followed'));`, '.card{position:relative;display:inline-block;width:140px;height:60px;margin:4px}.cover{position:absolute;inset:0}.badge{display:block;width:100%;height:100%}'),
+  // a header with a menu, and a part of the page that shows no such word: "header" is the element
+  '/hdr': () => html('Header', `<header><a href="#home">Home</a> <button type="button" onclick="document.getElementById('menu').hidden = false; say('menu open')">Menu</button><nav id="menu" hidden><a href="#docs">Docs</a></nav></header><main><section><h2>Guides</h2><p><a href="#docs2">Docs</a> <a href="#more">Read more</a></p></section></main>`),
+  // a part of the page that shows the word: it is read as that text, as before
+  '/hdr-text': () => html('Header text', `<header><a href="#home">Home</a></header><section><p>Header colours</p><button type="button" onclick="say('reset')">Reset</button></section>`),
+  // the same link in two lists
+  '/langs': () => html('Languages', `<ul><li><a href="#de1">Deutsch</a></li><li><a href="#en1">English</a></li></ul><ul><li><a href="#de2">Deutsch (Schweiz)</a></li></ul>`),
   // a dialog with many controls that closes
   '/panel': () => html('Panel', `<p><button type="button" onclick="document.getElementById('d').remove(); say('closed')">Close panel</button></p>
 <div id="d" role="dialog" aria-label="Purposes">${Array.from({ length: 40 }, (_, i) => `<button type="button">Purpose ${i + 1}</button>`).join(' ')}</div>`),
@@ -279,6 +289,7 @@ let out; let r;
   await s.call('open', { url: `${base}/tiles` });
   out = await act([{ do: 'click', target: 'Cycle map' }, { do: 'expect_request', target: '/\\/cyc\\//', value: '2xx' }]);
   has('request: map tiles loaded as images are judged when no call or page matches, and the line says so', out, /^PASSED 2\/2/, 'image request');
+  has('request: …and the QA line counts them: every request is watched for failures', out, /^QA: .*· 3 requests observed/m);
   await s.call('flow', { action: 'save', name: 'tiles' });
   out = await s.call('flow', { action: 'run', name: 'tiles' });
   has('request: …and a run of the saved flow judges them the same way', out, /1\/1 flows? passed/);
@@ -515,6 +526,47 @@ let out; let r;
   has('cut: a control a filter put after the rows it left is said to be new', out, /^PASSED 2\/2/, /\+ e\d+ button "Clear filter"/);
   // the status line at the end of the page lay past the cut, with another text: counted, not said to be new
   has('cut: …and only the status line, which lay past the cut, is counted', out, /… 1 line came back within the 250-line cut/);
+}
+
+// ---------------------------------------------------------------- 13. a part of a label over its radio button
+{
+  out = await s.call('open', { url: `${base}/cards` });
+  const cyc = refOf(out, /(e\d+) radio "Cycle"/);
+  r = await timed([{ do: 'check', target: cyc }, { do: 'expect_text', value: 'layer cycle' }]);
+  has('cards: check on a radio under a part of its own label goes through the label', r.out, /^PASSED 2\/2/, 'checked the label that lies over its radio button');
+  check('cards: …at once, with no wait for the radio to be uncovered', r.ms < 2500, `${r.ms}ms`);
+  r = await timed([{ do: 'check', target: 'css=#terms', timeout: 1500 }]);
+  has('cards: a link inside the label over a checkbox is not followed: the step fails', r.out, /^FAILED at step 1\/1/);
+  lacks('cards: …and does not say it went through the label', r.out, 'the label that lies over');
+  out = await act([{ do: 'expect_no_text', value: 'followed' }, { do: 'expect_no_text', value: 'terms true' }]);
+  has('cards: …and nothing was followed or checked', out, /^PASSED 2\/2/);
+}
+
+// ---------------------------------------------------------------- 14. a within that names an element
+{
+  await s.call('open', { url: `${base}/hdr` });
+  out = await act([{ do: 'click', target: 'Menu', within: 'header' }, { do: 'expect_visible', target: 'Docs', within: 'header' }, { do: 'expect_text', value: 'Home', within: 'header' }]);
+  has('within: "header" that no part of the page shows is the <header> element', out, /^PASSED 3\/3/, 'taken as the <header> element');
+  await s.call('flow', { action: 'save', name: 'hdr' });
+  out = await s.call('flow', { action: 'export', name: 'hdr' });
+  has('within: …recorded as the element', out, /locator\(["']header["']\)/);
+  lacks('within: …not as the text', out, /hasText: ["']header["']/);
+  out = await act([{ do: 'click', target: 'Home', within: 'Guides', timeout: 800 }]);
+  has('within: a miss says how the container was read and what lies outside it', out, /^FAILED at step 1\/1/, /read as the row, card or section that shows that text: \d+ shown/, /1 visible match outside it/);
+  out = await act([{ do: 'click', target: 'Docs', within: 'Nowhere at all', timeout: 800 }]);
+  has('within: …and when nothing shows the text, it says so', out, /^FAILED at step 1\/1/, 'nothing shows that text');
+  await s.call('open', { url: `${base}/hdr-text` });
+  out = await act([{ do: 'click', target: 'Reset', within: 'header' }, { do: 'expect_text', value: 'reset' }]);
+  has('within: a part of the page that shows the word is read as the text, as before', out, /^PASSED 2\/2/);
+  lacks('within: …and not as the element', out, 'taken as the <header>');
+}
+
+// ---------------------------------------------------------------- 15. a role= selector in two rows, on a live step
+{
+  await s.call('open', { url: `${base}/langs` });
+  out = await act([{ do: 'click', target: 'role=link[name=/^Deutsch/]' }]);
+  has('role rows: a live step is refused with the refs to choose from', out, /^FAILED at step 1\/1/, 'different rows or cards', /e\d+/, 'Use within or a ref');
+  lacks('role rows: …and is not told to re-record what it never recorded', out, 'Re-record');
 }
 
 await s.close();

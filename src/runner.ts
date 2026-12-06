@@ -228,9 +228,17 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
   // what a target was taken as when it is read as something other than a name (an element name): said on the line too
   let taken = '';
   const resolve: Session['resolve'] = async (...a) => { const r = await session.resolve(...a); if (r.loose) took = r.loose; if (r.taken) taken = ` (${r.taken})`; return r; };
+  // a within read as an element (see Session.withinElement): said on the line
+  let whole = '';
   try {
     // `within` is a hard limit: a step that cannot honour it refuses it instead of ignoring it
     if (s.within && (!WITHIN_STEPS.test(s.do) || (/^(press|wait|scroll)$/.test(s.do) && !s.target))) throw new Error(`"within" is not supported by "${s.do}"${s.target ? '' : ' without a target'}`);
+    // "header" that no part of the page shows is the <header> element: the step, its lookups and its recording use it
+    const el = s.within ? await session.withinElement(s.within, s.frame) : undefined;
+    if (el) {
+      whole = ` (within ${q(s.within!)}: taken as the <${s.within}> element, nothing shows that text)`;
+      s = { ...s, within: el }; opt.within = el; if (recorded) recorded.within = el;
+    }
     // a value these steps do not read was silently ignored, and a click meant as a right-click was a left click that
     // passed. Refused before anything is done; a saved flow still replays as it was recorded
     const given = (tmpl ?? s).value;
@@ -947,11 +955,11 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
     }
     // a value read from the target (expect_text with no value) is kept as recorded above
     if (recorded && tmpl?.value !== undefined && tmpl.value !== '' && s.do !== 'dialog') recorded.value = tmpl.value;
-    return { ok: true, ms: Date.now() - t0, line: `✓ ${label}${tookPart(took)}${taken}${note ? ' — ' + note : ''} (${Date.now() - t0}ms)`, recorded, facts, after };
+    return { ok: true, ms: Date.now() - t0, line: `✓ ${label}${tookPart(took)}${taken}${whole}${note ? ' — ' + note : ''} (${Date.now() - t0}ms)`, recorded, facts, after };
   } catch (e: any) {
     const full = String(e?.message || e);
     const msg = full.split('\n')[0].replace(/^(?:locator|elementHandle)\.\w+: /, '');
-    return { ok: false, ms: Date.now() - t0, line: `✗ ${label}${tookPart(took)}${taken} — ${msg}`, facts: [...facts, ...await explain(full, s, target)] };
+    return { ok: false, ms: Date.now() - t0, line: `✗ ${label}${tookPart(took)}${taken}${whole} — ${msg}`, facts: [...facts, ...await explain(full, s, target)] };
   }
 }
 

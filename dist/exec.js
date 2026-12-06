@@ -21,7 +21,7 @@ export async function runBatch(session, steps, o) {
     const obs = session.obs;
     const t0 = Date.now();
     const batch = obs.actions.beginBatch(o.kind, o.scope);
-    const requestsBefore = obs.stats.tracked;
+    const requestsBefore = obs.stats.requests;
     session.mark = Date.now();
     session.strictNow = o.strict;
     const lines = [];

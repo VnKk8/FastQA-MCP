@@ -81,10 +81,21 @@ export async function pointerAct(target, kind, timeout) {
                 for (let n = top; n && !mine; n = up(n))
                     mine = n === el; // the element or something inside it: Playwright's own hit test passes
                 const kindOf = (c) => (c.tagName === 'INPUT' ? (c.type === 'checkbox' ? 'checkbox' : c.type === 'radio' ? 'radio button' : 'field') : c.tagName === 'SELECT' ? 'list' : c.tagName.toLowerCase());
+                // the label that takes a click on `top`: top itself or the nearest label around it, unless something in between
+                // takes the click itself (a link or a button inside the label: a click there follows that, not the label)
+                const ACTIVE = 'a[href],button,input:not([type=hidden]),select,textarea,details,summary,embed,iframe,object,audio[controls],video[controls],img[usemap],[contenteditable=""],[contenteditable="true"]';
+                let lab = null;
+                for (let n = top; n && !lab; n = up(n)) {
+                    if (n.tagName === 'LABEL')
+                        lab = n;
+                    else if (n.matches && n.matches(ACTIVE))
+                        break;
+                }
                 if (top && !mine && top !== doc.body && top !== doc.documentElement && !(top.matches && top.matches(':disabled'))) {
                     if (control && top === control)
                         over = { how: 'control', what: kindOf(top) };
-                    else if (labels.includes(top) || (top.tagName === 'LABEL' && top.control === el))
+                    // a label of it, or a part of one (a badge inside a label laid over a radio drawn as a card)
+                    else if (lab && (labels.includes(lab) || lab.control === el))
                         over = { how: 'label', what: kindOf(el) };
                     else {
                         for (let n = up(el); n && !over; n = up(n)) {

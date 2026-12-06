@@ -1549,6 +1549,9 @@ export class Session {
                         // FQA-14: a step recorded in one of several rows (no stable row id), or a recorded role selector, that now finds
                         // the control in different rows: which record it was is unknown, so nothing is clicked or filled.
                         if (n > 1 && !within && (o.identity?.row || /^role=/.test(t)) && intent !== 'any' && (await this.distinctContainers(v)) > 1) {
+                            // a role selector the agent wrote itself was never recorded: the candidates, with refs, as for any target
+                            if (!o.identity?.row)
+                                throw new AmbiguousTargetError(await this.describeAmbiguous(v, n, t, chain, 'rows'));
                             throw new AmbiguousTargetError(`Not executed: ${JSON.stringify(t)} matches ${n} elements in different rows or cards, and this step does not say which record it was recorded on. Re-record it with within (the row's text or selector) or a stable test id`);
                         }
                         if (o.identity) {
@@ -1591,7 +1594,7 @@ export class Session {
                 scopes = await this.scopesFor(frame); // frames may appear late
         } while (Date.now() < deadline);
         if (within)
-            throw new Error(`No visible element matches "${t}" within ${JSON.stringify(within)}${frame ? ` in frame "${frame}"` : ''} (the container limits the search; it is never widened)`);
+            throw new Error(`No visible element matches "${t}" within ${JSON.stringify(within)}${frame ? ` in frame "${frame}"` : ''} (${await this.withinRead(within, t, intent, frame)}; the container limits the search, it is never widened)`);
         throw new Error(`No visible element matches "${t}"${frame ? ` in frame "${frame}"` : ''} (tried ${intent === 'fill' ? 'label, placeholder, textbox' : intent === 'value' ? 'label, placeholder, role+name' : 'role+name, label, text'} in page, shadow DOM and iframes)`);
     }
     /**
@@ -1699,6 +1702,48 @@ export class Session {
             loc: boxes.filter({ has: inner }).filter({ hasNot: nested.filter({ has: inner }) }).filter({ hasNot: P.locator(ITEMS).filter({ hasNotText: within }).filter({ has: inner }) }),
             record: within,
         };
+    }
+    /**
+     * A `within` that is the name of an element that marks a part of the page ("header", "nav", "footer", a custom element
+     * name), when no row, card or section shows that word: `css=<name>`, the element. Read as the text, it named no
+     * container, and the step failed with "no visible element matches" inside the page's own header. Undefined when it is
+     * read as text, as before. A count or two, only for such a word.
+     */
+    async withinElement(within, frame) {
+        if (!ELEMENT_NAME.test(within) || !(within.includes('-') || STRUCTURAL.has(within)))
+            return undefined;
+        let found = 0;
+        for (const chain of await this.scopesFor(frame).catch(() => [])) {
+            const sc = this.scope(chain);
+            if (await this.box(sc, within).loc.filter({ visible: true }).count().catch(() => 0))
+                return undefined;
+            found += await sc.locator(within).filter({ visible: true }).count().catch(() => 0);
+        }
+        return found ? `css=${within}` : undefined;
+    }
+    /**
+     * How a `within` was read, for a target that was not found in it: the containers it named, and how many visible
+     * matches of the target lie outside them. Only on that failure path.
+     */
+    async withinRead(within, t, intent, frame) {
+        const scopes = await this.scopesFor(frame).catch(() => [[]]);
+        let boxes = 0;
+        let outside = 0;
+        for (const chain of scopes) {
+            const sc = this.scope(chain);
+            boxes += await this.box(sc, within).loc.filter({ visible: true }).count().catch(() => 0);
+            if (!outside) {
+                for (const [loc] of this.candidates(sc, t, intent)) {
+                    outside = await loc.filter({ visible: true }).count().catch(() => 0);
+                    if (outside)
+                        break;
+                }
+            }
+        }
+        const read = /^e\d+$/.test(within) ? `read as the element ${within}${boxes ? '' : ', which is not shown now'}`
+            : /^testid=/.test(within) || RAW_SELECTOR.test(within) ? `read as a selector: ${boxes ? `${boxes} shown` : 'nothing shown matches it'}`
+                : `read as the row, card or section that shows that text: ${boxes ? `${boxes} shown` : 'nothing shows that text'}`;
+        return `${read}${outside ? `; ${outside} visible match${outside === 1 ? '' : 'es'} outside it` : ''}`;
     }
     /** The texts of the containers a `within` names, per frame (expect_text without a target). Empty: no such container. */
     async withinTexts(within, frame, lines = false) {

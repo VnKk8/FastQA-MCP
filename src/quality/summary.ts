@@ -131,7 +131,9 @@ export function summarize(obs: Observer, o: { requestsBefore?: number; final?: b
   const shown = presentationOrder([...fresh, ...recurring].filter(visible), again);
   const info = fresh.length + recurring.length - shown.length;
   const inline = shown.slice(0, obs.cfg.inlineFindings);
-  const observed = obs.stats.tracked - (o.requestsBefore ?? 0);
+  // every request the rules watched for a failure (images, scripts and beacons too), not only calls and pages: a map
+  // whose tiles loaded said "0 requests observed"
+  const observed = obs.stats.requests - (o.requestsBefore ?? 0);
   // interactive: what this result shows (new and recurring); final: every candidate of the session
   const policy = q.policy({ findings: o.final ? undefined : [...fresh, ...recurring], pending, dropped: live.dropped, final: !!o.final });
   const nNew = shown.filter((f) => !again.has(f.id)).length;
