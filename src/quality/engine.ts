@@ -4,7 +4,7 @@ import type { Association, Finding, Misread, Observation, RequestRecord, Severit
 import { sevRank } from '../observation/types.js';
 import type { Config } from '../config.js';
 import { endpointMatches, jsonPointer } from '../util/paths.js';
-import { deadClick, duplicates, keyedRetries, silentFailures, falseSuccess, falseFailure, stuckLoading, type ActionEffects, type Judging } from './effects.js';
+import { deadClick, deadClickSent, duplicates, keyedRetries, silentFailures, falseSuccess, falseFailure, stuckLoading, type ActionEffects, type Judging } from './effects.js';
 import { oneLine } from '../util/text.js';
 import { NO_SOURCE } from './explain.js';
 
@@ -30,7 +30,7 @@ export const RULES = [
   { id: 'DUPLICATE-SUBMIT', version: 2, description: 'One action sent the same submission (method, URL and body) more than once' },
   // an idempotency key marks the client's intent, not the backend's behaviour: reported as a lead to verify (info)
   { id: 'KEYED-RETRY', version: 1, description: 'One action sent the same idempotency key more than once: possibly a safe retry, not verified that only one operation took effect' },
-  { id: 'DEAD-CLICK', version: 1, description: 'A click on a button or link changed nothing while it was watched: no request, navigation, DOM or form change, dialog, download or picker' },
+  { id: 'DEAD-CLICK', version: 1, description: 'A click on a button or link changed nothing while it was watched: no call to the site, navigation, DOM or form change, dialog, download or picker' },
   { id: 'BROKEN-IMAGE', version: 1, description: 'A first-party image arrived but could not be shown (its request did not fail)' },
   { id: 'FALSE-SUCCESS', version: 1, description: 'A submission of the action failed, yet right after it the page showed a success message and no error' },
   { id: 'FALSE-FAILURE', version: 1, description: 'Every call of the action succeeded at HTTP level, yet right after it the page showed an error message (2xx is not proof of business success)' },
@@ -106,6 +106,8 @@ export class QualityEngine {
   private applicableSkips = 0; private notApplicableSkips = 0;
   /** third-party failures (observer stats) a result already said */
   thirdPartyShown = 0;
+  /** a clean QA line of this session has said what clean covers (said once, see summarize) */
+  cleanExplained = false;
   /** calls that asked for JSON and got text/html (observer stats) a result already said */
   jsonGotHtmlShown = 0;
   /** applicable gaps not recorded because the bound was reached: counted and said, never silent */
@@ -198,7 +200,8 @@ export class QualityEngine {
   }
 
   onFailed(rec: RequestRecord, ev?: Observation) {
-    if (!this.enabled || !rec.firstParty || rec.aborted) return;
+    // the agent's own goto that did not reach the site says so on its step: nothing was learned about the site
+    if (!this.enabled || !rec.firstParty || rec.aborted || rec.unreached) return;
     const err = (rec.failure ?? 'failed').replace(/^net::/, '');
     this.report({
       ruleId: 'NET-FAIL', severity: rec.tracked ? 'medium' : 'low', rec, ev, association: rec.association, signature: err,
@@ -229,9 +232,11 @@ export class QualityEngine {
   onPageError(ev: Observation) {
     if (!this.enabled) return;
     const msg = String(ev.data.message ?? '');
+    const foreign = ev.data.foreign ? ` (in a script of another site: ${String(ev.data.foreign)})` : '';
     this.report({
-      ruleId: 'JS-EXCEPTION', severity: 'medium', ev, association: ev.action, signature: normText(msg),
-      title: `Uncaught exception: ${msg.slice(0, 120)}`, actual: msg.slice(0, 300), expected: 'no uncaught exception',
+      // one thrown in a script of another site (an ad, a tracker) is not the site's own code: a lead of low priority
+      ruleId: 'JS-EXCEPTION', severity: ev.data.foreign ? 'low' : 'medium', ev, association: ev.action, signature: normText(msg),
+      title: `Uncaught exception: ${msg.slice(0, 120)}${foreign}`, actual: msg.slice(0, 300), expected: 'no uncaught exception',
       confidence: ev.action.confidence === 'unattributed' ? 'medium' : 'high',
     });
   }
@@ -276,7 +281,7 @@ export class QualityEngine {
     if (stuck.length) {
       this.report({
         ruleId: 'STUCK-LOADING', severity: 'low', association: assoc, signature: e.action.label, confidence: 'medium',
-        title: `${e.action.label}: a loading indicator was still shown after all its calls finished`,
+        title: `${e.action.label}: a loading indicator was still shown after all its calls finished${(() => { const what = stuck.map((id) => e.last?.busyWhat?.[id] ?? e.probe?.busyWhat?.[id]).filter(Boolean).slice(0, 2).join(', '); return what ? `: ${what}` : ''; })()}`,
         actual: `${stuck.length} progress indicator(s) still visible ${e.watchedMs}ms after the action, after its calls had an outcome`, expected: 'the indicator goes away when the operation ends',
       });
     }
@@ -305,9 +310,10 @@ export class QualityEngine {
       });
     }
     if (deadClick(e)) {
+      const s = deadClickSent(e);
       this.report({
         ruleId: 'DEAD-CLICK', severity: 'low', association: assoc, signature: e.action.label, confidence: 'medium',
-        title: `${e.action.label} had no visible effect`, actual: 'no request, no navigation, no DOM change, no dialog, no scroll', expected: 'a visible reaction to the click',
+        title: `${e.action.label} had no visible effect`, actual: `${s.none}, no navigation, no DOM change, no dialog, no scroll${s.meanwhile}`, expected: 'a visible reaction to the click',
       });
     }
   }

@@ -453,3 +453,223 @@ test('review: a contract cannot write the marker of an unresolved reference', ()
   const { base } = project(); writeTree(base, { 'api.json': { openapi: '3.0.3', info, paths: { '/x': { get: { responses: { 200: { description: 'd', content: { 'application/json': { schema: { $ref: 'fastqa-unresolved:any text the contract likes' } } } } } } } } } });
   assert.equal(loadContracts([{ spec: 'api.json' }], base).checker.checkBody(rec('GET', '/x', 200), {}).notEvaluated, 'remote $ref is not resolved');
 });
+
+test('FASTQA_CHROME is the name of an installed browser, or else a path', async () => {
+  const { channelOf } = await import('../dist/session.js');
+  assert.equal(channelOf('chrome'), 'chrome');
+  assert.equal(channelOf(' MSEdge '), 'msedge');
+  assert.equal(channelOf('chrome-beta'), 'chrome-beta');
+  for (const p of ['C:/Program Files/Google/Chrome/Application/chrome.exe', '/usr/bin/chromium', 'chromium', './chrome', '', undefined]) assert.equal(channelOf(p), undefined, String(p));
+});
+
+// ── the bundled browser is fetched by fastqa itself when it is missing or older than this Playwright wants ──
+const fsOf = (paths) => ({
+  exists: (p) => paths.includes(p.replace(/\\/g, '/')),
+  list: (d) => [...new Set(paths.filter((p) => p.startsWith(d.replace(/\\/g, '/') + '/')).map((p) => p.slice(d.replace(/\\/g, '/').length + 1).split('/')[0]))],
+});
+const EXE = '/reg/chromium-1255/chrome-linux/chrome';
+const SHELL_OK = '/reg/chromium_headless_shell-1255/INSTALLATION_COMPLETE';
+const FULL_OK = '/reg/chromium-1255/INSTALLATION_COMPLETE';
+
+test('browser need: there, missing, or an older one is there', async () => {
+  const { needOf } = await import('../dist/browsers.js');
+  assert.equal(needOf(EXE, true, fsOf([SHELL_OK])), 'ok');
+  assert.equal(needOf(EXE, true, fsOf([])), 'missing');
+  assert.equal(needOf(EXE, true, fsOf(['/reg/ffmpeg-1011/INSTALLATION_COMPLETE'])), 'missing', 'another tool of Playwright is not an older browser');
+  assert.equal(needOf(EXE, true, fsOf(['/reg/chromium_headless_shell-1200/INSTALLATION_COMPLETE'])), 'update');
+  assert.equal(needOf(EXE, true, fsOf(['/reg/chromium-1200/INSTALLATION_COMPLETE'])), 'update');
+  // a folder that was begun and not finished is not an installed browser
+  assert.equal(needOf(EXE, true, fsOf(['/reg/chromium_headless_shell-1255/chrome-headless-shell-linux/chrome'])), 'missing');
+  // a headless session runs in the shell, a headed one in the full Chromium: each is judged on its own
+  assert.equal(needOf(EXE, true, fsOf([FULL_OK])), 'missing');
+  assert.equal(needOf(EXE, false, fsOf([FULL_OK])), 'ok');
+  assert.equal(needOf(EXE, false, fsOf([SHELL_OK])), 'missing');
+  // Windows separators
+  assert.equal(needOf('C:\\Users\\a\\AppData\\Local\\ms-playwright\\chromium-1255\\chrome-win64\\chrome.exe', true, fsOf(['C:/Users/a/AppData/Local/ms-playwright/chromium_headless_shell-1255/INSTALLATION_COMPLETE'])), 'ok');
+  assert.equal(needOf('C:\\Users\\a\\AppData\\Local\\ms-playwright\\chromium-1255\\chrome-win64\\chrome.exe', true, fsOf(['C:/Users/a/AppData/Local/ms-playwright/chromium_headless_shell-1200/INSTALLATION_COMPLETE'])), 'update');
+  // a path fastqa cannot read a revision from says nothing: no download is started on a guess
+  assert.equal(needOf('/opt/browsers/chrome', true, fsOf([])), 'ok');
+});
+
+const installOf = async (o = {}) => {
+  const { BrowserInstall } = await import('../dist/browsers.js');
+  const calls = []; let need = o.need ?? 'missing'; let finish;
+  const run = o.run ?? (() => { calls.push(1); return new Promise((res) => { finish = (code = 0, tail = '', after = 'ok') => { need = after; res({ code, tail }); }; }); });
+  const inst = new BrowserInstall({ env: o.env ?? {}, need: () => need, run, version: () => '159', now: o.now ?? (() => 0) });
+  return { inst, calls, finish: (...a) => finish(...a), setNeed: (n) => { need = n; } };
+};
+
+test('browser install: a missing browser starts one download, and a second ask starts no second', async () => {
+  const { inst, calls, finish } = await installOf();
+  assert.equal(inst.ensure(EXE).state, 'running');
+  assert.equal(inst.ensure(EXE).state, 'running');
+  assert.equal(calls.length, 1);
+  assert.equal(inst.state.need, 'missing');
+  finish(0);
+  assert.equal((await inst.wait(1000)).state, 'done');
+  assert.equal(inst.ensure(EXE).state, 'done');
+  assert.equal(calls.length, 1);
+});
+
+test('browser install: an older browser is updated, and one that is there is left alone', async () => {
+  const old = await installOf({ need: 'update' });
+  assert.equal(old.inst.ensure(EXE).state, 'running');
+  assert.equal(old.inst.state.need, 'update');
+  const there = await installOf({ need: 'ok' });
+  assert.equal(there.inst.ensure(EXE).state, 'ok');
+  assert.equal(there.calls.length, 0);
+});
+
+test('browser install: nothing is downloaded when it is turned off or another browser is chosen', async () => {
+  for (const [env, why] of [
+    [{ FASTQA_BROWSER_INSTALL: 'off' }, 'FASTQA_BROWSER_INSTALL=off'],
+    [{ FASTQA_BROWSER_INSTALL: 'OFF' }, 'FASTQA_BROWSER_INSTALL=off'],
+    [{ FASTQA_BROWSER_INSTALL: '0' }, 'FASTQA_BROWSER_INSTALL=off'],
+    [{ PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' }, 'PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD is set'],
+    [{ FASTQA_CHROME: 'chrome' }, 'FASTQA_CHROME names the browser'],
+    [{ FASTQA_CDP_URL: 'http://127.0.0.1:9222' }, 'FASTQA_CDP_URL names the browser'],
+  ]) {
+    const { inst, calls } = await installOf({ env });
+    const st = inst.ensure(EXE);
+    assert.equal(st.state, 'off', JSON.stringify(env));
+    assert.equal(st.why, why);
+    assert.equal(calls.length, 0, JSON.stringify(env));
+  }
+  // the opposite: an empty or other value leaves it on
+  for (const env of [{ FASTQA_BROWSER_INSTALL: '' }, { FASTQA_BROWSER_INSTALL: 'on' }, { PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '' }]) {
+    const { inst, calls } = await installOf({ env });
+    assert.equal(inst.ensure(EXE).state, 'running', JSON.stringify(env));
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('browser install: a download that fails says why, and is not started again', async () => {
+  const a = await installOf();
+  a.inst.ensure(EXE); a.finish(1, 'Downloading Chromium 159\n\nError: getaddrinfo ENOTFOUND cdn.playwright.dev\n    at node:dns:1\n', 'missing');
+  const st = await a.inst.wait(1000);
+  assert.equal(st.state, 'failed');
+  assert.equal(st.why, 'Error: getaddrinfo ENOTFOUND cdn.playwright.dev');
+  assert.equal(a.inst.ensure(EXE).state, 'failed');
+  assert.equal(a.calls.length, 1);
+  // the installer's last error only says that a download failed: the cause is the error before it
+  const w = await installOf();
+  w.inst.ensure(EXE); w.finish(1, "Downloading Chrome for Testing 159.0.8154.6 (playwright chromium v1255)\u001b[2m from http://127.0.0.1:9/x.zip\u001b[22m\nError: connect ECONNREFUSED 127.0.0.1:9\n    at TCPConnectWrap.afterConnect (node:net:1637:16) {\n  errno: -4078,\n  code: 'ECONNREFUSED',\n}\nFailed to install browsers\nError: Failed to download Chrome for Testing 159.0.8154.6 (playwright chromium v1255), caused by\nError: Download failure, code=1\n    at ChildProcess.<anonymous> (coreBundle.js:34127:32)\n", 'missing');
+  assert.equal((await w.inst.wait(1000)).why, 'Error: connect ECONNREFUSED 127.0.0.1:9');
+  // no line names an error: the last line, without the colour codes of a terminal
+  const n = await installOf();
+  n.inst.ensure(EXE); n.finish(3, 'Downloading\n\u001b[31mno space left on device\u001b[39m\n', 'missing');
+  assert.equal((await n.inst.wait(1000)).why, 'no space left on device');
+  // no output at all
+  const q = await installOf();
+  q.inst.ensure(EXE); q.finish(7, '', 'missing');
+  assert.equal((await q.inst.wait(1000)).why, 'the installer ended with code 7');
+  // the installer could not be started at all
+  const b = await installOf({ run: () => Promise.reject(new Error('spawn ENOENT')) });
+  b.inst.ensure(EXE);
+  assert.deepEqual([(await b.inst.wait(1000)).state, b.inst.state.why], ['failed', 'spawn ENOENT']);
+  // it ended well and the browser is still not there: not "done"
+  const c = await installOf();
+  c.inst.ensure(EXE); c.finish(0, '', 'missing');
+  assert.deepEqual([(await c.inst.wait(1000)).state, c.inst.state.why], ['failed', 'the installer ended without the browser']);
+});
+
+test('browser install: a wait ends with the download or with its time, whichever is first', async () => {
+  const a = await installOf();
+  a.inst.ensure(EXE);
+  const t = Date.now();
+  assert.equal((await a.inst.wait(60)).state, 'running');
+  assert.ok(Date.now() - t >= 50 && Date.now() - t < 1000, `waited ${Date.now() - t} ms`);
+  // nothing to wait for: at once
+  const b = await installOf({ need: 'ok' });
+  b.inst.ensure(EXE);
+  const t2 = Date.now();
+  assert.equal((await b.inst.wait(5000)).state, 'ok');
+  assert.ok(Date.now() - t2 < 500);
+});
+
+test('browser install: a wait ends by itself when nothing else keeps the process alive', () => {
+  // The timer of the wait once did not hold the process: with a download that had not ended and no other work, Node
+  // left with the wait still pending (exit 13), and under the test runner of Node 20 and 22 every later test was cancelled.
+  const code = `import { BrowserInstall } from ${JSON.stringify(dist('browsers.js'))};
+    const inst = new BrowserInstall({ env: {}, need: () => 'missing', run: () => new Promise(() => {}), version: () => '159', now: () => 0 });
+    inst.ensure(${JSON.stringify(EXE)});
+    console.log('wait ended: ' + (await inst.wait(60)).state);`;
+  assert.equal(execFileSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8' }).trim(), 'wait ended: running');
+});
+
+test('browser install: a browser that is missing at launch although it looked there is fetched too', async () => {
+  const a = await installOf({ need: 'ok' });
+  assert.equal(a.inst.ensure(EXE).state, 'ok');
+  assert.equal(a.inst.ensure(EXE, true).state, 'running');
+  assert.equal(a.calls.length, 1);
+  // Playwright has no Chromium of its own for this computer: there is no path, and nothing to fetch
+  const { exePath } = await import('../dist/browsers.js');
+  assert.equal(exePath({ executablePath: () => { throw new Error('Browser is not supported on current platform'); } }), '');
+  assert.equal(exePath({ executablePath: () => EXE }), EXE);
+  const none = await installOf({ need: 'missing' });
+  assert.equal(none.inst.ensure('').state, 'ok');
+  assert.equal(none.inst.ensure('', true).state, 'ok');
+  assert.equal(none.calls.length, 0);
+  // and not when it is turned off
+  const b = await installOf({ need: 'ok', env: { FASTQA_BROWSER_INSTALL: 'off' } });
+  b.inst.ensure(EXE);
+  assert.equal(b.inst.ensure(EXE, true).state, 'off');
+  assert.equal(b.calls.length, 0);
+});
+
+test('browser install: the result says once that the browser was downloaded first', async () => {
+  let now = 1000;
+  const a = await installOf({ now: () => now });
+  a.inst.ensure(EXE); now = 19400; a.finish(0);
+  await a.inst.wait(1000);
+  assert.equal(a.inst.news(), "\n↳ browser: Playwright's Chromium 159 was not on this computer and was downloaded first (18s, once for this version)");
+  assert.equal(a.inst.news(), '');
+  const b = await installOf({ need: 'update', now: () => now });
+  b.inst.ensure(EXE); now += 3000; b.finish(0);
+  await b.inst.wait(1000);
+  assert.equal(b.inst.news(), "\n↳ browser: the Playwright Chromium on this computer was older; Chromium 159 was downloaded first (3s, once for this version)");
+  // nothing was downloaded: nothing to say
+  const c = await installOf({ need: 'ok' });
+  c.inst.ensure(EXE);
+  assert.equal(c.inst.news(), '');
+});
+
+test('browser line: a session in the installed browser says so, and why', async () => {
+  const { fallbackLine } = await import('../dist/browsers.js');
+  const base = { version: '159', now: 53000 };
+  assert.equal(fallbackLine('chrome', 'missing', { state: 'running', need: 'missing', startedMs: 1000 }, base),
+    "\n↳ browser: the installed Chrome, not Playwright's Chromium 159: that is still being downloaded (52s so far). An open after every session is closed runs in it once it is there; a result can differ between the two");
+  assert.equal(fallbackLine('msedge', 'missing', { state: 'failed', need: 'update', why: 'Error: getaddrinfo ENOTFOUND cdn.playwright.dev' }, base),
+    "\n↳ browser: the installed Edge, not Playwright's Chromium 159: its download failed (Error: getaddrinfo ENOTFOUND cdn.playwright.dev). \"npx playwright install chromium\" gets it; a result can differ between the two");
+  assert.equal(fallbackLine('chrome', 'missing', { state: 'off', need: 'missing', why: 'FASTQA_BROWSER_INSTALL=off' }, base),
+    "\n↳ browser: the installed Chrome, not Playwright's Chromium 159: that is not on this computer and its download is turned off (FASTQA_BROWSER_INSTALL=off). A result can differ between the two");
+  assert.equal(fallbackLine('chrome', 'missing', { state: 'done', need: 'missing' }, base),
+    "\n↳ browser: the installed Chrome, not Playwright's Chromium 159: that is on this computer now, downloaded after this browser was started. close every session and open again to run in it; a result can differ between the two");
+  // the bundled one is there and did not start (a missing system library, for one)
+  assert.equal(fallbackLine('chrome', 'error while loading shared libraries: libnss3.so', { state: 'ok' }, base),
+    "\n↳ browser: the installed Chrome, not Playwright's Chromium 159: that did not start (error while loading shared libraries: libnss3.so). A result can differ between the two");
+  // the opposite: no fallback, no line
+  assert.equal(fallbackLine('bundled', undefined, { state: 'ok' }, base), '');
+  assert.equal(fallbackLine('chrome', undefined, { state: 'off', why: 'FASTQA_CHROME names the browser' }, base), '');
+});
+
+test('browser launch: when no browser starts, the error says what the download is doing', async () => {
+  const { launchHint } = await import('../dist/browsers.js');
+  assert.equal(launchHint({ state: 'running', need: 'missing', startedMs: 1000 }, 46000), "Playwright's Chromium is still being downloaded (45s so far): open again in a moment, or set FASTQA_CHROME.");
+  assert.equal(launchHint({ state: 'failed', need: 'missing', why: 'Error: ENOSPC' }, 0), 'The download of Playwright\'s Chromium failed (Error: ENOSPC). Run "npx playwright install chromium" or set FASTQA_CHROME.');
+  assert.equal(launchHint({ state: 'off', need: 'missing', why: 'FASTQA_BROWSER_INSTALL=off' }, 0), 'Playwright\'s Chromium is not on this computer and its download is turned off (FASTQA_BROWSER_INSTALL=off). Run "npx playwright install chromium" or set FASTQA_CHROME.');
+  // the browser the user named did not start: the download has nothing to do with it
+  for (const st of [{ state: 'off', need: 'missing', why: 'FASTQA_CHROME names the browser' }, { state: 'ok', need: 'ok' }, { state: 'idle' }, { state: 'done', need: 'missing' }]) {
+    assert.equal(launchHint(st, 0), 'Run "npx playwright install chromium" or set FASTQA_CHROME.', st.state);
+  }
+});
+
+test('browser install: the command is Playwright\'s own installer, run by this Node', async () => {
+  const { installCommand } = await import('../dist/browsers.js');
+  const { existsSync } = await import('node:fs');
+  const c = installCommand();
+  assert.equal(c.file, process.execPath);
+  assert.deepEqual(c.args.slice(1), ['install', 'chromium']);
+  assert.match(c.args[0].replace(/\\/g, '/'), /node_modules\/playwright\/cli\.js$/);
+  assert.ok(existsSync(c.args[0]));
+});

@@ -86,7 +86,8 @@ const s = await connect({ prefix: 'fq-view-' });
   const run = await s.call('flow', { action: 'run', name: 'second-slide' });
   has('flow: a replay takes the slide in view again', run, '1/1 flows passed');
   const spec = await s.call('flow', { action: 'export', name: 'second-slide' });
-  has('flow: the exported spec clicks the element that was clicked, not the first match', spec, /getByRole\('button', \{ name: "Open" \}\)\.nth\(1\)\.click\(\)/);
+  // "Open" is a word of the buttons' names ("Open Beta"): the spec says so in a form a person reads
+  has('flow: the exported spec clicks the element that was clicked, not the first match', spec, /getByRole\('button', \{ name: \/\\bOpen\\b\/i \}\)\.nth\(1\)\.click\(\)/);
 }
 
 // ---------------------------------------------------------------- 3. what refused before still refuses

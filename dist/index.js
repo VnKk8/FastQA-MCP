@@ -2,7 +2,8 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { Session, CLOSE_MAX_MS, launch, closeBrowser, within, playwright, shellReason, wantsFull } from './session.js';
+import { Session, CLOSE_MAX_MS, launch, closeBrowser, within, playwright, shellReason, browserKind, fallbackReason, wantsFull, SeekError } from './session.js';
+import { install, fallbackLine, exePath } from './browsers.js';
 import { inArrivalOrder, LANE_NAME, DEFAULT_LANE } from './ordering.js';
 import { STEP_KINDS, labelOf } from './runner.js';
 import { runBatch, qualityOf, structured } from './exec.js';
@@ -204,14 +205,21 @@ server.registerTool('open', {
     const steps = [{ do: 'goto', value: url }, ...(choice ? [{ do: 'cookies', value: choice }] : [])];
     const b = await runBatch(session, steps, { kind: 'open', settleMs: 2000, onRecorded: (r) => { session.tape.push(r); } });
     if (!b.ok)
-        return text(session, b.lines[b.lines.length - 1] + tag(lane) + qaTail(qualityOf(session.obs, b.requestsBefore)), structured(b, undefined));
-    const snap = await session.snapshot();
-    session.lastLines = snap.items.map((i) => i.line);
+        return text(session, b.lines[b.lines.length - 1] + tag(lane) + qaTail(qualityOf(session.obs, b.requestsBefore, undefined, undefined, true)), structured(b, undefined));
+    const snap = await session.snapshot('interactive', undefined, undefined, { screen: true, over: AUTO_LINES, mark: true });
+    session.remember(snap);
     noteSnapshot(session.obs, snap.url, session.lastLines);
+    session.pictureLine(snap.url, snap.pics, false); // a page's first listing says nothing of its pictures, it remembers them
     const page = listing(session, snap, false);
     const said = textLine(session.textFacts(snap.url, snap.texts), page);
     const q = qualityOf(session.obs, b.requestsBefore);
     const banner = b.lines.slice(1).map((l) => `\n${l}`).join(''); // what the cookies step did, when one ran
+    // the page came on a second try (a name lookup that failed once): said, as the goto line of act says it
+    const retried = /— (reached on the second try: [^(]+?) \(\d+ms\)$/.exec(b.lines[0] ?? '')?.[1];
+    const second = retried ? `\n↳ ${retried}` : '';
+    // a bot check page that was waited for (see runner's goto): said, whether it gave way or not
+    const guard = /((?:a|the) bot check page \(.*?(?:nothing on it was touched|of waiting(?:\. This session runs in [^(]*? differently)?))/.exec(b.lines[0] ?? '')?.[1];
+    const guardLine = guard ? `\n↳ ${guard}` : '';
     const happened = b.events.flat().map((ev) => `\n↳ ${eventText(ev)}`).join(''); // a dialog or download while the page opened
     // a page with a form: how many test ideas its declared constraints give (CPU only: read from the snapshot lines)
     const ideas = snap.page?.forms ? formIdeas(session.lastLines) : undefined;
@@ -220,8 +228,11 @@ server.registerTool('open', {
     const motionFact = await reducedMotionLine(session);
     // only when a touch session could not get the full Chromium (see launch): a carousel left between two cards is the browser's doing
     const why = shellReason(session.browser);
-    const shell = why ? `\n↳ browser: headless shell (${why}): a touch swipe can end without momentum or scroll snap, unlike in Chrome` : '';
-    return text(session, `${page}${pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0)}${layout}${busy}${motionFact}${shell}${said}${happened}${banner}\n(${Date.now() - t0}ms)${tag(lane)}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
+    const shell = (why ? `\n↳ browser: headless shell (${why}): a touch swipe can end without momentum or scroll snap, unlike in Chrome` : '')
+        // a session in the installed Chrome or Edge, because Playwright's Chromium was not there or did not start, says so
+        // on every open; that the server downloaded the browser first is said once
+        + (browserKind(session.browser) === 'bundled' ? install.news() : fallbackLine(browserKind(session.browser) ?? '', fallbackReason(session.browser), install.state, { version: install.version, now: Date.now() }));
+    return text(session, `${page}${pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0)}${layout}${busy}${motionFact}${shell}${said}${happened}${second}${guardLine}${banner}\n(${Date.now() - t0}ms)${tag(lane)}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
 }, { opens: true }));
 /** " · session time 4m36s" at the end of an act result's QA line: the time since the session's first open. The agent cannot read a clock, and guesses badly without one. */
 function sessionClock(session) {
@@ -258,14 +269,39 @@ function busyLine(session) {
     const line = session.takeBusy();
     return session.obs?.quality.enabled ? line : '';
 }
+/**
+ * The automatic listing of open and act: a page of more lines than this is listed by what is on its screen, with one
+ * line for the rest. Measured on real sites: a results page of 170 lines was 8,500 characters in every result that
+ * arrived on it, and the lines far down were asked for by name, not read from the listing. `snapshot` lists the page.
+ * FASTQA_AUTO_LINES=<n> sets it; "off": only a page the listing cuts at 250 lines is listed by its screen, as before 1.0.12.
+ */
+const AUTO_LINES = (() => {
+    const v = (process.env.FASTQA_AUTO_LINES || '').trim();
+    if (/^(off|0|false|no)$/i.test(v))
+        return undefined;
+    const n = Math.floor(Number(v));
+    return Number.isFinite(n) && n > 0 ? n : 100;
+})();
+/** Lines of a "changes" listing that are gone: the first of a block that went away (a dialog that closed), the rest counted. */
+const GONE_LINES = 20;
+/** "1 line", "22 lines" */
+const lines_ = (n) => `${n} line${n === 1 ? '' : 's'}`;
+/** The line limit of a listing (FASTQA_MAX_LINES), as the changes name it. */
+const MAX_LINES = Number(process.env.FASTQA_MAX_LINES || 250);
 /** FASTQA_FOLD=off: a new page is always listed in full, as 1.0.7 did. */
 const FOLD = !/^(off|0|false|no)$/i.test((process.env.FASTQA_FOLD || '').trim());
-/** The listing of a page for a result. `fold`: lines the agent was shown before in this session become one line. */
-function listing(session, snap, fold, gone = []) {
+/**
+ * The listing of a page for a result. `fold`: lines the agent was shown before in this session become one line. A page
+ * that the cut shortens and whose screen part was read (`screen`: open, and act when it lists a page) is listed by what
+ * is on the screen, with a line for the rest; what is folded there is judged on those lines, and what is gone on the
+ * whole listing.
+ */
+function listing(session, snap, fold, same) {
+    const shown = snap.screen ? { ...snap, items: snap.screen.items, top: [], outside: snap.screen } : snap;
     if (fold && FOLD)
-        return session.renderFolded(snap, session.redactor, gone);
-    session.noteShown(snap.items.map((i) => i.line));
-    return Session.render(snap, session.redactor);
+        return session.renderFolded(shown, session.redactor, same?.removed, snap.screen && same ? session.diff(shown.items, { before: session.lastCut }) : same);
+    session.noteShown(shown.items.map((i) => i.line));
+    return Session.render(shown, session.redactor);
 }
 /**
  * "↳ text now on the page: …": what the page says after the batch that it did not say before, so an outcome (a total, a
@@ -297,7 +333,7 @@ function textLine(f, tail) {
 const StepSchema = z.object({
     do: z.enum(STEP_KINDS),
     target: z.string().optional().describe('ref "e5", visible text/label like "Log in" or "Email", or a selector: "#id", "css=..", "testid=..". expect_request: "POST /api/orders" or "/regex/". expect_no_errors: optional text to ignore.'),
-    value: z.string().optional().describe('text to fill, key to press, option to select, url, expected text/url (use /regex/ for regex). {{name}} reads env FASTQA_VAR_name so secrets never pass through the model. expect_request: status "200"/"2xx"/"<400". expect_no_errors: "strict" also fails on 4xx. expect_accessible: lowest failing impact, default "serious". cookies: "accept" or "reject". swipe (needs target): "<dir> [px|%] [from left|right|top|bottom|N% of it] [in ms]": "up", "down 300", "left 40%", "left 300 from right", "left 150 in 80ms". upload: files made from a name "photo.png", "big.jpg:6MB", "a.png|b.pdf", or "files/x.pdf" from .fastqa/files; "" clears. expect_permission: "allowed"/"denied" for target "POST /api/x" or a control.'),
+    value: z.string().optional().describe('text to fill, key to press, option to select, url, expected text/url (use /regex/ for regex). {{name}} reads env FASTQA_VAR_name so secrets never pass through the model. expect_request: status "200"/"2xx"/"<400". expect_no_errors: "strict" also fails on 4xx. expect_accessible: lowest failing impact, default "serious". cookies: "accept" or "reject". dialog: "accept", "dismiss" or "accept:<answer>". swipe (needs target): "<dir> [px|%] [from left|right|top|bottom|N% of it] [in ms]": "up", "down 300", "left 40%", "left 300 from right", "left 150 in 80ms". upload: files made from a name "photo.png", "big.jpg:6MB", "a.png|b.pdf", or "files/x.pdf" from .fastqa/files; "" clears. expect_permission: "allowed"/"denied" for target "POST /api/x" or a control.'),
     timeout: z.number().optional().describe('ms, default 5000'),
     frame: z.string().optional().describe('only search inside this iframe (title, name, id or src fragment). Usually not needed: targets are searched in the page, shadow DOM and all iframes.'),
     within: z.string().optional().describe('only inside this container: ref, selector or text of its row/card ("Invoice 1001"). Never widened.'),
@@ -308,9 +344,10 @@ server.registerTool('act', {
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     description: 'Run MANY steps in ONE call (fill a whole form, submit, assert) — this is what makes fastqa fast. ' +
         'Targets resolve by ref, label, placeholder, role+name or text — also inside open shadow DOM and iframes — so you usually do not need a snapshot first. ' +
+        'scroll turns the mouse wheel over a target or the page ("down 600", "top"). ' +
         'Stops at the first failing step and then returns the page so you can recover. ' +
         'Otherwise returns only what changed on the page (+ added / - removed lines). ' +
-        'expect_* steps are QA assertions that poll until they pass or time out; actions already wait for the page to settle, so do not add fixed waits. expect_request checks an API call happened with the right status, ' +
+        'expect_* steps are QA assertions that poll until they pass or time out; actions already wait for the page to settle, so do not add fixed waits. expect_request checks an API call happened with the right status (when no call or page matches, an image, script or beacon that does is judged, and the step says so), ' +
         'expect_no_errors fails on JS errors / 5xx since the batch started, expect_accessible runs a WCAG check. ' +
         'The result ends with a "QA:" line: issues fastqa noticed by itself (failed first-party calls, JS exceptions). ' +
         'They are leads, not confirmed bugs: check them with evidence before reporting success; do not blindly repeat steps with side effects.',
@@ -336,7 +373,17 @@ server.registerTool('act', {
     // keep_going: checks failed but every step ran. The batch did not stop, so the page is returned as asked for
     const checksOnly = failed && b.failedAt === undefined && !!b.softFailed;
     const stopped = failed && !checksOnly;
-    const snap = await session.snapshot();
+    // the screen part of a long page is read only for a result that lists the page: a diff on the same page needs none
+    const lists = stopped || snapshot === 'full' || (snapshot === 'diff' && stripHash(session.page.url()) !== stripHash(urlBefore));
+    // after a failed step the page may not be readable (a goto that timed out on a page with no body yet): the failure is
+    // still returned, with the page said to be unreadable, instead of an error that hides the step's own line
+    let unread = '';
+    const snap = await session.snapshot('interactive', undefined, undefined, { screen: lists, over: AUTO_LINES, mark: true }).catch((e) => {
+        if (!failed)
+            throw e;
+        unread = String(e?.message ?? e).split('\n')[0].replace(/^page\.evaluate: (Error: )?/, '');
+        return { items: [], truncated: false, url: session.page.url(), title: '', page: undefined, texts: [], pics: undefined, rootProblem: undefined };
+    });
     const lines = snap.items.map((i) => i.line);
     noteSnapshot(session.obs, snap.url, lines);
     const shown = [...b.text];
@@ -347,8 +394,9 @@ server.registerTool('act', {
         if (near.length)
             shown.push(`${FACT}closest: ${near.join(', ')}`);
     }
-    // the lines of this page's previous listing that are gone: a folded listing says them ("- e12 button …")
-    const gone = stripHash(snap.url) === stripHash(urlBefore) ? session.diff(lines).removed : [];
+    // on the same page, the listing compared with its previous one: what is gone ("- e12 button …"), what was not there
+    // before and what stands in a new order
+    const same = stripHash(snap.url) === stripHash(urlBefore) ? session.diff(snap.items, { before: session.lastCut, now: snap.truncated, fate: snap.fate }) : undefined;
     let tail = '';
     let shot = '';
     if (failed) {
@@ -369,24 +417,33 @@ server.registerTool('act', {
         // the page after a failure, and the page asked for with "full": what is new, what is gone, and one line for the
         // lines shown before. Agents ask for "full" on most calls, so listing everything again was most of a session's text;
         // the snapshot tool still lists every line
-        tail = shot + '\n--- page now ---\n' + listing(session, snap, true, gone);
+        tail = shot + '\n--- page now ---\n' + (unread ? `not read, the page is not ready: ${unread}` : listing(session, snap, true, same));
     }
     else if (snapshot === 'full') {
-        tail = '\n--- page now ---\n' + listing(session, snap, true, gone);
+        tail = '\n--- page now ---\n' + listing(session, snap, true, same);
     }
-    else if (snapshot === 'diff' && stripHash(snap.url) !== stripHash(urlBefore)) {
+    else if (snapshot === 'diff' && !same) {
         tail = '\n--- navigated, new page ---\n' + listing(session, snap, true); // a diff across pages is noise
     }
-    else if (snapshot === 'diff') {
-        const { added, removed } = session.diff(lines);
-        session.noteShown(added);
+    else if (snapshot === 'diff' && same) {
+        const { removed, stood, order: o, past, pastOn, back } = same;
+        // the lines in a new order are given in it, new ones among them; the other new lines as before
+        const added = lines.filter((_, i) => !stood[i] && !(o && i >= o.from && i <= o.to));
+        const order = Session.orderLines(lines, same);
+        session.noteShown(same.added);
         const urlLine = `url: ${session.redactor.pageUrl(snap.url)}`;
+        // lines that the cut of one of the two listings left out are counted, not said to be gone or new
+        const cutLines = [
+            ...(pastOn ? [`… ${lines_(pastOn)} of the previous listing now ${pastOn === 1 ? 'stands' : 'stand'} past the ${MAX_LINES}-line cut, still on the page`] : []),
+            ...(past ? [`… ${lines_(past)} of the previous listing now ${past === 1 ? 'stands' : 'stand'} past the ${MAX_LINES}-line cut: not known whether ${past === 1 ? 'it is' : 'they are'} still on the page`] : []),
+            ...(back ? [`… ${lines_(back)} came back within the ${MAX_LINES}-line cut`] : []),
+        ];
         tail = '\n--- changes ---\n' + urlLine + '\n' +
-            (added.length || removed.length
-                ? [...removed.slice(0, 60).map((l) => '- ' + l), ...added.slice(0, 120).map((l) => '+ ' + l)].join('\n')
+            (added.length || removed.length || order.length || cutLines.length
+                ? [...removed.slice(0, GONE_LINES).map((l) => '- ' + l), ...(removed.length > GONE_LINES ? [`- … ${removed.length - GONE_LINES} more lines are gone`] : []), ...added.slice(0, 120).map((l) => '+ ' + l), ...order, ...cutLines].join('\n')
                 : '(no visible changes)');
     }
-    session.lastLines = lines;
+    session.remember(snap);
     if (checksOnly)
         tail = shot + tail;
     const before = stopped && b.softFailed ? ` · ${b.softFailed} check${b.softFailed === 1 ? '' : 's'} failed before it` : '';
@@ -395,8 +452,10 @@ server.registerTool('act', {
         : checksOnly
             ? `FAILED ${b.softFailed} of ${b.assertions.passed + b.assertions.failed} checks (${steps.length}/${steps.length} steps ran) after ${Date.now() - t0}ms`
             : `PASSED ${steps.length}/${steps.length} steps in ${Date.now() - t0}ms`;
-    const q = qualityOf(session.obs, b.requestsBefore, b.assertions, sessionClock(session));
+    const q = qualityOf(session.obs, b.requestsBefore, b.assertions, sessionClock(session), failed);
     const said = textLine(session.textFacts(snap.url, snap.texts), tail);
+    // a large picture on the screen that shows something else than before the batch (a gallery moved on): one line
+    const pics = session.pictureLine(snap.url, snap.pics, true);
     // a page the batch arrived at: its facts as open gives them (forms and test ideas, a bot check) and its layout leads
     let arrived = '';
     const busy = busyLine(session);
@@ -407,32 +466,64 @@ server.registerTool('act', {
     // with motion "reduce": how a page the batch arrived at answers the setting (after the busy line: both come from the
     // same wait), or, once on a page seen before, what became of the elements a script was changing; nothing otherwise
     const motionFact = await reducedMotionLine(session);
-    return text(session, `${head}${tag(lane)}\n${shown.join('\n')}${arrived}${busy}${motionFact}${said}${tail}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
+    return text(session, `${head}${tag(lane)}\n${shown.join('\n')}${arrived}${busy}${motionFact}${said}${pics}${tail}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
 }));
 server.registerTool('snapshot', {
     title: 'Page snapshot',
     annotations: { readOnlyHint: true, openWorldHint: false },
     description: 'Compact page snapshot. mode=interactive (default): controls, headings, alerts. mode=full: also visible text. root=css to scope to part of the page. ' +
-        'Needs open first; its refs (eN) are act targets. act already returns what changed; screenshot shows the look. Clicks and sends nothing, only tags elements with their refs. Stops at 250 lines (truncated): then scope with root.',
+        'seek: only the matching lines, with refs: a cheap way to read a price or find a control. ' +
+        'Needs open first; its refs (eN) are act targets. act already returns what changed; screenshot shows the look. Clicks and sends nothing, only tags elements with their refs. Stops at 250 lines (truncated): then seek, or scope with root.',
     inputSchema: {
         mode: z.enum(['interactive', 'full']).optional().describe('interactive (default) or full (adds visible text)'),
         root: z.string().optional().describe('CSS selector, e.g. "main" or "#cart". Default: the whole page'),
+        seek: z.string().optional().describe('Text (any case) or /regex/i; searches the whole page, 20 lines at most'),
         lane: LANE,
     },
-}, tool(async ({ mode = 'interactive', root }, lane) => {
+}, tool(async ({ mode = 'interactive', root, seek }, lane) => {
     const session = lane.session;
     if (!session.page)
         return text(session, 'No page open. Call open first.');
-    const snap = await session.snapshot(mode, root);
-    if (snap.rootProblem) {
-        return text(session, snap.rootProblem === 'invalid'
-            ? `root ${JSON.stringify(root)} is not a valid CSS selector: nothing listed. Examples: "main", "#cart", "form", "[role=dialog]".`
-            : `No element matches root ${JSON.stringify(root)} on this page: nothing listed (root is a CSS selector such as "main", "#cart" or "form"; leave it out for the whole page).`);
+    const rootSaid = (p) => (p === 'invalid'
+        ? `root ${JSON.stringify(root)} is not a valid CSS selector: nothing listed. Examples: "main", "#cart", "form", "[role=dialog]".`
+        : `No element matches root ${JSON.stringify(root)} on this page: nothing listed (root is a CSS selector such as "main", "#cart" or "form"; leave it out for the whole page).`);
+    if (seek !== undefined) {
+        // only the lines that match: they count as shown; the page's listing for the next diff stays as it was
+        let found;
+        try {
+            found = await session.seek(seek, root);
+        }
+        catch (e) {
+            if (e instanceof SeekError)
+                return text(session, e.message);
+            throw e;
+        }
+        // a root that matches nothing (a page without <main>): a seek gives few lines wherever it looks, so the whole page
+        // is searched and the result says so, instead of an error that costs one more call
+        let wide = '';
+        if (found.rootProblem === 'missing') {
+            found = await session.seek(seek);
+            wide = `root ${JSON.stringify(root)} matches nothing on this page: the whole page was searched\n`;
+            root = undefined;
+        }
+        if (found.rootProblem)
+            return text(session, rootSaid(found.rootProblem));
+        const lines = found.items.map((i) => i.line);
+        session.noteShown(lines);
+        if (!lines.length)
+            return text(session, `${wide}no line matches ${JSON.stringify(seek)}${root ? ` in ${JSON.stringify(root)}` : ''} (${found.searched} lines searched; hidden text is not listed)`);
+        const more = found.matched - (found.given ?? 0);
+        return text(session, wide + lines.join('\n') + (more > 0 ? `\n… ${more} more line${more === 1 ? '' : 's'} match: a narrower pattern or root gives the rest` : ''));
     }
+    const snap = await session.snapshot(mode, root, undefined, { mark: !root && mode === 'interactive' });
+    if (snap.rootProblem)
+        return text(session, rootSaid(snap.rootProblem));
     if (!root && mode === 'interactive') {
-        session.lastLines = snap.items.map((i) => i.line);
+        session.remember(snap);
         noteSnapshot(session.obs, snap.url, session.lastLines);
     }
+    if (!root)
+        session.pictureLine(snap.url, snap.pics, false);
     return text(session, listing(session, snap, false));
 }));
 /** FASTQA_SCREENSHOT_SCALE=off: page screenshots at full size, as 1.0.7 returned them. */
@@ -499,18 +590,34 @@ server.registerTool('screenshot', {
     if (!session.page)
         return text(session, 'No page open. Call open first.');
     const { mask, maskColor, note: covered } = await session.screenshotMask();
-    const taken = target
-        ? await (await session.resolve(target, 'any')).loc.screenshot({ type: 'jpeg', quality: 60, mask, maskColor })
-        : await session.page.screenshot({ type: 'jpeg', quality: 60, fullPage: !!full_page, mask, maskColor });
+    // an image that may be of more than the screen turns a phone's touch screen off (see keepTouch): told again while the
+    // image is saved and scaled, or before a failed capture is reported. A screenshot of the screen, as failure
+    // screenshots are, cannot
+    const big = !!(target || full_page);
+    let taken;
+    /** what the target was taken as, when not by its name (an element name such as "main") */
+    let as = '';
+    try {
+        taken = target
+            ? await (async () => { const r = await session.resolve(target, 'any'); as = r.taken ?? ''; return r.loc.screenshot({ type: 'jpeg', quality: 60, mask, maskColor }); })()
+            : await session.page.screenshot({ type: 'jpeg', quality: 60, fullPage: !!full_page, mask, maskColor });
+    }
+    catch (e) {
+        if (big)
+            await session.keepTouch(session.page);
+        throw e;
+    }
+    const touch = big ? session.keepTouch(session.page) : undefined;
     // kept in artifacts/ as failure screenshots are (same switch, bound and lane name), so a bug report can name the file. The file is the
     // image as taken, masks included, at full size: scaling only spares the model tokens. It is written while the image is scaled
     const saving = session.cfg.artifacts.screenshots ? saveShot(taken, lane.key, session.cfg.artifacts.maxScreenshots) : undefined;
     // an element is what the caller wants to look at closely: full size. A page image is scaled to its budget
     const { buf, note: scaled } = target ? { buf: taken, note: '' } : await scaleDown(session, taken, full_page ? SHOT_PIXELS.full : SHOT_PIXELS.view);
     const file = await saving;
+    await touch;
     const image = { type: 'image', data: buf.toString('base64'), mimeType: 'image/jpeg' };
     // what fastqa did to the image is said in words: a cover looks like the page's own styling, a smaller image like small text
-    const note = [scaled, covered, file ? `screenshot saved: ${file}` : ''].filter(Boolean).join('\n');
+    const note = [as ? `${JSON.stringify(target)}: ${as}` : '', scaled, covered, file ? `screenshot saved: ${file}` : ''].filter(Boolean).join('\n');
     return { content: note ? [image, { type: 'text', text: note }] : [image] };
 }));
 server.registerTool('audit', {
@@ -918,9 +1025,11 @@ else {
     let warmed = false;
     transport.send = async (message) => {
         await sendOut(message);
+        // and with it loaded, the server looks whether the browser it runs is on this computer and fetches it when it is
+        // missing or older (browsers.ts): started here, the download is usually over before the first open asks for a browser
         if (!warmed && Array.isArray(message.result?.tools)) {
             warmed = true;
-            setImmediate(() => { playwright().catch(() => undefined); });
+            setImmediate(() => { playwright().then(({ chromium }) => { install.ensure(exePath(chromium)); }).catch(() => undefined); });
         }
     };
     // A failure in one lane's background work (a context that closes late, a page that crashes) must not end the process,

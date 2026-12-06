@@ -341,14 +341,21 @@ has('a pointer-event sheet answers a touch swipe too (distance as a share of the
     /↳ scrolled: "Trail cards" scrollLeft 0 → -[1-9]\d* \(right to left: scrollLeft is 0 at the start and goes negative\)/);
   for (const [device, how] of [[phone, 'touch'], [desk, 'mouse']]) {
     out = await swipe('/motion/sheet', device, 'Drag handle', 'up 300', [{ do: 'expect_text', value: 'Sheet expanded' }]);
-    has(`a bottom sheet pulled up (${how}): nothing scrolled, the sheet's box changed`, out, 'PASSED 2/2',
-      /↳ nothing scrolled: the scroll positions are as before the swipe \(checked the page\); div\.sheet changed its box: y \d+ → \d+, height 160 → \d+/);
+    // what moved comes first, then that no scroll position changed: a swipe that worked does not read as a failure
+    has(`a bottom sheet pulled up (${how}): the sheet's box changed, and after it that nothing scrolled`, out, 'PASSED 2/2',
+      /↳ div\.sheet changed its box: y \d+ → \d+, height 160 → \d+; no scroll position changed \(checked the page\)\n/);
+    lacks(`…it does not begin with "nothing scrolled" (${how})`, out, 'nothing scrolled');
     out = await act([{ do: 'swipe', target: 'Drag handle', value: 'down 300' }, { do: 'expect_text', value: 'Sheet collapsed' }]);
     has(`…and pushed down again (${how})`, out, 'PASSED 2/2', /div\.sheet changed its box: y \d+ → \d+, height \d+ → 160/);
     out = await swipe('/motion/gestures', device, 'Price limit', 'right 100');
-    has(`a range slider (${how}): its value`, out, /↳ nothing scrolled: the scroll positions are as before the swipe \(checked the page\); value 50 → (5[1-9]|[6-9]\d|100)\n/);
+    has(`a range slider (${how}): its value, then that nothing scrolled`, out, /↳ value 50 → (5[1-9]|[6-9]\d|100); no scroll position changed \(checked the page\)\n/);
+    {
+      const line = /↳ value [^\n]*/.exec(out)?.[0] ?? '';
+      const old = `↳ nothing scrolled: the scroll positions are as before the swipe (checked the page); ${line.slice(2).split('; no scroll')[0]}`;
+      check(`…a line no longer than the one it replaces (${how})`, !!line && line.length <= old.length, `${line}\n${old}`);
+    }
     out = await swipe('/motion/gestures', device, 'Trail map', 'left 120');
-    has(`a map that pans (${how}): the layer inside it moved`, out, '; div.layer (inside the element) changed its box: x 0 → -120');
+    has(`a map that pans (${how}): the layer inside it moved`, out, '↳ div.layer (inside the element) changed its box: x 0 → -120; no scroll position changed (checked the page)\n');
     // the carousel decides by the speed of the swipe (more than 0.5 px/ms moves on), the same in every browser
     out = await swipe('/motion/gestures', device, 'Offers', 'left 120 in 80ms', [{ do: 'expect_text', value: 'Offer 2 shown (fast swipe)' }]);
     has(`a fast swipe ("in 80ms", ${how}) moves the carousel on`, out, 'PASSED 2/2', /↳ swiped 120px left by \w+ in \d+ms/, 'div.track (inside the element) changed its box: x 0 → -300');
@@ -363,10 +370,13 @@ has('a pointer-event sheet answers a touch swipe too (distance as a share of the
       /↳ swiped 100px right by \w+ in \d+ms, x 15 → 115 \(the element is partly off the screen: "from" is measured on the part on it\)/);
   }
   out = await swipe('/motion/gestures', phone, 'Invoice row', 'left 90', [{ do: 'expect_text', value: 'Delete shown' }]);
-  has('a row swiped aside by touch shows its action, and the row\'s own box moved', out, 'PASSED 2/2', '; "Invoice row" (the element) changed its box: x 0 → -80');
+  has('a row swiped aside by touch shows its action, and the row\'s own box moved', out, 'PASSED 2/2', '↳ "Invoice row" (the element) changed its box: x 0 → -80; no scroll position changed (checked the page)\n');
   out = await swipe('/motion/gestures', desk, 'Invoice row', 'left 90');
   has('…a row that only listens to touch events does not move under the mouse, and the result says so', out,
     '↳ nothing scrolled: the scroll positions are as before the swipe (checked the page); the element and its 1 parent element kept their place and size; nothing else on the page was checked');
+  out = await swipe('/motion/gestures', desk, 'css=body', 'left 90');
+  has('a swipe on the body says what was checked', out, /↳ nothing scrolled: [^\n]* kept (its|their) place and size/);
+  lacks('…and never counts fewer than one element', out, /-\d+ parent|its 0 parent|\b0 elements? inside/);
   out = await swipe('/motion/frame', phone, 'Trail 1', 'left 300 from right');
   has('in a frame: "from right" and the full distance', out, /↳ swiped 300px left by touch in \d+ms, x 351 → 51\n/);
   has('…and the carousel in the frame is the one that scrolled', out, /↳ scrolled: "Trail cards" scrollLeft 0 → [1-9]\d*\n/);
@@ -378,6 +388,32 @@ has('a pointer-event sheet answers a touch swipe too (distance as a share of the
   has('…what is checked from a frame: its scrollers, its page and the page around it', out, 'nothing scrolled: the scroll positions are as before the swipe (checked "Trail cards", the page in the frame, the page)');
   out = await swipe('/motion/frame?cross', desk, 'Trail 1', 'up 100');
   has('…a frame of another origin: the page around it is said as not checked', out, '; the page around the frame was not checked (another origin)');
+  // A page a phone lays out wider than its screen: drawn at 50% (780×1328 page pixels on the 390×664 screen) or with no
+  // viewport tag (980 pixels wide). The element's box, the touch points and the page's own events are all in the page's
+  // pixels, so the screen is measured in them too, and the swipe says so. The strip sits where the page is wider and
+  // taller than the screen in its own pixels; the page's touch listeners say where the finger went down and lifted.
+  out = await swipe('/motion/zoomhalf', phone, 'Gallery strip', 'left', [{ do: 'expect_text', value: 'touch on strip from 590,860 to 200,860' }]);
+  has('a page drawn at 50%: a swipe on an element on the screen goes by touch, down on the element and over it', out, 'PASSED 2/2',
+    /↳ swiped 390px left by touch in \d+ms, x 590 → 200 \(in page pixels: the screen shows this page at 50%\)\n/);
+  lacks('…it is not refused as off the screen', out, 'not on the screen');
+  out = await act([{ do: 'swipe', target: 'Gallery strip', value: 'up 50%' }, { do: 'expect_text', value: 'touch on strip from 590,860 to 590,196' }]);
+  has('…a share of the screen is a share of what the screen shows', out, 'PASSED 2/2', /↳ swiped 664px up by touch in \d+ms, y 860 → 196 \(in page pixels: the screen shows this page at 50%\)\n/);
+  out = await act([{ do: 'swipe', target: 'Gallery strip', value: 'left 200' }, { do: 'expect_text', value: 'touch on strip from 590,860 to 390,860' }]);
+  has('…and a distance in pixels is in the page\'s pixels, as its own events count them', out, 'PASSED 2/2', /↳ swiped 200px left by touch in \d+ms, x 590 → 390 \(in page pixels: the screen shows this page at 50%\)\n/);
+  out = await swipe('/motion/nometa', phone, 'Gallery strip', 'left', [{ do: 'expect_text', value: 'touch on strip from 590,860 to 100,860' }]);
+  has('a page with no viewport tag (980 pixels wide on the phone): the same', out, 'PASSED 2/2',
+    /↳ swiped 490px left by touch in \d+ms, x 590 → 100 \(in page pixels: the screen shows this page at 40%\)\n/);
+  out = await swipe('/motion/zoomfull', phone, 'Gallery strip', 'left', [{ do: 'expect_text', value: 'touch on strip from 196,400 to 1,400' }]);
+  has('a normal phone page swipes as before, without a word about page pixels', out, 'PASSED 2/2', /↳ swiped 195px left by touch in \d+ms, x 196 → 1\n/);
+  out = await swipe('/motion/zoomfull', desk, 'Gallery strip', 'right 300', [{ do: 'expect_text', value: 'mouse on strip from 195,400 to 495,400' }]);
+  has('…and so does a desktop page', out, 'PASSED 2/2', /↳ swiped 300px right by mouse in \d+ms, x 195 → 495\n/);
+  out = await swipe('/motion/zoomhalf', desk, 'Gallery strip', 'left 300', [{ do: 'expect_text', value: 'mouse on strip from' }]);
+  lacks('…a desktop browser does not zoom by the viewport tag: no word about page pixels', out, 'page pixels');
+  // "from" as a share of the element, with or without "of it"
+  out = await swipe('/motion/snap', phone, 'Trail 1', 'left 100 from 50%');
+  has('"from 50%": the finger goes down half way along the element', out, 'PASSED 1/1', /↳ swiped 100px left by touch in \d+ms, x 195 → 95\n/);
+  out = await swipe('/motion/snap', phone, 'Trail 1', 'left 100 from 50% of it');
+  has('…"from 50% of it", as the grammar writes it, is the same', out, 'PASSED 1/1', /↳ swiped 100px left by touch in \d+ms, x 195 → 95\n/);
   // the value's grammar
   await open('/motion/snap', { device: phone, fresh: true });
   out = await act([{ do: 'swipe', target: 'Trail 1', value: 'left 300 from top' }]);
@@ -386,6 +422,8 @@ has('a pointer-event sheet answers a touch swipe too (distance as a share of the
   has('"in" has a range', out, 'FAILED at step 1/1', '"in 5ms": a swipe takes from 20ms to 5000ms');
   out = await act([{ do: 'swipe', target: 'Trail 1', value: 'left in 1s from right' }]);
   has('…and the parts come in one order, which the refusal names', out, 'FAILED at step 1/1', '("in 600ms"), in that order');
+  out = await act([{ do: 'swipe', target: 'Trail 1', value: 'left 100 from 50% of that' }]);
+  has('a mistyped "of it" is still refused, with the forms a swipe takes', out, 'FAILED at step 1/1', 'swipe needs a direction: "up", "down", "left" or "right", optionally with a distance');
 
   // recorded with "from" and "in", replayed and exported: the spec swipes the same way (the page decides by speed)
   await open('/motion/gestures', { device: desk, fresh: true });

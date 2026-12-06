@@ -43,6 +43,34 @@ const { has, lacks, check, done } = suite('cookies');
   out = await open('/cookies/shadow', 'reject');
   has('banner inside shadow DOM: reject', out, 'consent: rejected', 'clicked "Deny"');
 
+  out = await open('/cookies/slotted', 'reject');
+  has('banner of web components, label through a slot (nested shadow roots): reject', out, 'consent: rejected', 'clicked "Reject all"');
+  out = await open('/cookies/slotted', 'accept');
+  has('banner of web components, label through a slot: accept', out, 'consent: accepted', 'clicked "Accept all"');
+  out = await open('/cookies/slotted?delay=0');
+  has('banner of web components: its buttons are listed with their names', out, /e\d+ button "Reject all"/, /e\d+ button "Settings"/, /e\d+ button "Accept all"/);
+  lacks('…never as a button without a name', out, /e\d+ button\n/);
+  out = await s.call('act', { steps: [{ do: 'click', target: 'reject all' }, { do: 'expect_text', value: 'consent: rejected' }] });
+  has('banner of web components: a loose match says the name of what it took', out, /^PASSED 2\/2/, '→ button "Reject all" (not an exact match)');
+
+  out = await open('/cookies/component', 'reject');
+  has('banner that is one web component, a long style sheet in its shadow root: reject', out, 'consent: rejected', 'clicked "Reject all"');
+  out = await open('/cookies/component', 'accept');
+  has('banner that is one web component: accept', out, 'consent: accepted', 'clicked "Accept all"');
+  lacks('…and the ordinary Accept button of the page is not touched', out, 'invitation: accepted');
+  out = await open('/cookies/component-named', 'reject');
+  has('banner in a custom element named after cookies, not fixed: reject', out, 'consent: rejected', 'clicked "Reject all"');
+
+  out = await open('/cookies/long-dialog', 'reject');
+  has('a consent dialog that lists every purpose (far longer than a banner): reject', out, 'consent: rejected', 'clicked "Reject All"');
+  out = await open('/cookies/long-dialog', 'accept');
+  has('a consent dialog that lists every purpose: accept', out, 'consent: accepted', 'clicked "Accept All"');
+  out = await open('/cookies/long-terms', 'reject');
+  has('a long dialog that opens with something else is not answered', out, 'consent: none', 'no cookie banner found');
+  out = await open('/cookies/settings-link', 'reject');
+  has('a button that only opens the cookie settings is no banner', out, 'consent: none', 'no cookie banner found');
+  lacks('…and no banner is reported', out, 'banner found, but', 'saw "');
+
   out = await open('/cookies/overlay', 'accept');
   has('a nearly transparent input over a label: accept, reported with the label people see', out, 'consent: accepted', 'clicked "Akzeptieren"');
   out = await open('/cookies/overlay', 'reject');

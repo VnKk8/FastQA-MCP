@@ -58,9 +58,24 @@ export function findConsentButton(choice: 'accept' | 'reject'): ConsentFind {
     return cs.visibility !== 'hidden' && cs.display !== 'none' && cs.pointerEvents !== 'none';
   };
   const clean = (s: string | null | undefined) => (s || '').replace(/\s+/g, ' ').trim();
+  // text in the flat tree: a label that comes through a slot (<button><slot></slot></button> in a web component) is
+  // neither the button's innerText nor its textContent
+  // `max`: reading stops once that many characters are read
+  const flat = (start: Node, max = 1e9): string => {
+    let out = '';
+    const walk = (n: Node) => {
+      if (n.nodeType === 3) { out += n.textContent || ''; return; }
+      if (n.nodeType !== 1 || /^(SCRIPT|STYLE|TEMPLATE)$/.test((n as Element).tagName)) return;
+      const x = n as Element; const slot = x.tagName === 'SLOT' ? (x as HTMLSlotElement).assignedNodes() : [];
+      const kids = x.shadowRoot ? x.shadowRoot.childNodes : slot.length ? slot : x.childNodes;
+      for (let i = 0; i < kids.length && out.length <= max; i++) walk(kids[i]);
+    };
+    walk(start);
+    return out;
+  };
   /** the label a person reads on the button */
   const shown = (el: Element): string => {
-    const own = clean((el as HTMLElement).innerText) || clean((el as HTMLInputElement).value) || clean(el.getAttribute('aria-label'));
+    const own = clean((el as HTMLElement).innerText) || clean((el as HTMLInputElement).value) || clean(el.getAttribute('aria-label')) || clean(flat(el));
     if (own) return own;
     const by = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map((id) => clean((el.getRootNode() as Document | ShadowRoot).getElementById?.(id)?.textContent)).join(' ').trim();
     return by || clean(el.getAttribute('title')) || (el.tagName === 'INPUT' ? clean(el.parentElement?.innerText).slice(0, 60) : '');
@@ -96,18 +111,25 @@ export function findConsentButton(choice: 'accept' | 'reject'): ConsentFind {
   const consentPage = /(^|\.)consent\.|\/consent(\/|$)|cookie-?wall/i.test(location.hostname + location.pathname);
   const wholeDoc = (window !== window.top || consentPage) && bodyText.length < 4000 && isBanner(bodyText, here);
   const parentOf = (n: Element): Element | null => n.parentElement || ((n.getRootNode() as ShadowRoot).host ?? null);
-  const textOf = (n: Element) => ((n as HTMLElement).innerText || n.textContent || '') + (n.shadowRoot ? n.shadowRoot.textContent || '' : '');
-  const inBanner = (el: Element): boolean => {
+  // a web component's text is what its shadow root shows: not the style sheet beside it, which is often far longer
+  // than the banner's own text
+  const textOf = (n: Element) => ((n as HTMLElement).innerText || n.textContent || '') + (n.shadowRoot ? flat(n, 5000) : '');
+  const inBanner = (el: Element, label: string): boolean => {
     if (wholeDoc) return true;
     for (let n = parentOf(el); n && n !== document.body && n !== document.documentElement; n = parentOf(n)) {
       const cs = getComputedStyle(n);
-      const names = `${n.id} ${typeof n.className === 'string' ? n.className : ''} ${n.getAttribute('aria-label') || ''}`;
-      const marked = NAMED.test(names) || /dialog/.test(n.getAttribute('role') || '') || n.getAttribute('aria-modal') === 'true' || n.tagName === 'DIALOG' ||
-        cs.position === 'fixed' || cs.position === 'sticky';
+      // a custom element is named by its tag (<x-cookie-notice>), as another block is by its id or class
+      const names = `${n.id} ${typeof n.className === 'string' ? n.className : ''} ${n.getAttribute('aria-label') || ''}${n.tagName.includes('-') ? ` ${n.tagName.toLowerCase()}` : ''}`;
+      const dialog = /dialog/.test(n.getAttribute('role') || '') || n.getAttribute('aria-modal') === 'true' || n.tagName === 'DIALOG';
+      const marked = NAMED.test(names) || dialog || cs.position === 'fixed' || cs.position === 'sticky';
       if (!marked) continue;
       const t = textOf(n);
-      // a banner is a block of limited size; a page wrapper that merely has "cookie" in a class name is not one
-      if (t.length <= 5000 && isBanner(t, names)) return true;
+      // A block that says nothing besides this button is no banner: a link to the cookie settings in a footer, the small
+      // fixed button that opens them again. What it says is judged without the button's own label.
+      const says = (s: string) => isBanner(clean(s).replace(label, ' '), names);
+      // A banner is a block of limited size; a page wrapper that merely has "cookie" in a class name is not one. A
+      // dialog that lists every purpose in itself is far longer: it counts when it opens with what it is about.
+      if (t.length <= 5000 ? says(t) : dialog && says(t.slice(0, 400))) return true;
     }
     return false;
   };
@@ -121,7 +143,7 @@ export function findConsentButton(choice: 'accept' | 'reject'): ConsentFind {
       if (el.querySelector('button, a, input, [role="button"]')) continue; // a row of buttons, not a button
       const label = shown(el);
       const cls = classOf(label);
-      if (!cls || !visible(el) || !inBanner(el)) continue;
+      if (!cls || !visible(el) || !inBanner(el, label)) continue;
       const buttonish = el.tagName === 'BUTTON' || el.getAttribute('role') === 'button' || el.tagName === 'INPUT';
       // what is reported back: the banner's buttons, not every "privacy policy" link in its text
       if ((buttonish || cls !== 'settings') && seen.length < 6 && !seen.includes(label)) seen.push(label);

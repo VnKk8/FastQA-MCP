@@ -1,7 +1,8 @@
 // One Observer per browser context (= one session). It turns Playwright events into sanitized, bounded observations,
 // keeps each request's lifecycle, and feeds the quality engine. It never blocks an action: capture failures are recorded, not thrown.
 import { createHash, randomBytes } from 'node:crypto';
-import { ActionTracker, NAVIGATES } from '../correlation/actions.js';
+import { ActionTracker, NAVIGATES, OWN_NAVIGATION } from '../correlation/actions.js';
+import { transportCode } from '../navigation.js';
 import { QualityEngine } from '../quality/engine.js';
 import { endpointMatches, normalizePath, shapeOf } from '../util/paths.js';
 import { oneLine } from '../util/text.js';
@@ -171,6 +172,67 @@ export class Observer {
     /** the answers whose body may be read for an excerpt: kept only while payload capture is on */
     responses = new WeakMap();
     /** True when an action's request index hit its bound: requests of that action beyond it are not in requestsOf. */
+    /**
+     * The requests of the kinds that are not tracked (images, scripts, styles, fonts, media, beacons), started at or after
+     * `fromMs` (this observer's clock), in the order they started: what expect_request judges when no call or page matches.
+     */
+    untrackedSince(fromMs) {
+        const out = [];
+        for (const r of this.requests.values())
+            if (!r.tracked && r.startedMs >= fromMs)
+                out.push(r);
+        return out;
+    }
+    /**
+     * The same call sent again after request `id` (same method, origin and route, started later): how many times, how long
+     * after it the first one started, and the status of the last that was answered. Undefined when it was not sent again.
+     * A page that tries a failed call again and gets its data is another lead than one that gives up: the finding says
+     * which. A scan of the retained requests, made only for a finding that is shown.
+     */
+    sameCallAfter(id) {
+        const first = this.requests.get(id);
+        if (!first)
+            return undefined;
+        let n = 0;
+        let afterMs = Infinity;
+        let last;
+        for (const r of this.requests.values()) {
+            if (r === first || r.startedMs <= first.startedMs || r.method !== first.method || r.origin !== first.origin || r.route !== first.route)
+                continue;
+            n++;
+            afterMs = Math.min(afterMs, r.startedMs - first.startedMs);
+            if (r.status !== undefined && (!last || r.startedMs > last.startedMs))
+                last = r;
+        }
+        return n ? { n, afterMs: Math.round(afterMs), status: last?.status } : undefined;
+    }
+    /**
+     * The requests that started from `fromMs` to `toMs` (this observer's clock), other than the action's own calls to the
+     * site: images, scripts, beacons, calls to other sites, calls to the site not tied to it alone. A scan of the retained
+     * requests, made only for a click that looks dead.
+     */
+    othersOf(actionId, fromMs, toMs) {
+        const out = [];
+        for (const r of this.requests.values()) {
+            if (r.startedMs < fromMs || r.startedMs > toMs)
+                continue;
+            if (!(r.tracked && r.firstParty && r.association.actionId === actionId))
+                out.push(r);
+        }
+        return out;
+    }
+    /**
+     * What a retained request is to an action: 'own' (tied to it), 'other' (tied to another action) or 'loose' (tied to
+     * none alone: an ambiguous one, one that came from nowhere), with when it started. A call to another site has a record
+     * and a tie like any other, but is not in requestsOf, which lists the calls to the site. Undefined: not retained.
+     */
+    tieOf(id, actionId) {
+        const r = this.requests.get(id);
+        if (!r)
+            return undefined;
+        const a = r.association.actionId;
+        return { tie: !a || r.association.confidence === 'ambiguous' || r.association.confidence === 'unattributed' ? 'loose' : a === actionId ? 'own' : 'other', startedMs: r.startedMs };
+    }
     truncatedFor(actionId) { return (this.byAction.get(actionId)?.length ?? 0) >= MAX_PER_ACTION; }
     /** what is known about the environment (fastqa version, browser, device); goes into summaries and bug drafts */
     environment = {};
@@ -414,6 +476,9 @@ export class Observer {
         rec.failure = req.failure()?.errorText ?? 'failed';
         rec.endedMs = this.now();
         rec.aborted = /ERR_ABORTED/.test(rec.failure);
+        // the document request a goto asked for itself that did not reach the site: nothing was observed about the site
+        if (rec.association.reason === OWN_NAVIGATION && this.actions.get(rec.association.actionId)?.do === 'goto' && transportCode(rec.failure))
+            rec.unreached = true;
         if (!rec.firstParty && !rec.aborted)
             this.stats.thirdPartyFailed++;
         this.settle(rec);
@@ -695,7 +760,20 @@ export class Observer {
             return;
         this.stats.pageErrors++;
         const stack = String(e?.stack ?? '').slice(0, 4000).split('\n').slice(1, 4).map((l) => this.redactor.text(l.trim().slice(0, 400)).slice(0, 200));
-        const ev = this.emit('page_error', { message: this.redactor.text(String(e?.message || e).slice(0, 2000)).slice(0, 500), stack: stack.length ? stack : undefined }, this.actions.associateMoment(), { pageId: this.pageId(page) });
+        // the script it was thrown in, when that is another site's (an advertisement, a widget): its host, so the finding
+        // says whose error it is without a call for the stack. Read from the first frame of the stack that has an address
+        let foreign;
+        const frame = String(e?.stack ?? '').slice(0, 4000).split('\n').find((l) => /^\s*at\s/.test(l));
+        const at = frame ? /(https?:\/\/[^\s)]+?):\d+:\d+/.exec(frame)?.[1] : undefined;
+        if (at) {
+            try {
+                const u = new URL(at);
+                if (!this.isFirstParty(u.origin))
+                    foreign = u.host;
+            }
+            catch { /* no address */ }
+        }
+        const ev = this.emit('page_error', { message: this.redactor.text(String(e?.message || e).slice(0, 2000)).slice(0, 500), stack: stack.length ? stack : undefined, ...(foreign ? { foreign } : {}) }, this.actions.associateMoment(), { pageId: this.pageId(page) });
         this.quality.onPageError(ev);
     }
     onNavigated(page, frame) {
@@ -705,7 +783,7 @@ export class Observer {
         this.lastNav.set(pageId, this.now());
         const cur = this.actions.current;
         // the navigation a goto or back asked for is a known link, everything else is temporal
-        const assoc = cur && NAVIGATES.test(cur.do) ? { actionId: cur.actionId, confidence: 'direct', reason: 'navigation requested by the action' } : this.actions.associateMoment();
+        const assoc = cur && NAVIGATES.test(cur.do) ? { actionId: cur.actionId, confidence: 'direct', reason: OWN_NAVIGATION } : this.actions.associateMoment();
         this.emit('state_change', { type: 'navigation', url: this.redactor.pageUrl(frame.url()) }, assoc, { pageId });
     }
     onPage(page, type) {

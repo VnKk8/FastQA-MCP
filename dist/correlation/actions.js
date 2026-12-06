@@ -1,7 +1,9 @@
 /** Steps that drive the page. Assertions and waits are passive: they never count as the origin of a request. */
-export const INTERACTIVE = /^(goto|back|click|dblclick|hover|swipe|fill|type|press|select|check|uncheck|upload)$/;
+export const INTERACTIVE = /^(goto|back|click|dblclick|rightclick|hover|swipe|scroll|fill|type|press|select|check|uncheck|upload)$/;
 /** Steps that ask for a navigation of the page: its document request is theirs, and the page after it is a new one. */
 export const NAVIGATES = /^(goto|back)$/;
+/** The reason of the association of the document request a navigating step asked for itself (not of a redirect of it). */
+export const OWN_NAVIGATION = 'navigation requested by the action';
 const MAX_ACTIONS = 1000;
 /** A request that starts while the step itself executes, or this soon after it returned, is driven by that step. */
 const PROMPT_MS = 100;
@@ -70,6 +72,8 @@ export class ActionTracker {
         this.navigationClaimed = false;
         return a;
     }
+    /** The step asks for its navigation again (a second try): its next document request is its own as well. */
+    ownNavigationAgain() { this.navigationClaimed = false; }
     /** The step itself has returned; the settle phase begins. */
     executed(a) { a.executedMs = this.now(); }
     endAction(a, ok) { a.endedMs = this.now(); a.executedMs ??= a.endedMs; a.ok = ok; if (this.current === a)
@@ -83,7 +87,7 @@ export class ActionTracker {
         if (cur && o.mainFrameNavigation && NAVIGATES.test(cur.do) && !this.navigationClaimed) {
             this.navigationClaimed = true;
             cur.requests++;
-            return { actionId: cur.actionId, confidence: 'direct', reason: 'navigation requested by the action' };
+            return { actionId: cur.actionId, confidence: 'direct', reason: OWN_NAVIGATION };
         }
         // the step's own requests start while it executes: these are never demoted to background or periodic traffic
         const prompt = !!cur && (cur.executedMs === undefined || now - cur.executedMs <= PROMPT_MS);

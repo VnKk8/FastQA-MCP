@@ -21,12 +21,17 @@ const baseline = stable(slashes(readFileSync('bench/fixtures/legacy/responses-1.
 //  - new fact lines: "↳ text …" (what the page says after the batch) and "↳ layout …" (possible layout issues); act
 //    gives the "↳ page: …" line of a page it arrived at, as open always did
 //  - a new page folds the lines listed earlier in the session into one line: FASTQA_FOLD=off prints the 1.0.7 listing
+//  - the first clean QA line of a session says what clean covers: "QA: clean (no failed request …) · …"
+//  - 1.0.12: a failed expect_text on the whole page names the nearest lines of the page ("Nearest on the page: …") in
+//    place of the start of its text ("Visible text starts: …"); on both sides the line is compared up to "not found."
 const now = await runContractScript({ FASTQA_FOLD: 'off' });
 const ADDED = /^\s*↳ (text|layout) /;
 const CLOCK = /^(QA: .*) · session time (\d+m)?\d+s$/;
-const strip = (s) => stable(s).split('\n').filter((l) => !ADDED.test(l)).map((l) => l.replace(CLOCK, '$1')).join('\n');
+const COVERS = /^QA: clean \(no failed request to the site, no JS or console error\) · /;
+const NEAR = / not found\. (?:Visible text starts|Nearest on the page): .*$/gm;
+const strip = (s) => stable(s).split('\n').filter((l) => !ADDED.test(l)).map((l) => l.replace(CLOCK, '$1').replace(COVERS, 'QA: clean · ')).join('\n').replace(NEAR, ' not found. …');
 const sections = (s) => new Map(s.split(/^### /m).filter(Boolean).map((b) => { const i = b.indexOf('\n'); return [b.slice(0, i), b.slice(i + 1).trimEnd()]; }));
-const want = sections(baseline); const got = sections(strip(now.responses));
+const want = sections(baseline.replace(NEAR, ' not found. …')); const got = sections(strip(now.responses));
 for (const [key, body] of got) if (key.startsWith('act ')) got.set(key, body.split('\n').filter((l) => !/^↳ page: /.test(l)).join('\n'));
 check('same sections as the 1.0.7 script', [...want.keys()].join('|') === [...got.keys()].join('|'), `${[...want.keys()].join('\n')}\n--- vs ---\n${[...got.keys()].join('\n')}`);
 for (const [key, expected] of want) {

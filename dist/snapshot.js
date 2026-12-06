@@ -15,14 +15,171 @@ export function snapshotInPage(opts) {
         return s.length > n ? s.slice(0, n - 1) + '…' : s;
     };
     const q = (s) => JSON.stringify(s);
+    // A native control made transparent itself (not by a parent) that still takes the pointer is what the person uses: a
+    // list, a checkbox or a slider laid over a label drawn in the page's own style. At least 8 px each way: one of a
+    // single pixel is only kept out of sight, and its label is what is clicked. A transparent text field is not listed.
+    const SEE_THROUGH = 'select,input[type=checkbox],input[type=radio],input[type=range]';
     const visible = (el) => {
         const anyEl = el;
-        if (typeof anyEl.checkVisibility === 'function') {
-            if (!anyEl.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }))
+        let through = false;
+        if (typeof anyEl.checkVisibility === 'function' && !anyEl.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) {
+            if (!el.matches(SEE_THROUGH) || !anyEl.checkVisibility({ checkVisibilityCSS: true }))
                 return false;
+            const up = el.parentElement;
+            if (up && !up.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }))
+                return false;
+            if (getComputedStyle(el).pointerEvents === 'none')
+                return false;
+            through = true;
         }
         const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0;
+        if (through ? r.width < 8 || r.height < 8 : !(r.width > 0 && r.height > 0))
+            return false;
+        return !offPage(el, r);
+    };
+    // Wholly above the top of the page or left of its left edge, where no scrolling by a person brings it onto the screen
+    // (a closed menu or drawer moved away, a skip link): not listed. The page begins where its root boxes begin: a page
+    // that locks its scrolling while a drawer is open fixes its body, moved up by the scroll position, and what lies
+    // above that position is still the page. A box fixed to the screen (position fixed, or inside such a box) is listed:
+    // a page may bring it back when it is scrolled (a header it hides while it is scrolled down), and a listing that
+    // dropped it would say its lines are gone. expect_visible and expect_hidden judge it by the screen's edges
+    // (offPageInPage in session.ts, kept the same otherwise: a native field, a scroller around it that could bring it
+    // back, and a page not read left to right and top to bottom leave the element as it was). Almost every element fails
+    // the first comparison, and nothing more is read.
+    let flow;
+    let bodyScrolls = false;
+    let origin;
+    const fixedUp = new Map();
+    /** whether the element is fixed to the screen: along its offset parents, one whose own is none (no style read for the others) */
+    const pinned = (el) => {
+        let e = el;
+        while (e && !(e instanceof HTMLElement))
+            e = e.parentElement ?? (e.getRootNode().host ?? null);
+        const path = [];
+        let got = false;
+        while (e && e !== document.body && e !== document.documentElement) {
+            const known = fixedUp.get(e);
+            if (known !== undefined) {
+                got = known;
+                break;
+            }
+            path.push(e);
+            const op = e.offsetParent;
+            if (!op) {
+                got = getComputedStyle(e).position === 'fixed';
+                break;
+            }
+            e = op;
+        }
+        for (const p of path)
+            fixedUp.set(p, got);
+        return got;
+    };
+    const offPage = (el, r) => {
+        if (r.bottom > 0 && r.right > 0)
+            return false;
+        if (/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName))
+            return false;
+        const root = document.documentElement;
+        const body = document.body;
+        if (!origin) {
+            const a = root.getBoundingClientRect();
+            const b = body ? body.getBoundingClientRect() : a;
+            origin = { top: Math.min(a.top, b.top), left: Math.min(a.left, b.left) };
+        }
+        if (r.bottom - origin.top > 0 && r.right - origin.left > 0)
+            return false;
+        if (pinned(el))
+            return false;
+        if (flow === undefined) {
+            const plain = (e) => { if (!e)
+                return true; const c = getComputedStyle(e); return c.direction === 'ltr' && /^horizontal/.test(c.writingMode || 'horizontal-tb'); };
+            flow = plain(root) && plain(body);
+            const rc = getComputedStyle(root);
+            bodyScrolls = rc.overflowX !== 'visible' || rc.overflowY !== 'visible';
+        }
+        if (!flow)
+            return false;
+        const up = (e) => e.parentElement ?? (e.getRootNode().host ?? null);
+        for (let p = up(el); p && p !== root; p = up(p)) {
+            if (p === body && !bodyScrolls)
+                continue;
+            const c = getComputedStyle(p);
+            if (c.overflowX === 'visible' && c.overflowY === 'visible')
+                continue;
+            const b = p.getBoundingClientRect();
+            if (b.bottom - origin.top <= 0 || b.right - origin.left <= 0)
+                continue;
+            if (p.scrollTop || p.scrollLeft || p.scrollHeight > p.clientHeight + 1 || p.scrollWidth > p.clientWidth + 1)
+                return false;
+        }
+        return true;
+    };
+    /**
+     * Text as a person reads it: the reader of deepTextInPage (kept the same: each function runs serialized on its own),
+     * with a limit. max: stop once that many characters are read. own: only the element's own text nodes (its child
+     * elements are boundaries, not read), without the visibility check, which the caller makes for the element.
+     */
+    const readText = (start, max = Infinity, own = false) => {
+        let out = '';
+        const pend = [];
+        let lastEl = null;
+        let lastShown = false;
+        const shown = (el) => {
+            if (el !== lastEl) {
+                const e = el;
+                lastEl = el;
+                lastShown = !e?.checkVisibility || e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+            }
+            return lastShown;
+        };
+        const block = (el) => {
+            if (el.tagName === 'BR')
+                return true;
+            const d = getComputedStyle(el).display;
+            return !(d.startsWith('inline') || d.startsWith('ruby') || d === 'contents' || d === 'none');
+        };
+        const add = (t) => {
+            // white space collapsed as it is read, so that `max` counts what the reader gets
+            t = t.replace(/\s+/g, ' ');
+            if (t[0] === ' ' && (!out || out.endsWith(' ')))
+                t = t.slice(1);
+            if (!t)
+                return;
+            if (out && pend.length && !out.endsWith(' ') && t[0] !== ' ' && (pend.length > 32 || pend.some(block)))
+                out += ' ';
+            pend.length = 0;
+            out += t;
+        };
+        const walk = (node) => {
+            const el = node.nodeType === 1 ? node : null;
+            const sr = own ? null : el?.shadowRoot;
+            const assigned = !sr && el?.tagName === 'SLOT' ? el.assignedNodes() : undefined;
+            const kids = sr ? sr.childNodes : assigned?.length ? assigned : node.childNodes;
+            for (let i = 0; i < kids.length && out.length <= max; i++) {
+                const child = kids[i];
+                if (child.nodeType === 3) {
+                    const t = child.textContent || '';
+                    if (t && (own || shown(child.parentElement ?? (child.parentNode?.host ?? null))))
+                        add(t);
+                }
+                else if (child.nodeType === 1) {
+                    const c = child;
+                    const tag = c.tagName;
+                    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE')
+                        continue;
+                    if (pend.length <= 32)
+                        pend.push(c);
+                    if (own || tag === 'INPUT' || tag === 'TEXTAREA')
+                        continue;
+                    walk(c);
+                    if (pend.length <= 32)
+                        pend.push(c);
+                }
+            }
+        };
+        walk(start);
+        return out.replace(/\s+/g, ' ').trim();
     };
     const roleOf = (el) => {
         const explicit = el.getAttribute('role');
@@ -97,10 +254,18 @@ export function snapshotInPage(opts) {
         const title = el.getAttribute('title') || el.getAttribute('alt');
         if (title)
             return clip(title);
+        // a list without a label has no name: its options are what it offers, and its line lists them
+        if (tag === 'select')
+            return '';
         const img = el.querySelector('img[alt]');
         const txt = el.innerText || el.textContent || '';
         if (txt.trim())
             return clip(txt);
+        // a label that comes through a slot (<button><slot></slot></button> in a web component): innerText and textContent
+        // of the button are empty, the text a person reads is the slot's
+        const slotted = readText(el, 80);
+        if (slotted)
+            return clip(slotted);
         if (img)
             return clip(img.getAttribute('alt') || '');
         return '';
@@ -178,7 +343,27 @@ export function snapshotInPage(opts) {
             parts.push(`invalid:${q(clip(vmsg, 60))}`);
         return parts.join(' ');
     };
-    const hintOf = (el, role, name) => {
+    // An element's place among the siblings of its tag, for a positional hint. Counted once per parent: a list of a
+    // thousand rows whose controls have positional hints would otherwise count the siblings again for every row.
+    const places = new Map();
+    const counted = new Set();
+    const placeOf = (p, c) => {
+        if (!counted.has(p)) {
+            counted.add(p);
+            const byTag = new Map();
+            for (const k of Array.from(p.children)) {
+                const g = byTag.get(k.tagName);
+                if (g)
+                    g.push(k);
+                else
+                    byTag.set(k.tagName, [k]);
+            }
+            for (const g of byTag.values())
+                g.forEach((k, i) => places.set(k, { i, n: g.length }));
+        }
+        return places.get(c) ?? { i: 0, n: 1 };
+    };
+    const hintOf = (el, role, name, plain = false) => {
         for (const a of ['data-testid', 'data-test', 'data-qa', 'data-cy']) {
             const v = el.getAttribute(a);
             if (v) {
@@ -192,7 +377,8 @@ export function snapshotInPage(opts) {
             return { hint: sel, code: `page.locator(${q(sel)})` };
         }
         const nm = (el.getAttribute('aria-label') || name).replace(/…$/, '');
-        if (nm && !name.endsWith('…') && role !== 'file') { // "file" is fastqa's word, not an ARIA role a locator knows
+        // "file" is fastqa's word, not an ARIA role a locator knows; a control without a role of its own has none either
+        if (nm && !name.endsWith('…') && role !== 'file' && !plain) {
             return {
                 hint: `role=${role}[name=${q(nm)}]`,
                 code: `page.getByRole(${q(role)}, { name: ${q(nm)}, exact: true })`,
@@ -204,8 +390,8 @@ export function snapshotInPage(opts) {
         while (cur && cur !== document.body && path.length < 5) {
             const p = cur.parentElement;
             const tag = cur.tagName.toLowerCase();
-            const sib = p ? Array.from(p.children).filter((c) => c.tagName === cur.tagName) : [];
-            path.unshift(sib.length > 1 ? `${tag}:nth-of-type(${sib.indexOf(cur) + 1})` : tag);
+            const at = p ? placeOf(p, cur) : { i: 0, n: 1 };
+            path.unshift(at.n > 1 ? `${tag}:nth-of-type(${at.i + 1})` : tag);
             cur = p;
         }
         const sel = path.join(' > ');
@@ -217,27 +403,30 @@ export function snapshotInPage(opts) {
         throw new Error('the document has no body yet: the page is still navigating');
     // A root that matches nothing (or is not a selector) is said to the caller: listing the whole page in its place
     // would pass for the part that was asked for.
-    let found = document.body;
+    // A root selector lists every element it matches, in document order, each with what is inside it; one that lies in an
+    // earlier match is in that one's listing already. Each root is listed itself as well: a heading or a status line has
+    // nothing inside it, and a root such as "h1" would otherwise list nothing.
+    let roots = [document.body];
     let rootProblem;
     if (opts.root) {
         try {
-            found = document.querySelector(opts.root);
-            if (!found)
+            roots = [];
+            for (const m of Array.from(document.querySelectorAll(opts.root)))
+                if (!roots.length || !roots[roots.length - 1].contains(m))
+                    roots.push(m);
+            if (!roots.length)
                 rootProblem = 'missing';
         }
         catch {
-            found = null;
+            roots = [];
             rootProblem = 'invalid';
         }
     }
-    if (!found)
+    if (!roots.length)
         return { items: [], truncated: false, url: location.href, title: document.title, maxRef: w.__fq.n, page: { forms: 0, fields: 0, required: 0, captcha: false }, texts: [], rootProblem };
-    const root = found;
     const items = [];
-    const seenText = new Set();
     let truncated = false;
     const MAX_HIDDEN_FILES = 5;
-    let hiddenFiles = 0;
     // Deep walk: light DOM in document order, descending into OPEN shadow roots right after their host.
     // (Closed shadow roots are unreachable from page JS by design.)
     const all = [];
@@ -249,75 +438,389 @@ export function snapshotInPage(opts) {
             walk(child);
         }
     };
-    walk(root);
-    if (root.shadowRoot)
-        walk(root.shadowRoot);
-    const interactive = new Set(all.filter((e) => e.matches(INTERACTIVE)));
-    const info = new Set(all.filter((e) => e.matches(INFO)));
-    for (const el of all) {
-        if (items.length >= opts.max) {
-            truncated = true;
-            break;
-        }
-        const isI = interactive.has(el);
-        const isInfo = info.has(el);
-        const isText = !isI && !isInfo && opts.mode === 'full' && el.matches(TEXT);
-        if (!isI && !isInfo && !isText)
+    for (const root of roots) {
+        if (opts.root)
+            all.push(root);
+        walk(root);
+        if (root.shadowRoot)
+            walk(root.shadowRoot);
+    }
+    // A control without a native tag or a role of its own: an <a> without href (the page numbers of a pagination), an
+    // element with an onclick attribute, one that takes focus. A cheap selector finds the candidates; the computed style
+    // is read for these few only, never for every element.
+    const CLICKABLE = 'a:not([href]),[onclick],[tabindex]:not([tabindex^="-"])';
+    const interactive = new Set();
+    const info = new Set();
+    const maybe = [];
+    for (const e of all) {
+        if (e.matches(INTERACTIVE))
+            interactive.add(e);
+        else if (e.matches(CLICKABLE))
+            maybe.push(e);
+        if (e.matches(INFO))
+            info.add(e);
+    }
+    // Listed when a person can click it: visible, with an onclick attribute or a pointer cursor that starts on it (a part
+    // of a clickable box inherits the box's cursor, so it is not a control of its own). Not when a listed control is
+    // inside it (a clickable card is clicked by its link, listed as before) or around it; of two nested ones, the inner.
+    const parentOf = (e) => e.parentElement ?? (e.getRootNode().host || null);
+    const pointer = (e) => !!e && getComputedStyle(e).cursor === 'pointer';
+    // A container with a control's role around a field (a search dialog whose whole box is a "button" that a click beside
+    // the form closes; a combobox role on the wrapper of its input) is no control that ends the listing: a real button
+    // holds no field. What is inside it is listed as on any page, after its own line. The same for one around two or
+    // more links or buttons that are shown (a navigation panel whose box has a button's role): a control that holds
+    // several controls is a region, and a person chooses among what is in it. One link or button inside stays part of
+    // its line, as a card with its own button does.
+    const ENTRY = 'input:not([type=hidden]):not([type=button]):not([type=submit]):not([type=reset]):not([type=image]):not([type=checkbox]):not([type=radio]):not([type=file]),textarea,select,[contenteditable=""],[contenteditable=true]';
+    const PRESSED = 'a[href],button';
+    const shells = new Set();
+    for (const e of interactive) {
+        if (!e.firstElementChild || e.matches('input,textarea,select,[contenteditable=""],[contenteditable=true]'))
             continue;
+        const inner = e.querySelectorAll(`${ENTRY},${PRESSED}`);
+        let pressed = 0;
+        for (let i = 0; i < inner.length; i++) {
+            const field = !inner[i].matches(PRESSED);
+            if (!visible(inner[i]))
+                continue;
+            if (field || ++pressed > 1) {
+                shells.add(e);
+                break;
+            }
+        }
+    }
+    /** the control an element lies in: the nearest one around it that is not such a container */
+    const ctlAround = (el) => {
+        let a = el.parentElement?.closest(INTERACTIVE) ?? null;
+        while (a && shells.has(a))
+            a = a.parentElement?.closest(INTERACTIVE) ?? null;
+        return a;
+    };
+    const plain = new Set();
+    for (const e of maybe)
+        if ((e.hasAttribute('onclick') || (pointer(e) && !pointer(parentOf(e)))) && visible(e))
+            plain.add(e);
+    const holds = new Set();
+    for (const e of plain)
+        for (let up = parentOf(e); up; up = parentOf(up))
+            if (plain.has(up))
+                holds.add(up);
+    for (const e of plain) {
+        const around = ctlAround(e);
+        if (holds.has(e) || (around && visible(around)) || Array.from(e.querySelectorAll(INTERACTIVE)).some((x) => visible(x)))
+            plain.delete(e);
+    }
+    // What lies on top of the page: an open dialog. It is usually appended at the end of the document, after the lines a
+    // long page fills the listing with, so once `max` cuts the listing its lines are still listed, up to `extra` more.
+    const TOP = '[role=dialog],[role=alertdialog],dialog[open],[aria-modal=true]';
+    let tops;
+    /** a control's role, name and state, as its line shows them */
+    const control = (c, hay) => {
+        const role = roleOf(c.el);
+        const name = nameOf(c.el);
+        const st = stateOf(c.el, role);
+        c.role = role;
+        c.name = name;
+        c.plain = plain.has(c.el);
+        c.body = `${role}${name ? ' ' + q(name) : ''}${st ? ' ' + st : ''}`;
+        // a seek reads the name and the value the line shows (a secret field's value is never shown, so never matched)
+        if (hay) {
+            const v = /^=("(?:[^"\\]|\\.)*")/.exec(st);
+            let val = '';
+            try {
+                val = v ? JSON.parse(v[1]) : '';
+            }
+            catch { /* not a value */ }
+            c.hay = `${name} ${val}`;
+        }
+    };
+    const lineOf = (el, p) => {
+        const isI = interactive.has(el) || plain.has(el);
+        const isInfo = info.has(el);
+        const isText = !isI && !isInfo && p.mode === 'full' && el.matches(TEXT);
+        if (!isI && !isInfo && !isText)
+            return null;
         // A file input is listed even when hidden: styled upload buttons and drop zones hide the real input, which an
         // upload step can still use. Its line says [hidden]. Only the first few: a table with an "Attach" button per row
         // would otherwise spend the line budget on inputs whose buttons are listed anyway.
         const fileInput = isI && el.matches('input[type=file]');
         if (!fileInput && !visible(el))
-            continue;
-        if (fileInput && !visible(el) && ++hiddenFiles > MAX_HIDDEN_FILES)
-            continue;
+            return null;
+        if (fileInput && !visible(el) && ++p.files > MAX_HIDDEN_FILES)
+            return null;
         if (isI) {
             // skip interactive elements nested in another interactive element (e.g. span[role=button] inside <a>)
-            const parentI = el.parentElement?.closest(INTERACTIVE);
+            const parentI = ctlAround(el);
             if (!fileInput && parentI && interactive.has(parentI) && visible(parentI))
-                continue;
-            const role = roleOf(el);
-            const name = nameOf(el);
-            let ref = el.getAttribute('data-fq');
-            if (!ref) {
-                ref = 'e' + (++w.__fq.n);
-                el.setAttribute('data-fq', ref);
-            }
-            const st = stateOf(el, role);
-            const { hint, code } = hintOf(el, role, name);
-            items.push({ ref, line: `${ref} ${role}${name ? ' ' + q(name) : ''}${st ? ' ' + st : ''}`, hint, code });
-            continue;
+                return null;
+            const c = { el, ctl: true, body: '' };
+            if (p.build)
+                control(c, p.hay);
+            return c;
         }
         if (isInfo) {
             const role = roleOf(el);
             const txt = clip(el.innerText || el.textContent || '', 100);
             if (!txt)
-                continue;
+                return null;
             const tag = el.tagName.toLowerCase();
             const label = /^h[1-3]$/.test(tag) ? tag : role === 'dialog' ? 'dialog' : role === 'alert' ? 'alert' : 'status';
             const key = label + txt;
-            if (seenText.has(key))
-                continue;
-            seenText.add(key);
-            seenText.add(txt);
-            items.push({ line: `${label} ${q(txt)}` });
-            continue;
+            if (p.seen.has(key))
+                return null;
+            p.seen.add(key);
+            p.seen.add(txt);
+            return { el, ctl: false, body: `${label} ${q(txt)}`, label, txt, ...(p.hay ? { hay: readText(el, 1000) } : {}) };
         }
         // full mode: leaf-ish text blocks only (own text, no block children with text)
         const own = Array.from(el.childNodes).filter((n) => n.nodeType === 3).map((n) => n.textContent || '').join(' ').trim();
         if (own.length < 2)
-            continue;
-        if (el.closest(INTERACTIVE) || el.closest(INFO))
-            continue;
+            return null;
+        if (ctlAround(el) || el.closest(INFO))
+            return null;
         const txt = clip(el.innerText || own, 100);
-        if (seenText.has(txt))
-            continue;
-        seenText.add(txt);
-        items.push({ line: `· ${q(txt)}` });
+        // a short value is listed every time it occurs: three products at one price are three prices, and a sort by price
+        // is read from them. A longer text that repeats (a legal line in the header and the footer) is listed once.
+        if (txt.length > 40) {
+            if (p.seen.has(txt))
+                return null;
+            p.seen.add(txt);
+        }
+        return { el, ctl: false, body: `· ${q(txt)}`, label: '·', txt, ...(p.hay ? { hay: readText(el, 1000) } : {}) };
+    };
+    /** the line as it is given: a control with its ref, stamped now if it has none */
+    const give = (c) => {
+        if (!c.ctl)
+            return { line: c.body };
+        let ref = c.el.getAttribute('data-fq');
+        if (!ref) {
+            ref = 'e' + (++w.__fq.n);
+            c.el.setAttribute('data-fq', ref);
+        }
+        const { hint, code } = hintOf(c.el, c.role, c.name, c.plain);
+        return { ref, line: `${ref} ${c.body}`, hint, code, ...(c.plain ? { plain: true } : {}) };
+    };
+    // seek: every line the page would list in full mode, only those that match; refs only for the lines given.
+    // A line matches by its text (a control: its name and shown value) or as the listing shows it (role, heading level).
+    // A line of the page that its markup holds in pieces is searched as the line a person reads: a short element with no
+    // text of its own (a price in three elements) when nothing inside it and no line around it matches, and a short table
+    // row for a match in its cells, so a label comes with its value.
+    if (opts.seek) {
+        const sk = opts.seek;
+        const re = sk.re !== undefined ? new RegExp(sk.re, sk.flags) : undefined;
+        const find = (hay) => {
+            if (re) {
+                const m = re.exec(hay);
+                return m ? [m.index, m[0].length] : undefined;
+            }
+            const at = hay.toLowerCase().indexOf(sk.text ?? '');
+            return at < 0 ? undefined : [at, (sk.text ?? '').length];
+        };
+        const norm = (s) => s.replace(/\s+/g, ' ').trim();
+        const p = { seen: new Set(), files: 0, mode: 'full', build: true, hay: true };
+        const hits = [];
+        const lines = new Set();
+        let searched = 0;
+        for (const el of all) {
+            const c = lineOf(el, p);
+            if (c) {
+                searched++;
+                const hay = norm(c.hay ?? '');
+                const m = find(hay) ?? (find(c.body) ? [0, 0] : undefined);
+                if (m) {
+                    hits.push({ c, hay, at: m[0], len: m[1] });
+                    lines.add(el);
+                }
+                continue;
+            }
+            // not a line of the listing: a short element that holds its text in smaller elements, or a table row
+            if (!el.firstElementChild || !(el.tagName === 'TR' || el.matches(TEXT)) || interactive.has(el) || plain.has(el) || info.has(el))
+                continue;
+            let own = 0;
+            for (let n = el.firstChild; n && own < 2; n = n.nextSibling)
+                if (n.nodeType === 3)
+                    own += (n.textContent || '').trim().length;
+            if (own >= 2)
+                continue;
+            const hay = norm(readText(el, 201));
+            if (hay.length < 2 || hay.length > 200)
+                continue;
+            const m = find(hay);
+            if (!m || ctlAround(el) || el.closest(INFO) || !visible(el))
+                continue;
+            let inCtl = false;
+            for (let up = parentOf(el); up && !inCtl; up = parentOf(up))
+                inCtl = plain.has(up) || (interactive.has(up) && !shells.has(up));
+            if (inCtl)
+                continue;
+            hits.push({ c: { el, ctl: false, body: '', label: '·', txt: clip(hay, 100) }, hay, at: m[0], len: m[1], pieces: true });
+        }
+        // of the elements in pieces, the smallest that holds the match, and none inside a line that matches itself
+        const around = new Set();
+        for (const h of hits)
+            for (let up = parentOf(h.c.el); up && !around.has(up); up = parentOf(up))
+                around.add(up);
+        const inLine = (el) => { for (let up = parentOf(el); up; up = parentOf(up))
+            if (lines.has(up))
+                return true; return false; };
+        const rows = new Map();
+        const rowSaid = new Set();
+        let matched = 0;
+        for (const h of hits) {
+            const c = h.c;
+            if (h.pieces && (around.has(c.el) || inLine(c.el)))
+                continue;
+            if (!c.ctl && c.label === '·') {
+                // a match in a short table row is the row, once: the label with its value
+                const row = c.el.tagName === 'TR' ? c.el : c.el.closest('tr');
+                if (row) {
+                    let t = rows.get(row);
+                    if (t === undefined) {
+                        t = visible(row) ? norm(readText(row, 121)) : '';
+                        rows.set(row, t);
+                    }
+                    if (t.length >= 2 && t.length <= 120) {
+                        if (rowSaid.has(row))
+                            continue;
+                        rowSaid.add(row);
+                        c.body = `· ${q(t)}`;
+                        h.hay = ''; // the whole row is shown
+                    }
+                }
+                // a repeated longer text in pieces is listed once, as a line of the listing is
+                if (h.pieces && h.hay.length > 40) {
+                    if (p.seen.has(h.hay))
+                        continue;
+                    p.seen.add(h.hay);
+                }
+            }
+            matched++;
+            if (items.length >= opts.max)
+                continue;
+            // a text line shows what matched: the listing's line when it holds it, else the text around the match
+            if (!c.ctl && h.hay) {
+                const from = (c.txt ?? '').includes(h.hay.slice(h.at, h.at + h.len)) ? -1 : h.at + h.len > 98 ? Math.max(0, h.at - 30) : 0;
+                if (from >= 0)
+                    c.body = `${c.label} ${q(`${from ? '…' : ''}${h.hay.slice(from, from + 98)}${from + 98 < h.hay.length ? '…' : ''}`)}`;
+                else if (h.pieces)
+                    c.body = `· ${q(c.txt ?? '')}`;
+            }
+            items.push(give(c));
+        }
+        return { items, truncated: false, url: location.href, title: document.title, maxRef: w.__fq.n, page: { forms: 0, fields: 0, required: 0, captcha: false }, texts: [], seek: { searched, matched } };
     }
-    if (hiddenFiles > MAX_HIDDEN_FILES)
-        items.push({ line: `… ${hiddenFiles - MAX_HIDDEN_FILES} more hidden file inputs` });
+    // A listing cut at its line limit says nothing of what lies past the cut. Its next listing (`mark`) is compared with it
+    // by element: a line whose element lay past that cut may only have come within it (a menu above it closed), and a
+    // line whose element is still shown past this cut only moved; anything else is new or gone. What lies on top (a
+    // dialog) is listed after the cut, and is new or gone as itself.
+    const prev = opts.mark ? w.__fq.prev : undefined;
+    const before = prev ? new Set(prev.els) : undefined;
+    const seenOf = (el) => (!prev ? undefined : before.has(el) ? 2 : prev.past?.has(el) && !el.closest(TOP) ? 1 : 0);
+    const mark = (it, el, top) => { if (top)
+        it.top = true; const s = seenOf(el); if (s !== undefined)
+        it.seen = s; return it; };
+    const els = []; // the element of each line of `items`
+    let cutAt = -1; // where in `all` the cut fell
+    const main = { seen: new Set(), files: 0, mode: opts.mode, build: true, hay: false };
+    for (let i = 0; i < all.length; i++) {
+        const el = all[i];
+        if (items.length >= opts.max) {
+            if (cutAt < 0)
+                cutAt = i;
+            truncated = true;
+            tops ??= opts.extra ? all.filter((e) => e.matches(TOP) && visible(e)) : [];
+            if (!tops.length || items.length >= opts.max + (opts.extra ?? 0))
+                break;
+            if (!tops.some((t) => t.contains(el)))
+                continue;
+        }
+        const c = lineOf(el, main);
+        if (c) {
+            items.push(mark(give(c), c.el, cutAt >= 0));
+            els.push(c.el);
+        }
+    }
+    const onTop = truncated && items.length > opts.max ? items.length - opts.max : 0;
+    if (main.files > MAX_HIDDEN_FILES) {
+        items.push({ line: `… ${main.files - MAX_HIDDEN_FILES} more hidden file inputs` });
+        els.push(null);
+    }
+    let fate;
+    if (opts.mark) {
+        // past the cut: only what a listing could have shown there (a control the page hides until a filter shows it was
+        // not there for a person, and is new when it comes), and a hidden file input, which is listed
+        const fileIn = (e) => e.tagName === 'INPUT' && e.type === 'file';
+        const shown = (e) => fileIn(e) || e.checkVisibility?.({ checkVisibilityCSS: true }) !== false;
+        const pastNow = cutAt >= 0 ? new WeakSet(all.slice(cutAt).filter(shown)) : null;
+        if (prev) {
+            const listed = new Set(els);
+            fate = prev.els.map((el) => (!el ? 0 : listed.has(el) ? 2 : el.isConnected && pastNow?.has(el) && (visible(el) || fileIn(el)) ? 1 : 0));
+        }
+        w.__fq.prev = { els, past: pastNow };
+        // the frames of the page: a frame listed after a cut listing is new when its element was not in the page then
+        w.__fq.framesBefore = w.__fq.frames;
+        w.__fq.frames = new WeakSet(all.filter((e) => e.tagName === 'IFRAME' || e.tagName === 'FRAME'));
+    }
+    // The automatic listing of a page that was cut: the lines on the screen now, in document order, and how many lie
+    // outside it, under which headings (those of the highest levels first, at most six, in document order). When the
+    // screen alone holds more lines than the listing gives (a dense page), its first lines are listed and the rest of it
+    // is counted (`cut`); what lies on top (an open dialog, usually at the end of the document) is still listed then, in
+    // at most `extra` lines. A line's box is read only for elements that have a line; a control's name and state only for
+    // those that are listed.
+    let screen;
+    const cap = opts.screenOver ?? opts.max;
+    if (opts.screen && (truncated || items.length > cap)) {
+        const W = innerWidth;
+        const H = innerHeight;
+        const p = { seen: new Set(), files: 0, mode: opts.mode, build: false, hay: false };
+        const shown = [];
+        let outside = 0;
+        let cut = 0;
+        let topLines = 0;
+        let over; // what lies on top, looked up once the screen's listing is full
+        const cur = ['', '', '']; // the latest h1, h2 and h3 above the element
+        const heads = [];
+        const known = new Set();
+        for (const el of all) {
+            const c = lineOf(el, p);
+            if (!c)
+                continue;
+            const level = c.label && /^h[1-3]$/.test(c.label) ? Number(c.label[1]) : 0;
+            if (level) {
+                cur[level - 1] = c.txt ?? '';
+                for (let k = level; k < 3; k++)
+                    cur[k] = '';
+            }
+            const r = el.getBoundingClientRect();
+            if (r.bottom > 0 && r.right > 0 && r.top < H && r.left < W) {
+                let take = shown.length < cap;
+                let topped = false;
+                if (!take && topLines < (opts.extra ?? 0)) {
+                    over ??= tops ?? all.filter((e) => e.matches(TOP) && visible(e));
+                    if (over.some((t) => t.contains(el))) {
+                        take = true;
+                        topped = true;
+                        topLines++;
+                    }
+                }
+                if (take) {
+                    if (c.ctl)
+                        control(c, false);
+                    shown.push(mark(give(c), c.el, topped));
+                    continue;
+                }
+                cut++;
+            }
+            else
+                outside++;
+            cur.forEach((t, k) => { if (t && !known.has(`${k}${t}`)) {
+                known.add(`${k}${t}`);
+                heads.push({ t, level: k + 1, i: heads.length });
+            } });
+        }
+        const under = [...heads].sort((a, b) => a.level - b.level || a.i - b.i).slice(0, 6).sort((a, b) => a.i - b.i).map((h) => clip(h.t, 30));
+        screen = { items: shown, outside, under, more: heads.length - under.length, cut, top: topLines };
+    }
     // What the page says apart from its controls: one line per visible block of text, a short table row as one line so a
     // label stays with its value ("Grand total 120.49 EUR"). Collected in every mode and never part of `items`: the
     // caller compares it with what the page said before (Session.textFacts). Text content only, no layout work per
@@ -337,11 +840,8 @@ export function snapshotInPage(opts) {
                 break;
             if (!el.matches(BLOCKS))
                 continue;
-            let own = '';
-            for (const n of Array.from(el.childNodes))
-                if (n.nodeType === 3)
-                    own += ' ' + (n.textContent || '');
-            own = own.replace(/\s+/g, ' ').trim();
+            // read as a person reads the line (readText): "Total: <b>$</b>46" is one piece, two blocks are never one word
+            const own = readText(el, 200, true);
             if (own.length < 2)
                 continue;
             scanned++;
@@ -350,14 +850,14 @@ export function snapshotInPage(opts) {
             for (; up && !inside; up = up.parentElement)
                 inside = covered.has(up);
             // a control's own text is its name, which its line already carries
-            if (inside || el.closest(INTERACTIVE) || !visible(el))
+            if (inside || (interactive.has(el) && !shells.has(el)) || ctlAround(el) || !visible(el))
                 continue;
             const row = el.closest('tr');
             if (row) {
                 if (covered.has(row))
                     continue;
                 covered.add(row);
-                const cells = Array.from(row.children).filter((c) => visible(c)).map((c) => clip(c.textContent || '', 60)).filter(Boolean);
+                const cells = Array.from(row.children).filter((c) => visible(c)).map((c) => clip(readText(c, 61), 60)).filter(Boolean);
                 const line = cells.join(' ');
                 if (line.length <= 120)
                     say(line);
@@ -366,7 +866,7 @@ export function snapshotInPage(opts) {
                         say(c);
                 continue;
             }
-            const whole = (el.textContent || '').replace(/\s+/g, ' ').trim();
+            const whole = readText(el, 201);
             // a container with a stray word of its own does not speak for everything below it
             if (whole.length <= 200) {
                 covered.add(el);
@@ -407,7 +907,52 @@ export function snapshotInPage(opts) {
     const botCheck = forms === 0 ? (BOT.test(document.title.trim()) ? clip(document.title, 60) : BOT.test(heading) ? heading : undefined) : undefined;
     const captcha = Array.from(document.querySelectorAll('iframe')).some((f) => /recaptcha\/api2\/(anchor|bframe)|hcaptcha\.com|challenges\.cloudflare\.com|turnstile/i.test(f.src) && !/size=invisible/i.test(f.src) && visible(f));
     const page = { forms, fields, required, botCheck, captcha };
-    return { items, truncated, url: location.href, title: document.title, maxRef: w.__fq.n, page, texts };
+    // The large pictures on the screen (<img>, also inside <picture>): at least 150 by 150 CSS pixels, at least half of
+    // each side on the screen and inside every parent that cuts its content off (a carousel's frame), for at most 20.
+    // Their place is in document coordinates, so a page that scrolled shows the same picture at the same place. What one
+    // shows: its alt text and the file name of its source. Read in this evaluation, from the elements walked anyway.
+    let pics;
+    if (!opts.root) {
+        pics = [];
+        const W = innerWidth;
+        const H = innerHeight;
+        for (const el of all) {
+            if (el.tagName !== 'IMG' || pics.length >= 20)
+                continue;
+            const r = el.getBoundingClientRect();
+            if (r.width < 150 || r.height < 150 || r.right <= 0 || r.bottom <= 0 || r.left >= W || r.top >= H || !visible(el))
+                continue;
+            let l = Math.max(0, r.left);
+            let t = Math.max(0, r.top);
+            let rt = Math.min(W, r.right);
+            let b = Math.min(H, r.bottom);
+            for (let n = parentOf(el); n && n !== document.body && n !== document.documentElement; n = parentOf(n)) {
+                const cs = getComputedStyle(n);
+                if (cs.overflowX === 'visible' && cs.overflowY === 'visible')
+                    continue;
+                const o = n.getBoundingClientRect();
+                l = Math.max(l, o.left);
+                t = Math.max(t, o.top);
+                rt = Math.min(rt, o.right);
+                b = Math.min(b, o.bottom);
+            }
+            if (rt - l < r.width / 2 || b - t < r.height / 2)
+                continue;
+            const img = el;
+            const src = String(img.currentSrc || img.src || '');
+            let file = '';
+            if (!/^(data|blob):/i.test(src)) {
+                try {
+                    file = decodeURIComponent(src.split(/[?#]/)[0].split('/').pop() || '');
+                }
+                catch {
+                    file = src.split(/[?#]/)[0].split('/').pop() || '';
+                }
+            }
+            pics.push({ alt: clip(img.alt || '', 60), file: clip(file, 60), src: src.slice(0, 300), x: Math.round(r.left + scrollX), y: Math.round(r.top + scrollY), w: Math.round(r.width), h: Math.round(r.height) });
+        }
+    }
+    return { items, truncated, url: location.href, title: document.title, maxRef: w.__fq.n, page, texts, ...(onTop ? { onTop } : {}), ...(screen ? { screen } : {}), ...(pics ? { pics } : {}), ...(fate ? { fate } : {}) };
 }
 // Resolves when the DOM has been quiet for `quietMs`, or after `maxMs`.
 /**
@@ -630,32 +1175,104 @@ export function domSettleInPage(args) {
         setTimeout(() => done(false), args.maxMs);
     });
 }
-// Visible text of the page including open shadow roots (innerText does not cross shadow boundaries).
-export function deepTextInPage() {
-    const out = [];
-    const skip = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
-    const walk = (node) => {
-        for (const child of Array.from(node.childNodes)) {
-            if (child.nodeType === 3) {
-                const p = child.parentElement;
-                const t = (child.textContent || '').trim();
-                if (t && (!p?.checkVisibility || p.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })))
-                    out.push(t);
+/**
+ * Visible text as a person reads it, including open shadow roots in the order they are drawn (the flat tree: a host's
+ * shadow root, and what its slots show), which innerText does not give. Pieces of one line (inline elements, text nodes
+ * side by side, as frameworks render "$" and "12.50") join with exactly the white space the page has between them;
+ * a boundary between blocks, a <br>, table cells, list items, flex and grid items is a space. Visible text only (the
+ * element's checkVisibility with opacity); no script, style or template, no value of an input or textarea. Any run of
+ * white space is one space.
+ * Cheap: an element's display is read only where two pieces of text meet with no white space between them (most
+ * boundaries have some), and visibility once per element that holds text.
+ * Without an argument: the whole page. With elements (evaluateAll): the text of each.
+ * `lines` (for a pattern with ^ or $): every boundary between blocks is a line break instead, so the text comes as the
+ * lines a person reads; then an element's display is read at every boundary, which costs more.
+ */
+export function deepTextInPage(first, second) {
+    const els = Array.isArray(first) ? first : undefined;
+    const lines = !!(els ? second : first)?.lines;
+    const read = (start) => {
+        let out = '';
+        /** elements entered or left since the last text: a boundary between two pieces if one of them is not inline */
+        const pend = [];
+        let lastEl = null;
+        let lastShown = false;
+        const shown = (el) => {
+            if (el !== lastEl) {
+                const e = el;
+                lastEl = el;
+                lastShown = !e?.checkVisibility || e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
             }
-            else if (child.nodeType === 1) {
-                const el = child;
-                if (skip.has(el.tagName))
-                    continue;
-                if (el.shadowRoot)
-                    walk(el.shadowRoot);
-                if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')
-                    continue;
-                walk(el);
+            return lastShown;
+        };
+        const block = (el) => {
+            if (el.tagName === 'BR')
+                return true;
+            const d = getComputedStyle(el).display;
+            return !(d.startsWith('inline') || d.startsWith('ruby') || d === 'contents' || d === 'none');
+        };
+        const add = (t) => {
+            if (lines) {
+                // a text node of white space only is no line of its own and ends none: the boundary waits for the next text.
+                // The cells of a table row are one line (a space between them); any other block starts a new line (\u0001).
+                if (/\S/.test(t)) {
+                    let k = pend.length > 32 ? 2 : 0;
+                    for (let i = 0; i < pend.length && k < 2; i++) {
+                        const el = pend[i];
+                        const d = el.tagName === 'BR' ? 'block' : getComputedStyle(el).display;
+                        if (d.startsWith('inline') || d.startsWith('ruby') || d === 'contents' || d === 'none')
+                            continue;
+                        k = Math.max(k, d === 'table-cell' ? 1 : 2);
+                    }
+                    if (out && k === 2)
+                        out += '\u0001';
+                    else if (out && k === 1 && !/\s$/.test(out) && !/^\s/.test(t))
+                        out += ' ';
+                    pend.length = 0;
+                }
+                out += t;
+                return;
             }
-        }
+            if (out && pend.length && !/\s$/.test(out) && !/^\s/.test(t) && (pend.length > 32 || pend.some(block)))
+                out += ' ';
+            pend.length = 0;
+            out += t;
+        };
+        const walk = (node) => {
+            const el = node.nodeType === 1 ? node : null;
+            // the flat tree: a host's shadow root in place of its children; a slot's assigned nodes, or its own content
+            const sr = el?.shadowRoot;
+            const assigned = !sr && el?.tagName === 'SLOT' ? el.assignedNodes() : undefined;
+            const kids = sr ? sr.childNodes : assigned?.length ? assigned : node.childNodes;
+            for (let i = 0; i < kids.length; i++) {
+                const child = kids[i];
+                if (child.nodeType === 3) {
+                    const t = child.textContent || '';
+                    if (t && shown(child.parentElement ?? (child.parentNode?.host ?? null)))
+                        add(t);
+                }
+                else if (child.nodeType === 1) {
+                    const c = child;
+                    const tag = c.tagName;
+                    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE')
+                        continue;
+                    if (pend.length <= 32)
+                        pend.push(c);
+                    if (tag === 'INPUT' || tag === 'TEXTAREA')
+                        continue;
+                    walk(c);
+                    if (pend.length <= 32)
+                        pend.push(c);
+                }
+            }
+        };
+        walk(start);
+        out = out.replace(/\s+/g, ' ');
+        return (lines ? out.replace(/ ?(?:\u0001 ?)+/g, '\n') : out).trim();
     };
-    walk(document.body || document.documentElement);
-    return out.join(' ').replace(/\s+/g, ' ');
+    if (els)
+        return els.map((e) => read(e));
+    return read(document.body || document.documentElement);
 }
 // Runs on an <iframe> element in its parent document: a stable selector + human label for it.
 export function iframeInfoInPage(el) {

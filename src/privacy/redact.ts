@@ -20,6 +20,16 @@ export const MASK = '•••';
 /** Shorter values are not treated as secrets: replacing e.g. "wrong" everywhere would shred ordinary text. */
 export const MIN_SECRET_LENGTH = 6;
 const MAX_LEARNED = 500;
+/** Host names remembered so that none of them is learned as a secret. */
+const MAX_HOSTS = 300;
+/**
+ * The host name a value is, when it is one: with an optional scheme, leading dot (a cookie domain), port and one
+ * trailing slash around it, and nothing else. A value with a path, a query or more text after the name is not a host
+ * name ("" then): an address on the site, or "shop:7f3a9c2e8b1d", can be a secret.
+ */
+const asHost = (v: string) => /^(?:[a-z][a-z0-9+.-]*:\/\/)?\.?([a-z0-9-]+(?:\.[a-z0-9-]+)*)(?::\d{1,5})?\/?$/i.exec(v.trim())?.[1].toLowerCase() ?? '';
+/** What follows the host of an address (its path, query and fragment), undefined for a value that is no address. */
+const afterHost = (v: string) => /^[a-z][a-z0-9+.-]*:\/\/[^/?#\s]+([/?#]\S*)$/i.exec(v.trim())?.[1];
 /** A clipped copy of a long secret (snapshots clip values) is recognised by this many leading characters. */
 const PREFIX = 16;
 
@@ -41,6 +51,8 @@ export class Redactor {
   private keep = new Set<string>();
   private extraKeys: string[] = [];
   private secretVars = new Set<string>();
+  /** hosts of the pages and requests seen, each as ".www.shop.example." so that a run of whole labels is found by includes() */
+  private hosts = new Set<string>();
 
   configure(o: { keepQueryParams?: string[]; secretKeys?: string[]; secretVars?: string[] }) {
     this.keep = new Set((o.keepQueryParams ?? []).map((k) => k.toLowerCase()));
@@ -67,10 +79,36 @@ export class Redactor {
   /** A value seen in a secret position of the app under test. Bounded: the oldest are forgotten first. */
   private learn(value: unknown) {
     if (typeof value !== 'string' || value.length < MIN_SECRET_LENGTH || value.length > 4096 || this.bound.has(value)) return;
-    this.learned.delete(value); this.learned.add(value);
+    if (this.isHostName(value)) return;
+    // An address: what follows its host is the secret (a reset link, a signed address). Its scheme and host are not, and
+    // a clipped copy of the whole ("https://shop.exa…") would hide the start of every other address of that site.
+    const rest = afterHost(value);
+    const v = rest ?? value;
+    if (v.length < MIN_SECRET_LENGTH || this.bound.has(v)) return;
+    this.learned.delete(v); this.learned.add(v);
     if (this.learned.size > MAX_LEARNED) this.learned.delete(this.learned.values().next().value as string);
   }
   get knownSecrets() { return this.bound.size + this.learned.size; }
+
+  /**
+   * The name of a site is not a secret. A statistics service is called with it as its public key (apikey=shop.example),
+   * a consent script sends it as the cookie domain: learned as a secret, it was masked in every later result, the page's
+   * own address included. A value that is a known host, or whole labels of one (shop.example, shop), is never learned.
+   */
+  private isHostName(value: string): boolean {
+    const v = asHost(value);
+    if (!v) return false;
+    for (const h of this.hosts) if (h.includes(`.${v}.`)) return true;
+    return false;
+  }
+  /** A host seen in a page or request address. A value learned before that turns out to be its name is forgotten. */
+  private noteHost(host: string) {
+    const h = `.${host.toLowerCase()}.`;
+    if (h.length < 4 || this.hosts.has(h)) return;
+    if (this.hosts.size >= MAX_HOSTS) this.hosts.delete(this.hosts.values().next().value as string);
+    this.hosts.add(h);
+    for (const v of this.learned) { const s = asHost(v); if (s && h.includes(`.${s}.`)) this.learned.delete(v); }
+  }
 
   /** Replaces a value, its JSON-escaped form and clipped copies of it. */
   private swap(s: string, v: string, to: string): string {
@@ -131,6 +169,7 @@ export class Redactor {
     let url: URL;
     try { url = new URL(u); } catch { return this.text(u).slice(0, 300); }
     if (url.protocol === 'data:' || url.protocol === 'blob:') return `${url.protocol}…`;
+    this.noteHost(url.hostname);
     const q: string[] = [];
     url.searchParams.forEach((v, k) => {
       if (q.length >= 20) return;
@@ -145,6 +184,7 @@ export class Redactor {
   pageUrl(u: string): string {
     let url: URL;
     try { url = new URL(u); } catch { return this.text(u); }
+    this.noteHost(url.hostname);
     if (!url.username && !url.password && !url.search) return this.text(u);
     // Everything that is not a secret-looking parameter is kept exactly as written (no re-encoding).
     const dec = (s: string) => { try { return decodeURIComponent(s.replace(/\+/g, ' ')); } catch { return s; } };

@@ -31,9 +31,18 @@ export function relatedNote(inline) {
 export function presentationOrder(findings, again) {
     return [...findings].sort((a, b) => sevRank(b.severity) - sevRank(a.severity) || Number(again.has(a.id)) - Number(again.has(b.id)) || byImportance(a, b));
 }
+/** The same call sent again after a failed one, for its finding: undefined when the page did not send it again. */
+function retried(obs, f) {
+    return /^NET-(5XX|4XX|FAIL)$/.test(f.ruleId) && f.requestIds.length ? obs.sameCallAfter(f.requestIds[0]) : undefined;
+}
+const afterText = (ms) => (ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1).replace(/\.0$/, '')}s`);
 export function findingLine(obs, f, again = false) {
     const where = `${f.late ? 'late · ' : ''}${obs.actions.describe(f.association)}`;
-    const title = f.title.length > 160 ? f.title.slice(0, 159) + '…' : f.title;
+    const base = f.title.length > 160 ? f.title.slice(0, 159) + '…' : f.title;
+    // a failed call the page sent again: said with what came back, since a page that got its data on a second try is
+    // another lead than one that gave up
+    const r = retried(obs, f);
+    const title = r ? `${base} · sent again ${afterText(r.afterMs)} later and ${r.status === undefined ? 'not answered yet' : `answered ${r.status}`}${r.n > 1 ? ` (${r.n} more tries, the last answer)` : ''}` : base;
     return `${f.id} ${f.severity.toUpperCase()} ${f.ruleId} ${title} — ${where} — ${f.evidenceIds.slice(-2).join(',') || 'no event retained'}${f.occurrences > 1 ? ` ×${f.occurrences}` : ''}${again ? ' (again)' : ''}`;
 }
 /**
@@ -52,6 +61,11 @@ export function explainFinding(obs, f) {
     }
     // a parse error the page catches leaves no trace: said when nothing was logged after it, so that a clean console is
     // not read as "it worked". An error that was logged (an uncaught one is a JS-EXCEPTION) is a finding of its own.
+    // a read that failed and was answered when the page sent it again: the page most likely has its data after all
+    const r = retried(obs, f);
+    if (r && r.status !== undefined && r.status >= 200 && r.status < 300 && f.endpoint && /^(GET|HEAD)$/.test(f.endpoint.method)) {
+        e.impact = `the server failed ${f.endpoint.method} ${f.endpoint.route} once and answered ${r.status} when the page sent it again: the page most likely has its data (not verified)`;
+    }
     if (f.ruleId === 'NET-UNPARSED' && !errorAfter(obs, f.firstSequence))
         e.impact = `no error was logged after it (a caught parse error leaves the console clean); ${e.impact}`;
     return e;
@@ -77,6 +91,10 @@ export function assertionNote(a) {
         return a.notRun ? ` · no assertion ran (${a.notRun} not run)` : ' · no assertions';
     return (a.failed ? ` · ${a.failed} of ${n} assertion${n === 1 ? '' : 's'} failed` : ` · ${a.passed}/${n} assertion${n === 1 ? '' : 's'} passed`) + skipped;
 }
+/**
+ * `stepFailed`: a step of this result failed that is not an assertion (an open that did not load, a click that found
+ * nothing). What was asked for did not happen, so the result is not "clean", whatever the network and the console say.
+ */
 export function summarize(obs, o = {}) {
     const live = obs.coverage();
     const pending = o.pending ?? live.pending;
@@ -93,7 +111,9 @@ export function summarize(obs, o = {}) {
     const shown = presentationOrder([...fresh, ...recurring].filter(visible), again);
     const info = fresh.length + recurring.length - shown.length;
     const inline = shown.slice(0, obs.cfg.inlineFindings);
-    const observed = obs.stats.tracked - (o.requestsBefore ?? 0);
+    // every request the rules watched for a failure (images, scripts and beacons too), not only calls and pages: a map
+    // whose tiles loaded said "0 requests observed"
+    const observed = obs.stats.requests - (o.requestsBefore ?? 0);
     // interactive: what this result shows (new and recurring); final: every candidate of the session
     const policy = q.policy({ findings: o.final ? undefined : [...fresh, ...recurring], pending, dropped: live.dropped, final: !!o.final });
     const nNew = shown.filter((f) => !again.has(f.id)).length;
@@ -168,8 +188,18 @@ export function summarize(obs, o = {}) {
         // "clean" only when nothing qualifies it: complete coverage, no open lead, every applicable check ran, every finding
         // kept, no failed step or assertion
         const head = state === 'partial' ? 'no findings so far' : earlier.count ? 'no new findings' : nSkipped ? 'no findings in the checks that ran'
-            : lost ? 'no findings kept' : o.assertions?.failed || o.assertions?.notRun ? 'no findings' : 'clean';
-        lines.push(`QA: ${head} · ${tail.join(' · ')}${asserted}`);
+            : lost ? 'no findings kept' : o.assertions?.failed || o.assertions?.notRun || o.stepFailed ? 'no findings' : 'clean';
+        // The first clean line of a session says what the default rules check, so that the agent does not open evidence
+        // only to learn that no request failed. Only on a line that says nothing else (no info finding such as a 401, no
+        // expected failure): there it is exactly true. A first-party 4xx or 5xx, a request that failed (not aborted), a
+        // response the page could not parse, an uncaught exception and a console.error are findings that make it unclean.
+        // Not in a replay's final line (flow run, CLI, reports): each replay is a session of its own, and it would repeat.
+        let covers = '';
+        if (head === 'clean' && tail.length === 1 && !o.final && !q.cleanExplained) {
+            q.cleanExplained = true;
+            covers = ' (no failed request to the site, no JS or console error)';
+        }
+        lines.push(`QA: ${head}${covers} · ${tail.join(' · ')}${asserted}`);
     }
     if (policy.outcome === 'failed')
         lines.push(`QA policy (strict): FAILED — ${policy.reasons.join('; ')}`);

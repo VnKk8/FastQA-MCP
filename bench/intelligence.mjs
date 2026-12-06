@@ -123,7 +123,9 @@ const writeFlow = (dir, name, steps, extra = {}) => {
   out = await run('unrelated', [{ do: 'click', target: 'Save note' }, { do: 'click', target: 'Show tip' }]);
   matrix.push({ ruleId: 'FALSE-FAILURE', scenario: 'an error toast of a later action', expectFinding: false, got: / FALSE-FAILURE /.test(out) });
   lacks('FALSE-FAILURE not raised: the error toast belongs to a later action without a submission', out, 'FALSE-FAILURE');
-  await rule('stuck', 'Load report', 'STUCK-LOADING', true, 'the spinner outlives every call');
+  out = await rule('stuck', 'Load report', 'STUCK-LOADING', true, 'the spinner outlives every call');
+  has('STUCK-LOADING: the lead names the indicator, so it can be looked at', out, 'a loading indicator was still shown after all its calls finished: <div class="spinner" role="progressbar">');
+  await rule('stuckfar', 'Load report', 'STUCK-LOADING', false, 'a placeholder far below the screen, for a part that loads when it comes near');
   await rule('spinnerok', 'Load report', 'STUCK-LOADING', false, 'the spinner goes when the call ends');
   out = await rule('idem', 'Pay invoice', 'DUPLICATE-SUBMIT', false, 'the same idempotency key twice (a safe retry)');
   has('KEYED-RETRY: the same key twice is an info lead, not silence (FQA-05)', out, '· 1 info');

@@ -33,8 +33,15 @@ export interface ProbeData {
   images: string[];
   /** notices that became visible in the window (error / alert / flash areas) with a tone, from class or text; at most 6 */
   toned?: Array<{ tone: Tone; text: string; by?: 'class' | 'words' }>;
-  /** ids of the progress indicators (spinner, progressbar, aria-busy) visible at the drain; at most 10 */
+  /** ids of the progress indicators (spinner, progressbar, aria-busy) shown on the screen at the drain; at most 10 */
   busy?: string[];
+  /** what each of them is, by its id: its tag with id, class and role, and its text when it has some */
+  busyWhat?: Record<string, string>;
+  /**
+   * ids of the progress indicators shown at the drain, on the screen or outside it; at most 20. What was on the page
+   * before an action, though outside the screen (the action may scroll it into view), is not the action's.
+   */
+  busyShown?: string[];
 }
 
 /** Marks an entry of ProbeData.images as a shown image with an empty src; the rest of the entry is its alt text. */
@@ -266,12 +273,33 @@ export function probeInit() {
     let src = el.currentSrc || el.src;
     if (!el.currentSrc && !el.getAttribute('src')) {
       // an empty src: el.src is then the page's own URL, and nothing was requested. A slot that is not rendered
-      // (a template, a lazy placeholder) is not a defect; one that is shown is reported as what it is
-      if (!el.getClientRects().length) return;
-      src = 'empty-src:' + String(el.alt || '').slice(0, 60); // EMPTY_SRC: this function runs in the page and cannot see the module
+      // (a template, a lazy placeholder) is not a defect; one that is shown is reported as what it is. Whether it is
+      // shown is judged when the window is read (emptyNow): a slot outside the screen is often filled by a script when
+      // it comes into view, and no person has seen it empty. Bounded: when full, the oldest is forgotten, so hundreds of
+      // hidden ones (a second picture per card) never keep out one that is shown later.
+      if (!empties.includes(el)) { if (empties.length >= 200) empties.shift(); empties.push(el); }
+      return;
     }
     if (src && !win.images.includes(src)) win.images.push(src);
   }, true);
+  /** images that reported an empty src and have not been judged yet (see emptyNow) */
+  let empties: any[] = [];
+  /**
+   * The images with an empty src that a person sees now: still without a source, rendered and on the screen. One that
+   * got a source or left the page is forgotten; one that is still outside the screen is kept for the next look.
+   */
+  const emptyNow = () => {
+    const keep: any[] = [];
+    for (const el of empties) {
+      if (!el.isConnected || el.currentSrc || el.getAttribute('src')) continue;
+      const r = el.getClientRects()[0];
+      if (!r) { keep.push(el); continue; }
+      if (r.bottom <= 0 || r.right <= 0 || r.top >= innerHeight || r.left >= innerWidth) { keep.push(el); continue; }
+      const src = 'empty-src:' + String(el.alt || '').slice(0, 60); // EMPTY_SRC: this function runs in the page and cannot see the module
+      if (win.images.length < 20 && !win.images.includes(src)) win.images.push(src);
+    }
+    empties = keep;
+  };
 
   /** a short fingerprint of what a click can change without touching the DOM tree: values, checks, popovers, dialogs */
   const state = () => {
@@ -316,17 +344,33 @@ export function probeInit() {
       }
       notes = noteEls;
       // progress indicators visible now (a spinner that never goes away is a finding only when it outlives its requests)
-      const busy: string[] = [];
+      // Only one on the screen: the placeholder of a part that loads when it comes near the screen says "loading" far
+      // below it, and no person is waiting on it. Each is named, so that a lead about it can be looked at.
+      const busy: string[] = []; const busyWhat: Record<string, string> = {}; const busyShown: string[] = [];
       const b = document.querySelectorAll(BUSY);
-      for (let i = 0; i < b.length && i < 300 && busy.length < 10; i++) { const el = b[i]; if (el.tagName !== 'IMG' && el !== document.body && el !== document.documentElement && isBusy(el) && shown(el)) busy.push(idOf(el)); }
+      // shown: every one on the page, on the screen or not, so that one that was there before an action that scrolls
+      // to it is known as such (a widget per row named like a spinner)
+      for (let i = 0; i < b.length && i < 300; i++) {
+        const el = b[i];
+        if (el.tagName === 'IMG' || el === document.body || el === document.documentElement || !isBusy(el) || !shown(el)) continue;
+        busyShown.push(idOf(el));
+        if (busy.length >= 10) continue;
+        const r = el.getBoundingClientRect();
+        if (r.bottom < 0 || r.right < 0 || r.top > innerHeight || r.left > innerWidth) continue;
+        const id = idOf(el); const cls = typeof (el as any).className === 'string' ? clip((el as any).className, 40) : ''; const role = el.getAttribute('role'); const said = clip((el as HTMLElement).innerText || '', 40);
+        busy.push(id);
+        busyWhat[id] = `<${el.tagName.toLowerCase()}${el.id ? ` id="${clip(el.id, 30)}"` : ''}${cls ? ` class="${cls}"` : ''}${role ? ` role="${role}"` : ''}>${said ? ` "${said}"` : ''}`;
+      }
       const s = state();
       const changed = lastState !== undefined && s !== lastState;
       lastState = s;
+      emptyNow();
       const out: ProbeData = {
         mutations: win.mutations, texts: win.texts, invalid: win.invalid, marked: win.marked, click: win.click, scrolled: win.scrolled, images: win.images,
         messages: Array.from(win.messages, ([id, m]) => (m.tone ? { id, kind: m.kind, text: m.text, tone: m.tone as Tone, by: m.by as 'class' | 'words' } : { id, kind: m.kind, text: m.text })), gone, changed,
         ...(win.toned.length ? { toned: win.toned as ProbeData['toned'] } : {}),
-        ...(busy.length ? { busy } : {}),
+        ...(busy.length ? { busy, busyWhat } : {}),
+        ...(busyShown.length ? { busyShown } : {}),
       };
       win.mutations = 0; win.texts = []; win.messages = new Map(); win.invalid = []; win.marked = 0; win.click = undefined; win.scrolled = false; win.images = []; win.toned = [];
       groups.clear();
@@ -351,6 +395,7 @@ export function mergeProbes(parts: Array<ProbeData | undefined>): ProbeData | un
     scrolled: got.some((p) => p.scrolled),
     images: got.flatMap((p) => p.images),
     ...(got.some((p) => p.toned?.length) ? { toned: got.flatMap((p) => p.toned ?? []).slice(0, 6) } : {}),
-    ...(got.some((p) => p.busy?.length) ? { busy: [...new Set(got.flatMap((p) => p.busy ?? []))].slice(0, 20) } : {}),
+    ...(got.some((p) => p.busy?.length) ? { busy: [...new Set(got.flatMap((p) => p.busy ?? []))].slice(0, 20), busyWhat: Object.assign({}, ...got.map((p) => p.busyWhat ?? {})) } : {}),
+    ...(got.some((p) => p.busyShown?.length) ? { busyShown: [...new Set(got.flatMap((p) => p.busyShown ?? []))].slice(0, 300) } : {}),
   };
 }

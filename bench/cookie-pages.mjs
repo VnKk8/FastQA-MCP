@@ -50,6 +50,25 @@ const pages = {
   root.innerHTML = '<div class="bar"><p>Privacy settings: this site uses cookies.</p><button data-testid="uc-more-button">More</button> <button data-testid="uc-deny-all-button">Deny</button> <button data-testid="uc-accept-all-button">Accept All</button></div>';
   root.querySelector('[data-testid=uc-deny-all-button]').onclick = () => decide('rejected');
   root.querySelector('[data-testid=uc-accept-all-button]').onclick = () => decide('accepted');`),
+  // a banner built from web components: its buttons are <x-button> hosts inside the banner's shadow root, and each
+  // draws a <button><slot></slot></button>, so the label a person reads comes through the slot
+  slotted: shell('Cookies slotted', `<x-consent data-banner></x-consent>`,
+    `if (!customElements.get('x-button')) customElements.define('x-button', class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<button type="button"><slot></slot></button>'; } });
+  const root = document.querySelector('x-consent').attachShadow({ mode: 'open' });
+  root.innerHTML = '<style>.bar{position:fixed;left:0;right:0;bottom:0;background:#222;color:#fff;padding:12px}</style><div class="bar"><p>We use cookies to improve this site.</p><x-button data-consent="rejected">Reject all</x-button> <x-button>Settings</x-button> <x-button data-consent="accepted">Accept all</x-button></div>';
+  root.querySelectorAll('x-button[data-consent]').forEach((b) => b.addEventListener('click', () => decide(b.dataset.consent)));`),
+  // a banner that is one web component: the fixed element is the host, without id or class, and its shadow root holds
+  // a style sheet far longer than the banner's text, beside a panel that is neither fixed nor named after cookies
+  component: shell('Cookies component', `<site-overlay data-banner style="position:fixed;left:0;right:0;bottom:0;background:#222;color:#fff"></site-overlay>`,
+    `if (!customElements.get('x-button')) customElements.define('x-button', class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<button type="button"><slot></slot></button>'; } });
+  const root = document.querySelector('site-overlay').attachShadow({ mode: 'open' });
+  root.innerHTML = '<style>' + '.panel .part{margin:0;padding:0;border:0;outline:0} '.repeat(300) + '.panel{position:relative;padding:12px}</style><div><section class="panel"><div class="content"><p>You are in control of your own cookies.</p><div class="actions"><x-button data-consent="accepted">Accept all</x-button> <x-button data-consent="rejected">Reject all</x-button></div></div></section></div>';
+  root.querySelectorAll('x-button[data-consent]').forEach((b) => b.addEventListener('click', () => decide(b.dataset.consent)));`),
+  // …and one that is not fixed: what says it is a cookie banner is the name of its custom element
+  'component-named': shell('Cookies component named', `<site-cookie-consent data-banner></site-cookie-consent>`,
+    `const root = document.querySelector('site-cookie-consent').attachShadow({ mode: 'open' });
+  root.innerHTML = '<style>' + '.panel .part{margin:0;padding:0;border:0;outline:0} '.repeat(300) + '</style><section class="panel"><p>We use cookies to improve this site.</p><button data-consent="rejected">Reject all</button> <button data-consent="accepted">Accept all</button></section>';
+  root.querySelectorAll('button[data-consent]').forEach((b) => b.addEventListener('click', () => decide(b.dataset.consent)));`),
   // buttons built the way large shops build them: a nearly transparent <input> over a styled label, named by aria-labelledby
   overlay: shell('Cookies overlay', `<form data-banner id="cos-banner" class="bar" role="dialog" onsubmit="return false"><p>Cookies und Werbeoptionen: wenn du zustimmst, verwenden wir Cookies.</p><p style="max-height:40px;overflow:auto">${'Wir verwenden Cookies und ähnliche Technologien für Dienste und Werbung. '.repeat(40)}</p>
 <span class="a-button" style="position:relative;display:inline-block;padding:6px"><input id="sp-cc-rejectall-link" type="submit" aria-labelledby="l-no" data-consent="rejected" style="position:absolute;inset:0;opacity:.01"><span id="l-no" class="a-button-text">Ablehnen</span></span>
@@ -72,6 +91,16 @@ const pages = {
   // "безплатно" (free) contains the letters of "платен" (paid): accepting for free is still accepting
   'bg-free': shell('Cookies bg-free', `<div data-banner id="cookie-bar" class="bar"><p>Този сайт използва бисквитки.</p>
 <button>Платен достъп без реклами</button> <button data-consent="accepted">Приемам и чета безплатно</button></div>`),
+  // a consent dialog that lists every purpose in itself: its text is far longer than a banner's, and it opens with what
+  // it is about
+  'long-dialog': shell('Cookies long dialog', `<div data-banner id="cc-module" role="dialog" aria-modal="true" style="position:fixed;left:0;top:0;bottom:0;width:420px;overflow:auto;background:#222;color:#fff;padding:12px"><h2>This website uses cookies</h2><p>We use necessary cookies to make the site work.</p>
+<div id="holder"><button data-consent="accepted">Accept All</button> <button data-consent="rejected">Reject All</button></div>${'<h3>Purpose</h3><p>We and our partners use data to select and to measure what is shown, and to develop services.</p>'.repeat(80)}<button>Save Preferences and Exit</button></div>`),
+  // a long dialog of the application under test that opens with something else and mentions cookies far down: not ours
+  'long-terms': shell('Cookies long terms', `<div data-banner role="dialog" aria-modal="true" class="bar" style="max-height:200px;overflow:auto"><h2>Rules of the reader panel</h2><p>${'By joining you accept the rules of the panel and its schedule. '.repeat(120)}</p><p>The panel site uses cookies as its policy says.</p>
+<button data-consent="rejected">Decline</button> <button data-consent="accepted">Accept</button></div>`),
+  // no banner: a small fixed button that opens the cookie settings again, and a footer link in an element named after cookies
+  'settings-link': shell('Cookies settings link', `<div class="cookie-reopen" style="position:fixed;left:8px;bottom:8px"><button type="button">Cookie settings</button></div>
+<p><site-cookie-link><button type="button">Manage cookies</button></site-cookie-link></p>`),
   // no banner at all: nothing may be clicked
   none: shell('Cookies none', ''),
   // a newsletter pop-up is not a cookie banner, even with an "Accept" style button in a dialog

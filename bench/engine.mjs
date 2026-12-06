@@ -5,7 +5,7 @@
 // them and which costs less. When the full Chromium is not installed, the shell runs touch sessions too, and says so.
 // The fixtures are served here; each page works out its own snap positions from its layout.
 import http from 'node:http';
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright';
@@ -222,6 +222,41 @@ const FULL = true; const SHELL = false;
     console.log(`  its own requests here: ${requests.filter(time).length} for the time, ${requests.filter(doh).length} DNS over HTTPS (${[...new Set(requests.filter(doh).map(hostOf))].join(', ') || 'none: the DNS server of this computer offers none'})`);
     try { rmSync(path.dirname(log), { recursive: true, force: true }); } catch { /* still held */ }
   }
+}
+
+// ---------------------------------------------------------------- 5. Playwright's Chromium is not on the computer
+// The server fetches it by itself (browsers.ts). Here its folder is empty and the download cannot get through, so
+// nothing large is fetched: what is checked is that the installer really runs beside the MCP channel, that a
+// session waits for it, and that a session which then runs in the installed Chrome or Edge says so. A computer with
+// neither gets the error, which says the same. The download itself was run by hand (an empty folder, 20 s).
+{
+  const LINE = /\n↳ browser: the installed (Chrome|Edge), not Playwright's Chromium \d+: /;
+  const root = mkdtempSync(path.join(tmpdir(), 'fq-engine-none-'));
+  const off = await connect({ prefix: 'fq-engine-', env: { ...OWN, PLAYWRIGHT_BROWSERS_PATH: root, PLAYWRIGHT_DOWNLOAD_HOST: 'http://127.0.0.1:9', FASTQA_BROWSER_INSTALL: 'off' } });
+  await off.c.listTools();
+  const o = await off.call('open', { url: `${base}/row` });
+  const OFF = 'that is not on this computer and its download is turned off (FASTQA_BROWSER_INSTALL=off). A result can differ between the two\n';
+  const OFF_ERR = 'Could not launch a browser. Playwright\'s Chromium is not on this computer and its download is turned off (FASTQA_BROWSER_INSTALL=off). Run "npx playwright install chromium" or set FASTQA_CHROME.';
+  check('turned off: a session in the installed browser says so and why, or no browser starts and the error says why', (LINE.test(o) && o.includes(OFF)) || o.includes(OFF_ERR), o);
+  check('…and nothing was fetched', readdirSync(root).length === 0, readdirSync(root).join(' '));
+  await off.close();
+
+  const s = await connect({ prefix: 'fq-engine-', env: { ...OWN, PLAYWRIGHT_BROWSERS_PATH: root, PLAYWRIGHT_DOWNLOAD_HOST: 'http://127.0.0.1:9', FASTQA_BROWSER_INSTALL: '' } });
+  await s.c.listTools();
+  const t = Date.now();
+  const first = await s.call('open', { url: `${base}/row` });
+  const took = Date.now() - t;
+  const FAILED = /its download failed \([^\n]*ECONNREFUSED[^\n]*\)\. "npx playwright install chromium" gets it; a result can differ between the two\n/;
+  const FAILED_ERR = /Could not launch a browser\. The download of Playwright's Chromium failed \([^\n]*ECONNREFUSED[^\n]*\)\. Run "npx playwright install chromium" or set FASTQA_CHROME\./;
+  const inOther = LINE.test(first) && FAILED.test(first);
+  check('a download that fails: the session waited for it and says why it runs elsewhere, or the error says why', inOther || FAILED_ERR.test(first), first);
+  check('…within the time a session waits for a download', took < 45_000, `${took} ms`);
+  const t2 = Date.now();
+  const again = await s.call('open', { url: `${base}/row` });
+  check('…and the next open says the same, with no second download', (inOther ? FAILED.test(again) : FAILED_ERR.test(again)) && Date.now() - t2 < 5000, `${Date.now() - t2} ms\n${again}`);
+  if (inOther) has('…in a session that works', await s.call('act', { steps: [{ do: 'expect_text', value: 'Zone 1: North ridge' }], snapshot: 'none' }), 'PASSED 1/1');
+  await s.close();
+  try { rmSync(root, { recursive: true, force: true }); } catch { /* a file still held */ }
 }
 
 srv.close();
