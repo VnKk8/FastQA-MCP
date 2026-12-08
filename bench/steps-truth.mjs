@@ -677,6 +677,9 @@ let out;
   await m.call('open', { url: `${sb}/booking/new` });
   out = await mact([{ do: 'fill', target: 'Persons', value: '13' }, { do: 'click', target: 'Book' }, { do: 'fill', target: 'Persons', value: '4' }, { do: 'click', target: 'Book' }, { do: 'expect_text', value: 'Booking 7' }], { snapshot: 'none' });
   has('said: a field message of a refused form (no role, a class) is carried by the click when a later click loads another page', out, line('click "Book"', '"At most 12 persons per table\\."'));
+  // the refusal is a page answer of 422 to a form that was sent: the lead speaks of the refused call and its inputs
+  has('a form the server refused with a page: the lead speaks of the call that was refused', out, /NET-4XX POST \S+ returned 422/, 'the server refused POST', 'what the endpoint accepts');
+  lacks('…not of a page that does not exist or of a link that led there', out, 'has no page at', 'that link is the defect');
   check('said: …the second click, whose message is still shown, says nothing of it', (out.match(/gone when the batch ended/g) ?? []).length === 1, out);
   has('said: …and its message is in the page text', out, 'Booking stored.');
 
