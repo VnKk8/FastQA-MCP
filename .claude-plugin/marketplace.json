@@ -9,7 +9,7 @@
       "name": "fastqa",
       "source": "./plugin",
       "description": "Gives Claude a QA mindset, not just browser control: whole browser tests in one call, the failures a passing page hides with evidence, and replay in CI without a model.",
-      "version": "1.0.13",
+      "version": "1.0.14",
       "author": {
         "name": "VnKk8"
       },
