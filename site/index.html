@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>FastQA: a QA mindset for your AI agent's browser tests</title>
 <meta name="description" content="FastQA gives your AI agent a QA mindset, not just browser control: whole browser tests in one call, the failures a passing page hides with evidence, and replay in CI without a model.">
 <meta property="og:title" content="FastQA: a QA mindset for your AI agent's browser tests">
@@ -10,34 +12,149 @@
 <meta property="og:url" content="https://fastqa-mcp.com/">
 <meta property="og:type" content="website">
 <link rel="icon" href="logo.svg" type="image/svg+xml">
-<style>
-:root {
-  color-scheme: light dark;
-  --paper: #f2f6f5;
-  --sheet: #ffffff;
-  --ink: #102321;
-  --muted: #4f625f;
-  --rule: #cfdcd9;
-  --teal: #00796b;
-  --brand: #00897b;
-  --signal: #b3261e;
-  --told: #d3ede7;
-  --hidden: #f9d8d3;
-  --mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --paper: #0e1716;
-    --sheet: #132321;
-    --ink: #dce8e5;
-    --muted: #97aca8;
-    --rule: #26433f;
-    --teal: #55c7b8;
-    --brand: #25a0aa;
-    --signal: #ff8f80;
-    --told: #17423b;
-    --hidden: #522320;
+<script>
+// A Copy button on each command, and each part played once when it comes into view. Nothing is fetched and nothing is kept.
+(function () {
+  var root = document.documentElement;
+  root.classList.add('js'); // before the page is drawn, so nothing shows and then hides
+  document.addEventListener('DOMContentLoaded', function () {
+  // a Copy button on each command block: it copies the command exactly, or selects it and says so
+  document.querySelectorAll('pre.cmd').forEach(function (pre) {
+    var code = pre.querySelector('code') || pre, timer;
+    var box = document.createElement('div'); box.className = 'cmd-box';
+    pre.parentNode.insertBefore(box, pre); box.appendChild(pre);
+    var b = document.createElement('button'); b.type = 'button'; b.className = 'copy';
+    var tick = document.createElement('span'); tick.className = 'tick'; tick.setAttribute('aria-hidden', 'true'); tick.textContent = '\u2713';
+    var word = document.createElement('span'); word.setAttribute('aria-live', 'polite');
+    var what = document.createElement('span'); what.className = 'vh'; what.textContent = ' ' + (pre.getAttribute('data-copy') || 'the command');
+    var say = function (text, hint, ok) {
+      word.textContent = text;
+      if (hint) { var h = document.createElement('span'); h.className = 'vh'; h.textContent = hint; word.appendChild(h); }
+      b.classList.toggle('done', ok);
+      clearTimeout(timer);
+      if (text !== 'Copy') timer = setTimeout(function () { say('Copy', '', false); }, ok ? 2000 : 6000);
+    };
+    var select = function () {
+      var r = document.createRange(); r.selectNodeContents(code);
+      var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) {}
+      if (ok) { sel.removeAllRanges(); say('Copied', '', true); }
+      else say('Selected', ': press Ctrl+C, or Command+C on a Mac, to copy it', false);
+    };
+    b.addEventListener('click', function () {
+      var text = code.textContent;
+      if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext) {
+        navigator.clipboard.writeText(text).then(function () { say('Copied', '', true); }, select);
+      } else select();
+    });
+    say('Copy', '', false);
+    b.appendChild(tick); b.appendChild(word); b.appendChild(what); box.appendChild(b);
+  });
+
+  try {
+    var still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    var player = document.getElementById('player');
+    var lines = player.querySelectorAll('.screen .ln');
+    var beats = player.querySelectorAll('.beats li');
+    var replay = player.querySelector('.replay');
+    var timers = [];
+
+    // the figures count up to their value; the final text is in the page from the start
+    var count = function (box) {
+      box.querySelectorAll('.n').forEach(function (n, k) {
+        var to = parseInt(n.textContent, 10);
+        n.style.minWidth = n.offsetWidth + 'px'; // layout width, without the transform of the entrance
+        var start = null, wait = 120 + k * 60, run = 900;
+        var step = function (t) {
+          if (start === null) start = t + wait;
+          var p = Math.min(1, Math.max(0, (t - start) / run));
+          n.textContent = Math.round(to * (1 - Math.pow(1 - p, 3)));
+          if (p < 1) requestAnimationFrame(step); else n.style.minWidth = '';
+        };
+        requestAnimationFrame(step);
+      });
+    };
+
+    var now = player.querySelector('.now'), nowText = now.querySelector('span');
+    var showBeat = function (b) {
+      beats.forEach(function (li) { if (+li.dataset.beat <= b) li.classList.add('on'); });
+      var li = beats[b - 1];
+      now.className = 'now' + (li.classList.contains('warn') ? ' warn' : '');
+      nowText.innerHTML = '<i>' + b + '/' + beats.length + '</i><b></b>';
+      nowText.querySelector('b').textContent = li.querySelector('b').textContent;
+      nowText.classList.remove('swap'); void nowText.offsetWidth; nowText.classList.add('swap');
+    };
+    var play = function () {
+      timers.forEach(clearTimeout); timers = [];
+      replay.hidden = true;
+      lines.forEach(function (l) { l.classList.remove('on'); });
+      beats.forEach(function (li) { li.classList.remove('on'); });
+      nowText.textContent = ''; now.className = 'now';
+      player.classList.remove('playing'); void player.offsetWidth; player.classList.add('playing');
+      var t = 250;
+      lines.forEach(function (l) {
+        var wait = +(l.dataset.wait || 0);
+        t += wait ? wait * 300 : 230;
+        timers.push(setTimeout(function () {
+          l.classList.add('on');
+          if (l.dataset.beat) showBeat(+l.dataset.beat);
+        }, t));
+      });
+      timers.push(setTimeout(function () { player.classList.remove('playing'); replay.hidden = false; }, t + 900));
+    };
+
+    if (still || !('IntersectionObserver' in window)) {
+      document.querySelectorAll('.reveal').forEach(function (el) { el.classList.add('in'); });
+      return;
+    }
+
+    var seen = new IntersectionObserver(function (entries) {
+      entries.forEach(function (e) {
+        if (!e.isIntersecting) return;
+        e.target.classList.add('in');
+        seen.unobserve(e.target);
+        if (e.target.classList.contains('figures')) count(e.target);
+      });
+    }, { rootMargin: '0px 0px -8% 0px', threshold: 0 });
+    document.querySelectorAll('.reveal').forEach(function (el) { seen.observe(el); });
+
+    player.classList.add('armed');
+    replay.addEventListener('click', play);
+    var once = new IntersectionObserver(function (entries) {
+      if (entries.some(function (e) { return e.isIntersecting; })) { once.disconnect(); play(); }
+    }, { threshold: 0.3 });
+    once.observe(player.querySelector('.screen'));
+  } catch (err) {
+    root.classList.remove('js');
   }
+  });
+})();
+</script>
+<style>
+
+/* Dark only: black and white, with one green close to the logo. Text on the green is black (about 7:1); the deeper
+   green is only paint inside strokes, never under letters; green as text or a thin line only on the black ground.
+   One red, only for the finding line in the played result and its stamp: about 6.5:1 on the card, black on it about 7:1. */
+:root {
+  color-scheme: dark;
+  --paper: #000000;
+  --sheet: #0d0d0d;
+  --sunk: #171717;
+  --ink: #ffffff;
+  --muted: #a6a6a6;
+  --rule: #333333;
+  --grid: #141414;
+  --accent: #19a88f;
+  --on-accent: #000000;
+  --accent-text: #19a88f;
+  --accent-deep: #00897b;
+  --brush-ink: #ffffff;
+  --bug: #ff5d5d;
+  --pad: clamp(1.25rem, 4vw, 2.5rem);
+  --mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
+  --ease: cubic-bezier(.2, .8, .2, 1);
+  --spring: cubic-bezier(.34, 1.45, .5, 1);
 }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
@@ -46,80 +163,253 @@ body {
   background: var(--paper);
   color: var(--ink);
   font: 400 1.0625rem/1.6 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  overflow-x: hidden;
 }
-a { color: var(--teal); text-underline-offset: 0.18em; }
-a:hover { text-decoration-thickness: 2px; }
-a:focus-visible { outline: 2px solid var(--teal); outline-offset: 3px; border-radius: 2px; }
+::selection { background: var(--accent); color: var(--on-accent); }
+a { color: var(--ink); text-decoration-thickness: 1.5px; text-underline-offset: 0.2em; }
+a:hover { background: var(--accent); color: var(--on-accent); text-decoration-color: var(--on-accent); }
+/* the focus ring: a green band between the ground and a ring of ink, so it shows on black and on green */
+a:focus-visible, button:focus-visible { outline: 2px solid transparent; box-shadow: 0 0 0 2px var(--paper), 0 0 0 6px var(--accent), 0 0 0 8px var(--ink); border-radius: 3px; }
 code, pre { font-family: var(--mono); }
-.skip { position: absolute; left: -999px; top: 0.5rem; background: var(--sheet); padding: 0.5rem 0.75rem; }
+.skip { position: absolute; left: -999px; top: 0.5rem; background: var(--accent); color: var(--on-accent); padding: 0.5rem 0.75rem; z-index: 2; }
 .skip:focus { left: 0.5rem; }
-.wrap { max-width: 72rem; margin-inline: auto; padding-inline: clamp(1.25rem, 4vw, 2.5rem); }
+.wrap { max-width: 72rem; margin-inline: auto; padding-inline: var(--pad); }
 
-.top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem 1.5rem; padding-block: 1.25rem; }
-.brand { display: flex; align-items: center; gap: 0.6rem; color: var(--ink); text-decoration: none; font-weight: 750; font-size: 1.2rem; letter-spacing: -0.01em; }
+/* on a phone: the name, the links under it; wider: all on one line */
+.top { display: grid; grid-template-columns: 1fr; align-items: center; gap: 0.75rem 1.5rem; padding-block: 1.25rem; position: relative; z-index: 1; }
+.top nav { grid-column: 1 / -1; grid-row: 2; }
+.brand { display: flex; align-items: center; gap: 0.6rem; color: var(--ink); text-decoration: none; font-weight: 850; font-size: 1.25rem; letter-spacing: -0.03em; }
+.brand:hover { background: none; color: var(--ink); }
 .brand img { width: 2rem; height: 2rem; display: block; }
 .top nav { display: flex; flex-wrap: wrap; gap: 0.25rem 1.4rem; font-size: 0.97rem; }
-.top nav a { color: var(--ink); text-decoration: none; }
-.top nav a:hover { text-decoration: underline; }
+.top nav a { text-decoration: none; padding-inline: 0.1em; }
 
-.hero { display: grid; gap: clamp(2.25rem, 5vw, 4rem); padding-block: clamp(2rem, 6vw, 4.5rem) clamp(3rem, 7vw, 5.5rem); }
+main { position: relative; z-index: 0; overflow-x: clip; }
+
+.hero { display: grid; column-gap: 4rem; padding-block: clamp(2.5rem, 7vw, 6rem) clamp(3.5rem, 8vw, 6.5rem); }
 .hero > *, .ways > * { min-width: 0; }
-.hero h1 { font-size: clamp(2.3rem, 1.4rem + 3.2vw, 3.4rem); line-height: 1.04; letter-spacing: -0.03em; font-weight: 800; margin: 0 0 1.4rem; text-wrap: balance; }
-.lede { font-size: 1.17rem; margin: 0; max-width: 34rem; }
-.get { margin-top: 2.2rem; max-width: 34rem; }
-.get h2 { font-size: 1rem; font-weight: 650; letter-spacing: 0; margin: 0 0 0.5rem; max-width: none; }
-.get p { margin: 0.6rem 0 0; color: var(--muted); font-size: 0.95rem; }
-.cmd { margin: 0; background: var(--sheet); border: 1px solid var(--rule); border-left: 3px solid var(--brand); border-radius: 6px; padding: 0.75rem 1rem; font-size: 0.88rem; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.hero h1 { font-size: clamp(2.5rem, 1.2rem + 4.4vw, 4.75rem); line-height: 0.98; letter-spacing: -0.045em; font-weight: 900; margin: 0 0 1.6rem; text-wrap: balance; }
+.hero h1 .mark { position: relative; white-space: nowrap; z-index: 0; }
+.hero h1 .mark svg { position: absolute; left: -0.06em; bottom: -0.1em; width: calc(100% + 0.16em); height: 0.34em; z-index: -1; }
 
-.run { margin: 0; background: var(--sheet); border: 1px solid var(--rule); border-radius: 10px; overflow: hidden; align-self: start; }
+/* ---------- paint: every stroke is drawn in the page (inline SVG), behind the text, and never under a ragged edge of text */
+svg.paint { display: block; pointer-events: none; overflow: visible; } /* a stroke is never cut by its box */
+/* by class, not by place: the swipe and the rule are drawn once in .defs and shown with <use> */
+svg .ink { fill: var(--brush-ink); }
+svg .ac { fill: var(--accent); }
+svg .ad { fill: var(--accent-deep); }
+svg .gap { fill: var(--paper); }
+.defs { position: absolute; width: 0; height: 0; overflow: hidden; }
+/* the hero: three strokes above the headline on a phone, beside it on a wide screen; they run dry inside the screen */
+.hero-art { width: calc(100% + var(--pad)); height: auto; aspect-ratio: 1800 / 880; margin: -0.25rem calc(-1 * var(--pad)) 1.4rem 0; }
+/* a painted rule where a section begins: loaded on the left, dry on the right, inside the screen */
+.rule { position: absolute; left: 0; top: -12px; width: 100%; height: 24px; }
+/* the swipe behind a few words, and the swash under the result card */
+/* the heading is the layer, so the paint lies under both of its lines of text */
+h2:has(.hl) { isolation: isolate; }
+.hl { position: relative; color: var(--on-accent); white-space: nowrap; padding-inline: 0.16em; }
+.hl .swipe { position: absolute; left: -0.3em; top: -0.16em; width: calc(100% + 1em); height: calc(100% + 0.5em); z-index: -1; }
+.card { position: relative; z-index: 0; isolation: isolate; }
+.card .swash { position: absolute; z-index: -1; right: -1rem; bottom: -1.7rem; width: 82%; height: 5.6rem; }
+/* the real-site figures sit on one slab of green paint, black on green; its ragged ends stay inside the screen */
+.slab { position: relative; z-index: 0; isolation: isolate; margin: 2.4rem calc(-1 * var(--pad)) 2rem; padding: 2.1rem max(calc(var(--pad) + 3rem), 18%) 2.2rem var(--pad); color: #000; --ink: #000; --rule: rgba(0, 0, 0, .3); }
+.slab > svg { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; }
+.slab > .slab-wide { display: none; } /* a phone has one stroke behind each row of figures; a wide screen one long stroke */
+.slab .figures { margin: 0; }
+.slab .figures dt .fig::after { background: #000; }
+.slab a { color: #000; }
+.lede { font-size: 1.2rem; margin: 0; max-width: 34rem; }
+.get { margin-top: 2.4rem; max-width: 34rem; }
+.get h2 { font-size: 1rem; font-weight: 750; letter-spacing: 0; margin: 0 0 0.55rem; max-width: none; }
+.get p { margin: 0.65rem 0 0; color: var(--muted); font-size: 0.95rem; }
+.cmd { margin: 0; background: var(--sheet); border: 1.5px solid var(--ink); border-radius: 4px; padding: 0.8rem 1rem; font-size: 0.88rem; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cmd-box { position: relative; }
+.cmd .nb { white-space: nowrap; }
+.cmd-box .cmd::before { content: ""; float: right; width: 5.3rem; height: 1.9rem; } /* room for the Copy button beside the first lines only */
+.copy { position: absolute; top: 4px; right: 4px; min-width: 5.6rem; min-height: 40px; padding: 0 0.7rem; display: inline-flex; align-items: center; justify-content: center; gap: 0.3rem; font: 600 0.85rem/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--ink); background: var(--paper); border: 1.5px solid var(--ink); border-radius: 4px; cursor: pointer; }
+.copy:hover { background: var(--accent); color: var(--on-accent); border-color: #000; }
+.copy.done { background: var(--accent); color: var(--on-accent); border-color: #000; }
+.copy .tick { display: none; font-weight: 800; }
+.copy.done .tick { display: inline; }
+.vh { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+
+/* a FastQA result: black, white, grey and one green mark on the lines that hide the failure */
+.run { margin: 0; background: var(--sheet); border: 2px solid var(--ink); border-radius: 6px; overflow: hidden; align-self: start; }
 .run figcaption { padding: 0.9rem 1.25rem 0; color: var(--muted); font-size: 0.9rem; }
-.result { margin: 0; padding: 0.9rem 1.25rem 1.1rem; font-size: 0.8rem; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
-.result .told, .result .hid { padding: 0.08em 0.3em; margin-inline: -0.3em; border-radius: 3px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
-.result .told { background: var(--told); }
-.result .hid { background: var(--hidden); }
-.key { list-style: none; margin: 0; padding: 0.95rem 1.25rem 1.1rem; border-top: 1px solid var(--rule); display: grid; gap: 0.55rem; font-size: 0.95rem; }
-.key li { display: grid; grid-template-columns: 0.9rem 1fr; gap: 0.7rem; align-items: baseline; }
-.key li::before { content: ""; width: 0.9rem; height: 0.9rem; border-radius: 3px; transform: translateY(0.12em); }
-.key .told::before { background: var(--told); box-shadow: inset 0 0 0 1px var(--teal); }
-.key .hid::before { background: var(--hidden); box-shadow: inset 0 0 0 1px var(--signal); }
+.run figcaption.after { padding: 0.85rem 1.25rem 1rem; border-top: 1.5px solid var(--ink); }
+.result { margin: 0; padding: 1rem 1.25rem 1.2rem; font-family: var(--mono); font-size: 0.8rem; line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
+.result code { font: inherit; }
+/* one box per line, so a line can arrive on its own; the newline after it ends the line, and a wrapped line hangs under its text */
+.result .ln { display: inline-block; width: 100%; vertical-align: top; padding-left: 2ch; text-indent: -2ch; }
+.result .ln.sub { padding-left: 4ch; text-indent: -4ch; }
+.result .dim { color: var(--muted); }
+.result .bug { color: var(--bug); font-weight: 700; } /* the finding: red text on the card, the only red on the page */
+.result .hid { background: var(--accent); color: var(--on-accent); padding: 0.1em 0.3em; margin-inline: -0.3em; border-radius: 2px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 
-section.part { border-top: 1px solid var(--rule); padding-block: clamp(3rem, 7vw, 5rem); }
-h2 { font-size: clamp(1.65rem, 1.2rem + 1.5vw, 2.35rem); line-height: 1.12; letter-spacing: -0.02em; font-weight: 780; margin: 0 0 1rem; max-width: 24ch; text-wrap: balance; }
-h3 { font-size: 1.1rem; line-height: 1.3; margin: 0 0 0.4rem; }
+section.part { position: relative; padding-block: clamp(3.5rem, 8vw, 6rem); }
+h2 { font-size: clamp(1.85rem, 1.2rem + 2.2vw, 3rem); line-height: 1.04; letter-spacing: -0.035em; font-weight: 900; margin: 0 0 1.1rem; max-width: 22ch; text-wrap: balance; }
+h3 { font-size: 1.1rem; line-height: 1.3; margin: 0 0 0.4rem; font-weight: 800; }
 .part > .wrap > p, .say { max-width: 40rem; margin: 0 0 1rem; }
 
-.hides { list-style: none; margin: 1.8rem 0 1.6rem; padding: 0; display: grid; column-gap: 3rem; }
-.hides li { display: grid; justify-items: start; gap: 0.2rem; padding-block: 0.85rem; border-bottom: 1px solid var(--rule); }
-.hides code { font-size: 0.78rem; color: var(--teal); white-space: nowrap; }
+/* the four stages of one call, joined by a line that draws itself */
+.stages { margin: 3rem 0 0; position: relative; max-width: 60rem; }
+.stages ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 1.1rem; }
+.stages li { display: grid; grid-template-columns: 2.1rem 1fr; gap: 0.2rem 0.9rem; align-items: baseline; position: relative; z-index: 1; }
+.stages b { font-size: 1.02rem; grid-column: 2; font-weight: 800; }
+.stages li > span:not(.no) { grid-column: 2; color: var(--muted); font-size: 0.93rem; line-height: 1.45; }
+.stages .no { grid-column: 1; grid-row: 1 / span 2; align-self: start; width: 2.1rem; height: 2.1rem; border-radius: 50%; display: grid; place-items: center; background: var(--accent); border: 2px solid var(--ink); color: var(--on-accent); font: 800 0.88rem/1 var(--mono); }
+.stages li:not(:last-child)::after { content: ""; position: absolute; left: calc(1.05rem - 1px); top: 2.25rem; bottom: -1.05rem; width: 2px; background: var(--ink); transform-origin: top center; }
 
-.chart { display: block; margin-top: 1.8rem; border-radius: 10px; }
-.chart img { display: block; width: 100%; height: auto; border-radius: 10px; border: 1px solid var(--rule); }
-.figures { margin: 1.8rem 0 1.6rem; display: grid; }
-.figures div { display: grid; grid-template-columns: auto 1fr; gap: 0.25rem 1.5rem; align-items: baseline; padding-block: 0.9rem; border-bottom: 1px solid var(--rule); }
-.figures dt { min-width: 3.75em; font-size: clamp(1.7rem, 1.3rem + 1.4vw, 2.3rem); font-weight: 800; letter-spacing: -0.03em; color: var(--teal); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* the centrepiece: a result that plays line by line */
+.player { margin: 2.4rem 0 0; display: grid; gap: 2rem; }
+.player .run { position: relative; }
+.bar-top { display: flex; align-items: center; gap: 0.75rem; padding: 0.55rem 0.7rem 0.55rem 1.25rem; background: var(--ink); color: var(--paper); font: 0.78rem/1.4 var(--mono); min-height: 2.9rem; }
+.bar-top .call { flex: 1; min-width: 0; }
+.replay { font: 700 0.8rem/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--on-accent); background: var(--accent); border: 1.5px solid var(--on-accent); border-radius: 999px; padding: 0.45rem 0.85rem; cursor: pointer; transition: transform .25s var(--spring); }
+.replay:hover { transform: translateY(-1px) rotate(-2deg); }
+.replay[hidden] { display: none; }
+.screen { position: relative; overflow: hidden; }
+.scan { position: absolute; inset: 0; pointer-events: none; opacity: 0; background: linear-gradient(180deg, transparent 0, rgba(25, 168, 143, .3) 2.5rem, transparent 5rem); background-repeat: no-repeat; }
+.now { display: none; }
+.now span { display: inline-flex; align-items: baseline; gap: 0.6rem; }
+.now i { font: 700 0.75rem/1 var(--mono); font-style: normal; color: var(--muted); }
+.now.warn b { background: var(--accent); color: var(--on-accent); padding: 0 0.3em; }
+.stamp { display: inline-block; text-indent: 0; padding: 0 0.35em; margin-inline: 0.1em; border-radius: 3px; border: 2px solid #000; background: var(--bug); color: #000; font-weight: 800; position: relative; }
+.stamp::after { content: ""; position: absolute; inset: -3px; border-radius: 4px; border: 3px solid var(--bug); opacity: 0; pointer-events: none; }
+.beats { list-style: none; margin: 0; padding: 0; display: grid; gap: 1rem; counter-reset: beat; align-content: start; }
+.beats li { counter-increment: beat; display: grid; grid-template-columns: 1.85rem 1fr; gap: 0.8rem; align-items: baseline; font-size: 0.98rem; transition: opacity .5s var(--ease); }
+.beats li::before { content: counter(beat); width: 1.85rem; height: 1.85rem; border-radius: 50%; display: grid; place-items: center; font: 800 0.8rem/1 var(--mono); color: var(--ink); border: 2px solid var(--ink); transform: translateY(0.3em); }
+.beats li.warn::before { background: var(--accent); color: var(--on-accent); border-color: var(--on-accent); }
+.beats li b { display: block; font-weight: 800; }
+.beats li span { color: var(--muted); font-size: 0.93rem; }
+
+.hides { list-style: none; margin: 3rem 0 1.8rem; padding: 0; display: grid; column-gap: 3rem; border-top: 1.5px solid var(--ink); }
+.hides li { display: grid; justify-items: start; gap: 0.2rem; padding-block: 0.9rem; border-bottom: 1px solid var(--rule); }
+.hides code { font-size: 0.78rem; color: var(--accent-text); font-weight: 700; white-space: nowrap; }
+.hides .codes { display: flex; flex-wrap: wrap; gap: 0.1rem 0.9rem; }
+.more-rules { margin: 2.6rem 0 2rem; }
+.more-rules > p { color: var(--muted); max-width: 64ch; margin: 0; }
+.hides.more { margin: 1.4rem 0 0; }
+
+.chart { display: block; margin-top: 2rem; border-radius: 6px; }
+.chart:hover { background: none; }
+.chart img { display: block; width: 100%; height: auto; border-radius: 6px; border: 1.5px solid var(--ink); transition: transform .35s var(--spring); }
+.chart:hover img { transform: translateY(-2px); }
+.figures { margin: 2rem 0 1.6rem; display: grid; border-top: 1.5px solid var(--ink); }
+.figures > div { display: grid; grid-template-columns: auto 1fr; gap: 0.25rem 1.5rem; align-items: baseline; padding-block: 1.1rem; border-bottom: 1px solid var(--rule); }
+.figures dt { min-width: 3.6em; font-size: clamp(2rem, 1.4rem + 1.9vw, 2.9rem); font-weight: 900; letter-spacing: -0.045em; color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; line-height: 1.1; }
+.figures dt .fig { position: relative; display: inline-block; }
+/* a green stroke under each figure, drawn when the figures arrive */
+.figures dt .fig::after { content: ""; position: absolute; left: 0; right: 0.04em; bottom: -0.1em; height: 0.14em; background: var(--accent); transform-origin: left center; }
+.figures dt .n { display: inline-block; text-align: right; }
 .figures dd { margin: 0; text-wrap: pretty; }
+.bench-sub { margin-top: clamp(3rem, 7vw, 4.5rem); padding-top: clamp(2rem, 4vw, 2.75rem); border-top: 1.5px dashed var(--ink); }
+.bench-sub h3 { font-size: clamp(1.35rem, 1rem + 1.1vw, 1.8rem); letter-spacing: -0.03em; font-weight: 900; margin-bottom: 0.8rem; }
+.bench-sub > p { max-width: 40rem; margin: 0 0 1rem; }
 .small { color: var(--muted); font-size: 0.93rem; max-width: 40rem; }
 
-.ways { display: grid; gap: 2rem; margin-top: 1.8rem; max-width: 46rem; }
+.ways { display: grid; gap: 2.2rem; margin-top: 2rem; max-width: 46rem; }
 .ways p { margin: 0 0 0.7rem; color: var(--muted); font-size: 0.97rem; }
-.ways + .small { margin-top: 1.75rem; }
+.part .ways + p.small { margin-top: 1.75rem; }
 
-footer { border-top: 1px solid var(--rule); padding-block: 2.5rem 3rem; color: var(--muted); font-size: 0.95rem; }
+footer { position: relative; padding-block: 2.5rem 3rem; color: var(--muted); font-size: 0.95rem; }
 footer p { margin: 0 0 0.9rem; max-width: 42rem; }
+footer a { color: var(--ink); }
 footer ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.4rem 1.4rem; }
 
 @media (min-width: 46rem) {
+  .top { grid-template-columns: auto 1fr; }
+  .slab { padding-right: calc(var(--pad) + 4rem); } /* the dividers stop on solid paint, before the dry end */
+  .slab > .slab-narrow { display: none; }
+  .slab > .slab-wide { display: block; }
+  .top nav { grid-column: 2; grid-row: 1; justify-self: end; }
   .hides { grid-template-columns: 1fr 1fr; }
   .hides li { grid-template-columns: minmax(0, 1fr) auto; column-gap: 1rem; align-items: baseline; }
+  .hides.more li { grid-template-columns: minmax(0, 1fr); } /* several codes: they go under the words */
   .figures { grid-template-columns: 1fr 1fr; column-gap: 3rem; }
+  .figures.three { grid-template-columns: 1fr 1fr 1fr; }
+  .figures.three > div { grid-template-columns: 1fr; }
+  .stages ol { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1.5rem; }
+  .stages li { grid-template-columns: 1fr; gap: 0.15rem; }
+  .stages b, .stages li > span:not(.no) { grid-column: 1; }
+  .stages .no { grid-row: auto; margin-bottom: 0.65rem; }
+  .stages li:not(:last-child)::after { left: 2.5rem; right: -1.1rem; top: calc(1.05rem - 1px); bottom: auto; width: auto; height: 2px; transform-origin: left center; }
+}
+@media (min-width: 46rem) and (prefers-reduced-motion: no-preference) {
+  .js .stages li::after { transform: scaleX(0); }
+  .js .stages.in li::after { animation-name: grow-x; transform: none; }
 }
 @media (min-width: 62rem) {
-  .hero { grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); align-items: start; }
+  .hero { grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr); column-gap: 3rem; align-items: start; }
+  .hero > :not(.hero-art) { grid-column: 1; }
+  .hero h1 { font-size: clamp(2.5rem, 1rem + 3.6vw, 4.2rem); margin-bottom: 1.8rem; }
+  .hero-art { grid-column: 2; grid-row: 1 / span 3; align-self: center; height: auto; max-height: 30rem; --bleed: calc(var(--pad) + max(0px, (100vw - 72rem) / 2)); margin: 0 calc(-1 * var(--bleed)) 0 0; width: calc(100% + var(--bleed)); }
+  .slab { margin-inline: -2.5rem; padding: 2.4rem 10rem 2.5rem 2.5rem; }
+  .player { grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 3rem; align-items: start; }
+  .beats { padding-top: 3.4rem; }
+}
+
+/* ---------- motion. Without JavaScript, or with reduced motion, none of this applies and everything is shown. ---------- */
+@keyframes rise { from { opacity: 0; transform: translateY(16px) scale(.985); } to { opacity: 1; transform: none; } }
+@keyframes stamp { 0% { opacity: 0; transform: scale(1.9) rotate(-10deg); } 100% { opacity: 1; transform: none; } }
+@keyframes ring { 0% { opacity: .9; transform: scale(1); } 100% { opacity: 0; transform: scale(1.35, 1.9); } }
+@keyframes scan { 0% { opacity: 1; transform: translateY(-5rem); } 85% { opacity: 1; } 100% { opacity: 0; transform: translateY(100%); } }
+@keyframes paint {
+  from { -webkit-mask: linear-gradient(90deg, #000 40%, transparent 60%) 100% 0 / 300% 100% no-repeat; mask: linear-gradient(90deg, #000 40%, transparent 60%) 100% 0 / 300% 100% no-repeat; }
+  to { -webkit-mask: linear-gradient(90deg, #000 40%, transparent 60%) 0 0 / 300% 100% no-repeat; mask: linear-gradient(90deg, #000 40%, transparent 60%) 0 0 / 300% 100% no-repeat; }
+}
+@keyframes nudge { from { transform: translateX(-14px); } to { transform: none; } }
+@keyframes grow-y { from { transform: scaleY(0); } }
+@keyframes grow-x { from { transform: scaleX(0); } }
+@keyframes flip { from { opacity: 0; transform: translateY(-0.35em) scale(1.25); } to { opacity: 1; transform: none; } }
+@keyframes pop { from { opacity: 0; transform: scale(.4); } to { opacity: 1; transform: none; } }
+
+@media (prefers-reduced-motion: no-preference) {
+  .copy.done .tick { animation: pop .35s var(--spring) both; }
+  /* entrances: a block rises once when it first comes into view; --d staggers the parts of one block */
+  .js .rv { opacity: 0; }
+  .js .in .rv, .js .rv.in { animation: rise .8s var(--ease) both; animation-delay: calc(var(--d, 0) * 90ms + 40ms); }
+
+  /* a stroke paints in once with a soft leading edge; before that it is masked out, after it nothing is masked */
+  .js .paint-in { -webkit-mask: linear-gradient(90deg, #000 40%, transparent 60%) 100% 0 / 300% 100% no-repeat; mask: linear-gradient(90deg, #000 40%, transparent 60%) 100% 0 / 300% 100% no-repeat; }
+  .js .in .paint-in, .js .paint-in.in { -webkit-mask: none; mask: none; animation: paint var(--pt, .7s) var(--pd, 0s) cubic-bezier(.3, .7, .3, 1) backwards, nudge calc(var(--pt, .7s) + .2s) var(--pd, 0s) var(--spring) both; }
+  .js .hero-art { --pt: 1.3s; --pd: .2s; }
+  .js .mark svg { --pt: .55s; --pd: .7s; }
+  .js .hl .swipe { --pt: .5s; --pd: .15s; }
+  .js .card .swash { --pt: .8s; --pd: .3s; }
+
+  .js .stages li::after { transform: scaleY(0); }
+  .js .stages.in li::after { animation: grow-y .5s var(--ease) both; animation-delay: calc(var(--i) * 280ms + 420ms); transform: none; }
+  .js .stages .no { opacity: 0; }
+  .js .stages.in .no { animation: pop .6s var(--spring) both; animation-delay: calc(var(--i) * 280ms + 200ms); }
+  .js .stages b, .js .stages li > span:not(.no) { opacity: 0; }
+  .js .stages.in b, .js .stages.in li > span:not(.no) { animation: rise .6s var(--ease) both; animation-delay: calc(var(--i) * 280ms + 320ms); }
+
+  .js .player.armed .screen .ln { opacity: 0; transform: translateX(-8px); transition: opacity .4s var(--ease), transform .45s var(--ease); }
+  .js .player.armed .screen .ln.on { opacity: 1; transform: none; }
+  .js .player.armed .stamp { opacity: 0; }
+  .js .player.armed .ln.on .stamp { animation: stamp .55s .15s var(--spring) both; }
+  .js .player.armed .ln.on .stamp::after { animation: ring 1.1s .7s var(--ease) 2; }
+  .js .player.playing .scan { animation: scan 2.4s var(--ease) both; }
+  .js .player.armed .now { display: block; min-height: 2.6rem; padding: 0.65rem 1.25rem; margin: 0; border-bottom: 1.5px solid var(--ink); font-size: 0.92rem; }
+  .js .player.armed .now span.swap { animation: rise .45s var(--ease) both; }
+  @media (min-width: 62rem) { .js .player.armed .now { display: none; } }
+  .js .player.armed .beats li { opacity: .35; }
+  .js .player.armed .beats li.on { opacity: 1; }
+
+  .js .figures dt { opacity: 0; }
+  .js .figures.in dt { animation: flip .7s var(--spring) both; animation-delay: calc(var(--i, 0) * 110ms + 80ms); }
+  .js .figures dt .fig::after { transform: scaleX(0); }
+  .js .figures.in dt .fig::after { animation: grow-x .9s var(--ease) both; animation-delay: calc(var(--i, 0) * 110ms + 450ms); transform: none; }
 }
 </style>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
+<svg class="defs" aria-hidden="true" focusable="false">
+  <g id="swipe-g"><path class="ac" style="fill:var(--accent)" d="M15.5 8.5l5 0l4.5-1l5-1l5-1l5 1l4.5 0l5 0l5 0l5 0l5.5 0.5l5-0.5l5 0l5-0.5l5 1.5l5.5-1.5l5 0l5-0.5l5.5 0.5l5 0l5.5-0.5l5 0.5l5.5 0.5l5 0l5.5 0l5 0l5.5 0.5l5 0.5l5.5 1.5l5.5-1.5l5 0l5.5 0.5l5.5 0l5-0.5l5.5 0.5l5-0.5l5.5 0.5l5.5 0l5 0l5.5 0.5l5.5 0l5 0l5.5 0l5 0.5l5.5 0l5-0.5l5.5 0.5l5 0l5.5 0l5-0.5l5.5 0l1.5 2.5l-1 2.5l2 2l-2.5 2.5l-2 2.5l0 2.5l5 2.5l-5 2.5l3.5 2.5l-5 2.5l2.5 2.5l-0.5 2.5l3 2l-2 3l-1 2l5 2.5l-3.5 2.5l1 2l-5.5 0l-5 0l-5.5 0.5l-5.5 1l-5 0.5l-5.5-0.5l-5.5 0l-5 0.5l-5.5 0l-5.5 0.5l-5-0.5l-5.5-0.5l-5.5 0l-5.5 1l-5 0l-5.5 0.5l-5.5 0.5l-5.5-0.5l-5 0.5l-5.5 0.5l-5.5 0l-5 0.5l-5.5-1l-5 0l-5.5 0.5l-5.5 0l-5-1l-5.5 1l-5 0l-5.5-0.5l-5 0.5l-5 0.5l-5.5 0l-5 0.5l-5 0l-5-0.5l-5.5 1l-5-0.5l-5-0.5l-5 0l-5-0.5l-5-0.5l-5 1l-4.5 0.5l-5 0l-5 0l-4.5-0.5l-5-0.5l-4.5 0l-5-0.5l-1.5-1l-1.5-0.5l-1-4.5l-1-4l-1-4l-0.5-5l-0.5-4.5l0.5-4.5l-1-6l2-2l0.5-3.5l1.5-2.5l1-2.5zM261.5 8.5l4.5 0l5 0.5l4.5 0l5-0.5l4.5 0l5 0l-5 1l-4.5 1l-5 1l-4.5 0l-4.5 0.5l-5 0zM267.5 12l4 0l3.5 0l4-0.5l3.5 0l4 0l3.5 0l-3.5 0.5l-4 0.5l-3.5 1l-4 0.5l-3.5 0.5l-4 0zM263 13.5l4.5 0l5 0.5l4.5 0l4.5 0l5 0l4.5-0.5l-4.5 1l-5 1l-4.5 1l-4.5 0.5l-4.5 0l-5 0.5zM260.5 16.5l4.5 0l4.5 0l4.5 0.5l4.5 0l4 0l4.5 0l-4.5 1l-4 1l-4.5 0.5l-4.5 0.5l-4.5 0l-4.5 0.5zM266 18.5l4 0l3.5 0.5l3.5 0l3.5 0l3.5 0.5l3.5 0l-3.5 1l-3.5 0.5l-3.5 0.5l-3.5 0.5l-3.5 0.5l-3.5 0zM269 22.5l3 0l2.5 0l3 0l3 0.5l3 0l3 0.5l-3 0.5l-3 0.5l-3 0.5l-2.5 0.5l-3 0l-3 0zM268 24.5l3 0l3 0.5l3.5 0l3 0.5l3 0.5l3 0.5l-3 0.5l-3 1l-3 0.5l-3.5 0.5l-3 0.5l-3 0zM262.5 28l4.5 0l4.5 0.5l4.5 0l4.5 0l4.5 0l4.5 0.5l-4.5 0.5l-4.5 0.5l-4.5 0l-4.5 0.5l-4.5 0.5l-4.5 0zM262 31l5 0l5 0.5l5 0l4.5 0l5 0.5l5 0l-5 0.5l-5 0.5l-4.5 0.5l-5 0.5l-5 0l-5 0.5zM269.5 33.5l3.5 0l3 0l3 0.5l3 0l3 0.5l3 0.5l-3 0.5l-3 0l-3 0.5l-3 0.5l-3 0l-3 0.5zM262 36l3.5 0l3.5 0l4 0l3.5 0.5l3.5 0.5l4 0l-3.5 0.5l-4 0.5l-3.5 0l-3.5 0.5l-4 0.5l-3.5 0zM269.5 39.5l3 0l2.5 0l2.5 0l3 0.5l2.5 0l2.5 0.5l-2.5 0.5l-2.5 0l-3 0l-2.5 0.5l-2.5 0l-3 0zM269 41l2.5 0l3 0l3 0.5l2.5 0.5l3 0.5l3 1l-3 0l-3 0.5l-2.5 0.5l-3 0.5l-3 0l-2.5 0.5zM268 43l2.5 0l2.5 0l2.5 0l2.5 0.5l2.5 0.5l2.5 0.5l-2.5 0.5l-2 0l-2.5 0.5l-2.5 0l-2.5 0.5l-2.5 0zM261.5 45.5l4 0l3.5 0.5l4 0l3.5 0.5l4 0.5l3.5 1l-3.5 0.5l-4 0.5l-3.5 0.5l-4 0.5l-3.5 0l-4 0.5zM268.5 48l2.5 0l2 0.5l2.5 0l2 0.5l2.5 1l2 0.5l-2 0.5l-2.5 0.5l-2 0l-2.5 0.5l-2 0.5l-2.5 0zM270 48l1 0l1 0l1 0l1 0.5l1.5 0l1 0l1 0l1 0.5l1 0l1 0l1.5 0.5l1 0l1 0.5l1 0l1 0.5l1 0.5l-1-0.5l-1 0l-1-0.5l-1 0l-1 0l-1.5-0.5l-1 0l-1 0l-1 0l-1-0.5l-1 0l-1 0l-1.5 0l-1 0l-1 0l-1 0z"/></g>
+  <g id="rule-g"><path class="ink" style="fill:var(--brush-ink)" d="M28 11l11-0.5l11-1l10.5-0.5l11 0l11 0l11 0l11 0l11 0l11 0l11 0l11 0l11-0.5l11 0l11.5 0l11 0l11 0l11 0l11 0l11.5 0l11 0l11 0l11 0l11.5 0l11 0l11.5 0l11 0l11 0l11.5 0l11 0l11.5 0l11 0l11.5 0l11 0l11.5 0l11 0l11.5 0.5l11 0l11.5 0l11 0l11.5 0l11 0l11.5 0l11.5 0l11 0l11.5 0l11 0l11.5 0l11.5 0l11 0l11.5 0l11.5 0.5l11 0l11.5 0l11.5 0l11 0l11.5 0l11 0l11.5 0l11.5 0l11 0l11.5 0.5l11.5 0l11 0l11.5 0l11.5 0l11 0l11.5 0l11 0l11.5 0l11.5 0.5l11 0l11.5 0l11 0l11.5 0l11 0l11.5 0l11 0l11.5 0l11 0l11.5 0l-64.5 0l-40 0.5l36 0l-0.5 0.5l-29 0l107.5 0l-87 0.5l73 0l-103.5 0.5l78.5 0l-46 0.5l75.5 0l-31 0l-56.5 0.5l92 0l-119.5 0.5l17 0l98 0l-11.5 0l-11 0l-11.5 0l-11 0l-11.5 0l-11 0.5l-11.5 0l-11 0l-11.5 0l-11 0l-11.5 0l-11.5 0.5l-11 0l-11.5 0l-11 0l-11.5 0l-11.5 0l-11 0l-11.5 0l-11.5 0l-11 0l-11.5 0l-11.5 0.5l-11 0l-11.5 0l-11 0l-11.5 0l-11.5 0l-11 0l-11.5 0l-11.5 0l-11 0l-11.5 0l-11.5 0l-11 0l-11.5 0l-11 0.5l-11.5-0.5l-11.5 0.5l-11 0l-11.5 0l-11 0l-11.5 0l-11 0l-11.5 0l-11 0l-11.5 0l-11 0l-11.5 0l-11 0l-11.5 0l-11 0l-11.5 0l-11 0l-11 0l-11.5 0l-11 0l-11.5 0l-11 0l-11 0l-11 0l-11.5 0l-11 0l-11 0l-11 0l-11 0l-11.5 0l-11 0l-11 0.5l-11 0l-11 0l-11 0l-11 0l-11 0l-11 0l-11 0l-11 0l-10.5-0.5l-11-0.5l-11 0l-0.5-0.5l-0.5 0l0-0.5l-0.5-0.5l-0.5-0.5l0-0.5l0.5-0.5l-0.5-0.5l0.5-0.5l0-0.5l0.5 0.5l0.5-0.5zM679.5 9.5l28.5 0.5l29 0l28.5 0l28.5 0.5l28.5 0l29 0l28.5 0l28.5 0l28.5 0.5l28 0l28.5 0l28.5-0.5l-28.5 0.5l-28.5 0l-28 0l-28.5 0l-28.5 0l-28.5 0l-29 0l-28.5 0l-28.5 0l-28.5 0l-29 0l-28.5 0zM738.5 10.5l28 0l28 0l28 0.5l28 0l28 0l27.5 0l28 0l28 0l27.5 0l28 0l27.5 0l-27.5 0l-28 0l-27.5 0l-28 0.5l-28 0l-27.5 0l-28 0l-28 0l-28 0l-28 0l-28 0zM725 11l29 0l28.5 0.5l29 0l29 0l28.5 0l29 0l28.5 0l29 0l28.5 0l28.5 0l28.5 0l-28.5 0l-28.5 0l-28.5 0l-29 0.5l-28.5 0l-29 0l-28.5 0l-29 0l-29 0l-28.5 0l-29 0zM707.5 11.5l28 0l27.5 0l28 0.5l27.5 0l27.5 0l28 0l27.5 0l27.5 0l27.5 0l27.5-0.5l-27.5 0.5l-27.5 0l-27.5 0l-27.5 0l-28 0l-27.5 0l-27.5 0l-28 0l-27.5 0l-28 0zM824 12l30.5 0l30.5 0l30.5 0l30.5 0l30.5 0l30 0l30.5 0l-30.5 0l-30 0.5l-30.5 0l-30.5 0l-30.5 0.5l-30.5 0l-30.5 0zM719.5 13l30.5 0l30.5 0l30.5 0l30 0l30.5 0l30 0l30.5 0l30 0l30-0.5l30 0l-30 0l-30 0.5l-30 0l-30.5 0l-30 0.5l-30.5 0l-30 0l-30.5 0l-30.5 0l-30.5 0.5zM677 14l30-0.5l30 0l29.5 0l30 0l30 0l29.5 0l30 0l29.5-0.5l30 0l29.5 0l29.5 0l-29.5 0l-29.5 0.5l-30 0l-29.5 0l-30 0l-29.5 0.5l-30 0l-30 0l-29.5 0l-30 0.5l-30 0zM725 14l29.5 0l30 0l29.5 0l29.5 0l29.5-0.5l29.5 0l29.5 0l29.5 0l29.5 0l29.5-0.5l29 0l-29 0l-29.5 0.5l-29.5 0l-29.5 0l-29.5 0.5l-29.5 0l-29.5 0l-29.5 0.5l-29.5 0l-30 0l-29.5 0.5zM876.5 10.5l20 0l20 0l20.5 0l20 0l20 0l20 0l20 0l20 0l20 0l20 0l20 0l20-0.5l19.5 0l20 0l19.5-0.5l20 0l-20 0l-19.5 0.5l-20 0l-19.5 0l-20 0.5l-20 0l-20 0l-20 0l-20 0l-20 0l-20 0l-20 0.5l-20 0l-20.5 0l-20 0l-20 0z"/></g>
+</svg>
 <header class="wrap top">
   <a class="brand" href="./"><img src="logo.svg" alt="" width="32" height="32">FastQA</a>
   <nav aria-label="Main">
@@ -131,96 +421,157 @@ footer ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: w
 </header>
 
 <main id="main">
-<div class="wrap hero">
-  <div>
-    <h1>Give your AI agent a QA mindset, not just browser control.</h1>
-    <p class="lede">FastQA is a QA layer for your AI agent's browser tests, built on Playwright. While your agent's steps run, it watches the network, the console and the page, and tells the agent what passed, what looks wrong and what is safe to check next.</p>
-    <div class="get">
-      <h2>Add it to Claude Code</h2>
-      <pre class="cmd"><code>/plugin install fastqa --marketplace VnKk8/FastQA-MCP</code></pre>
-      <p>Needs Node.js 20+ and Chrome or Edge. <a href="#install">Other clients</a></p>
-    </div>
+<div class="wrap hero reveal">
+  <svg class="paint hero-art paint-in" viewBox="0 0 1800 880" preserveAspectRatio="xMinYMid meet" aria-hidden="true" focusable="false"><defs><linearGradient id="hero-fade" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="1800" y2="0"><stop offset=".78" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient><mask id="hero-mask" maskUnits="userSpaceOnUse" x="-100" y="-100" width="2000" height="1080"><rect x="-100" y="-100" width="2000" height="1080" fill="url(#hero-fade)"/></mask></defs><g mask="url(#hero-mask)"><path class="ink" d="M392 267l7-1l7-3l7-2l6-3l7-3l7-2l6-4l7-3l7-3l6-2l7-3l7-3l6-2l7-3l7-2l6-3l7-2l7-2l6-3l7-2l7-2l7-1l6-1l7-1l7 0l7-2l7 0l6 0l7-2l7 0l7-1l6-2l7-1l7-1l6-1l7-2l7 0l6-1l7-1l7-1l6 0l7-1l7 0l6-1l7-1l6 0l7 1l6-2l7-1l6-2l7-1l7 2l6 0l7-3l6 0l7 0l6 0l7-1l6 1l6-1l7 0l6 0l7-1l6 0l7-1l6 0l6-1l7 1l6 0l6 0l7 0l6 2l7-2l6 1l6 1l6-1l7 0l6 0l6 0l7-1l6 1l6 0l6-1l7 1l6 0l6 0l6 0l6 0l7 1l6 0l6 0l6 0l6 0l6 0l7-1l6 0l6 2l6-1l6-1l6 2l6-1l6 0l7 0l6 0l6 1l6 0l6 0l6 0l6 0l6 0l-38 5l-9 5l-30 5l61 6l-70 5l51 5l-48 6l24 5l-43 6l42 4l12 5l-7 6l-52 7l97 1l-7 5l-71 10l-20 7l110-5l-6 1l-6 0l-6 1l-6 0l-6 2l-6 0l-6 1l-6 0l-6 1l-6 0l-6 1l-7 0l-6 0l-6 0l-6 1l-6 0l-6-1l-6 3l-6 1l-6-1l-6 2l-6 1l-7 0l-6 0l-6 1l-6 0l-6 1l-6 0l-6 0l-7 1l-6 1l-6 0l-6-1l-6 3l-6 0l-6 1l-7 1l-6 0l-6 0l-6 1l-6 0l-6 0l-7 1l-6 1l-6 0l-6 0l-6 1l-7 0l-6 2l-6 0l-6 1l-6 0l-7 1l-6 0l-6 0l-7 1l-6 0l-6 1l-6 0l-7 1l-6 1l-6 1l-6 0l-7 1l-6 0l-6 1l-7 1l-6-1l-6 1l-7 0l-6 1l-6 1l-7 0l-6 1l-7 0l-6 1l-6 2l-7 1l-6-1l-7 2l-6-1l-6 3l-7 0l-6 0l-7 1l-6 1l-7 1l-6 1l-7 1l-6 1l-7 1l-7 0l-6 1l-7 0l-7-1l-7 0l-7-1l-6 0l-7 0l-7-2l-7 1l-7 0l-7 0l-7 1l-7 1l-7 0l-7 1l-6 1l-7 1l-7 1l-4-5l-2 3l-4-4l-3-6l-2-6l-2-6l-4-6l1-7l-2-7l0-6l0-7l3-2l1-4zM890 184l29 0l29 1l29 0l29 1l28 1l29 1l28 1l28 1l28 0l28 1l-28 0l-28 0l-28 0l-28-1l-29 0l-28-1l-29 0l-29 0l-29 0l-29 0zM956 187l29 1l28 1l29 1l28 1l28 1l28 1l27 0l28 1l28 0l-28 1l-27 0l-28 0l-28 1l-28-1l-28 0l-28 0l-29 0l-28 0zM959 193l29 0l29 1l29 1l28 1l29 1l28 1l28 1l-28 0l-28 1l-29 0l-28 0l-29 0l-29 1l-29 0zM888 198l28-1l28 0l27 1l28 0l28 1l27 0l27 1l27 0l27 1l27 0l27 0l27 0l26 0l-26 0l-27 1l-27 0l-27 1l-27 0l-27 0l-27 0l-27 0l-28 0l-27 0l-28 0l-28 1l-28 0zM993 201l27 0l27 0l27 1l27 0l27 0l26 1l27 0l26 0l27-1l26 0l26 0l27-1l26-1l26-2l-26 2l-26 2l-26 1l-27 1l-26 1l-26 1l-27 0l-26 1l-27 0l-27 0l-27 0l-27 0l-27 0l-27 1zM935 206l28 0l27 0l28 0l28 0l27 1l28 0l27 0l27 0l27 0l27 0l27 0l26-1l27-1l-27 2l-26 1l-27 0l-27 1l-27 1l-27 0l-27 1l-28 0l-27 0l-28 0l-27 0l-28 0l-28 1zM954 210l28 0l27 0l28 0l27 0l28 0l27 0l27 0l27 0l27 0l26 0l27-1l27 0l26-1l-26 1l-27 2l-27 1l-26 1l-27 0l-27 1l-27 1l-27 0l-28 0l-27 1l-27 0l-28 0l-28 1zM859 218l28-1l28 0l28-1l28 0l27 0l28 0l27 0l27 0l28 0l27 0l27 0l26 0l-26 0l-27 1l-27 1l-28 0l-27 1l-27 0l-28 1l-27 0l-28 1l-28 1l-28 1l-28 1zM895 221l29-1l28-1l29 0l28 0l29 0l28 0l28 0l28-1l28 0l28 0l27-1l28 0l27-1l-27 1l-28 1l-27 1l-28 1l-28 1l-28 0l-28 1l-28 0l-29 1l-28 0l-29 1l-28 1l-29 1zM952 224l27-1l28 0l27-1l27 0l27 0l27 0l27-1l27 0l27 0l27-1l26-1l27-1l27-1l26-2l26-1l27-2l26-3l-26 3l-27 2l-26 3l-26 2l-27 1l-26 2l-27 1l-27 1l-27 1l-26 1l-27 1l-27 1l-28 0l-27 1l-27 1l-28 0l-27 1zM933 229l27-1l27 0l27 0l27-1l27 0l27 0l27-1l26 0l27 0l26-1l27-1l-27 2l-26 1l-27 1l-26 1l-27 1l-27 1l-26 1l-27 0l-27 1l-28 1l-27 1zM984 233l28-1l27-1l28 0l27-1l28 0l27-1l27 0l27-1l27-1l27-1l27-1l-27 1l-27 2l-27 1l-27 1l-27 2l-27 1l-28 0l-27 1l-28 1l-27 1l-28 1zM944 237l28-1l29-1l28 0l28-1l28-1l28 0l28-1l28-1l28-1l27-1l28-1l27-1l28-2l27-2l28-2l27-2l-27 2l-28 3l-27 2l-27 2l-28 2l-28 1l-27 1l-28 2l-28 1l-28 1l-28 1l-28 1l-28 1l-28 1l-28 1l-29 1zM1003 239l28-1l29-1l29 0l28-1l29-1l28-1l28-1l28-1l28-1l28-2l28-2l28-2l28-2l28-3l28-3l-28 4l-28 2l-27 3l-28 2l-28 3l-28 2l-29 1l-28 2l-28 1l-28 1l-29 2l-28 1l-29 1l-29 1l-28 1zM1002 242l29-1l29-1l30 0l29-1l29-1l29-1l29-1l29-1l29-1l-29 2l-29 1l-29 2l-29 2l-29 1l-29 1l-29 2l-30 1l-29 1zM1007 246l28-1l27-1l28-1l28-1l28-1l27-1l28-1l27-1l27-2l28-1l27-2l27-2l27-2l28-3l27-3l-27 4l-28 3l-27 2l-27 3l-27 2l-28 2l-27 2l-27 2l-28 1l-27 2l-28 1l-28 2l-27 1l-28 1l-28 2zM1014 252l27-1l27-2l27-1l27-1l27-1l27-1l27-1l27-2l26-2l27-1l27-2l26-3l27-2l27-3l26-3l27-3l26-3l27-4l-27 4l-26 4l-27 3l-26 3l-27 3l-27 3l-26 2l-27 2l-27 2l-26 2l-27 2l-27 1l-27 2l-27 1l-27 1l-27 2l-27 1l-27 1zM947 258l29-2l28-1l28-1l29-1l28-1l28-1l28-1l28-1l28-2l27-1l28-1l-28 2l-27 2l-28 2l-28 2l-28 1l-28 2l-28 2l-29 2l-28 2l-28 1l-29 2zM1014 259l29-2l28-1l28-2l28-1l28-1l28-2l28-1l28-2l28-2l28-2l28-2l27-3l28-3l28-3l27-3l28-3l-28 3l-27 4l-28 3l-28 3l-27 3l-28 2l-28 3l-28 2l-28 2l-27 2l-28 1l-29 2l-28 2l-28 1l-28 2l-28 2zM972 263l27-2l27-1l27-1l27-2l27-1l27-1l27-2l26-1l27-1l27-2l26-2l27-2l26-2l27-2l26-2l-26 2l-27 3l-26 3l-27 2l-26 2l-27 3l-27 2l-26 1l-27 2l-27 2l-27 2l-27 1l-27 2l-27 2l-27 2zM882 273l28-2l28-1l28-2l28-1l28-2l28-1l27-2l28-1l28-2l27-1l28-2l27-1l28-2l27-2l27-2l28-2l-28 3l-27 2l-27 3l-28 2l-27 2l-28 2l-27 2l-28 2l-27 2l-28 2l-28 2l-28 2l-28 2l-28 2l-28 2l-28 2zM985 272l27-1l27-2l28-2l27-2l27-1l27-2l27-1l27-2l27-2l27-2l27-2l27-2l27-3l26-3l27-2l27-4l27-3l27-3l26-4l-26 4l-27 4l-27 3l-27 4l-27 3l-26 3l-27 3l-27 2l-27 3l-27 2l-27 2l-27 2l-27 2l-27 2l-27 2l-27 2l-28 2l-27 2l-27 2zM901 281l27-2l28-2l28-2l28-1l27-2l28-2l27-2l28-1l27-2l27-2l27-1l28-2l27-2l27-3l27-2l27-3l27-3l27-3l-27 4l-27 3l-27 3l-27 3l-27 2l-27 3l-27 2l-28 2l-27 2l-27 2l-28 2l-27 2l-28 2l-27 2l-28 2l-28 2l-27 3l-28 2zM952 281l28-2l28-2l29-2l28-2l28-2l28-1l28-2l28-2l28-2l28-2l28-2l28-2l27-3l-27 3l-28 3l-28 3l-28 3l-28 2l-28 2l-28 2l-28 3l-28 2l-28 2l-28 3l-29 2l-28 2zM1077 185l26 1l26 1l26 0l26 1l25 0l26 0l26 0l25-1l26 0l25-1l25-2l26-2l25-2l25-2l25-4l25-3l-25 3l-25 4l-25 3l-25 2l-26 2l-25 1l-25 1l-26 1l-25 1l-26 0l-25 0l-26 0l-26 0l-26-1l-26 0l-26-1zM1057 273l27-2l28-2l27-2l28-2l27-2l28-2l27-2l28-2l27-3l27-2l27-3l28-3l27-3l27-3l27-4l28-4l-28 4l-27 4l-27 3l-27 3l-28 3l-27 3l-27 3l-27 2l-28 3l-27 2l-28 2l-27 2l-28 2l-27 2l-28 2l-27 2zM1074 277l29-2l28-2l29-2l29-2l29-2l28-3l29-2l28-3l29-3l28-3l29-3l28-4l29-3l29-4l28-4l29-4l-29 4l-28 4l-29 4l-28 4l-29 3l-29 3l-28 4l-29 3l-28 2l-29 3l-28 3l-29 2l-29 2l-29 3l-28 2l-29 2zM703 305l15-1l14-2l15-1l14-1l15-2l14-1l15 0l14-1l15-1l14-1l-14 2l-15 1l-14 1l-14 1l-15 1l-14 1l-15 1l-14 1l-15 1l-15 1zM807 191l19-1l18-1l18-1l18-1l19 0l18 0l17 0l18 0l18 0l18 0l-18 1l-18 0l-17 0l-18 1l-18 0l-18 0l-19 1l-18 0l-18 0l-19 1zM995 183l17 0l16 0l16 0l17 0l16 0l16 1l16 0l16 1l16 1l16 0l-16 0l-16 0l-16 0l-16 0l-16 0l-16 0l-17-1l-16-1l-16 0l-17-1zM574 211l20-4l19-3l20-3l19-3l20-2l19-2l19-2l20-1l19-2l19 0l-19 1l-19 2l-19 3l-20 2l-19 2l-19 2l-20 2l-19 3l-20 2l-20 3zM973 185l18-1l19 0l19 1l19 0l18 0l19 1l18 0l18 1l19 0l18 1l-18 0l-19 0l-18-1l-18 0l-19 0l-18-1l-19 0l-19-1l-19 0l-18 0zM730 299l23-2l22-3l23-2l22-2l22-1l22-2l22-1l22-1l23-1l22 0l-22 2l-22 1l-22 2l-23 2l-22 2l-22 1l-22 2l-23 1l-22 1l-23 1zM930 186l7 0l7-1l7-1l7 0l7 0l7 0l7 0l6 0l7 1l7 0l-7 1l-7 1l-6 0l-7 0l-7 1l-7 0l-7-1l-7 0l-7 0l-7-1zM890 186l7 0l8-1l7-1l7 0l7 0l8 0l7 0l7 0l7 0l8 1l-8 0l-7 1l-7 0l-7 0l-8 1l-7 0l-7 0l-7 0l-8 0l-7-1zM911 191l13-1l13 0l12-1l13 0l13 0l12 0l13 0l12 0l13 1l12 0l-12 1l-13 0l-12 0l-13 0l-12 0l-13 0l-12 0l-13 0l-13 0l-13 0zM689 192l23-3l23-2l23-2l23-2l23-1l23-1l23-1l22 0l23 0l22 1l-22 0l-23 1l-22 1l-23 1l-23 1l-22 1l-23 1l-24 2l-23 1l-23 2zM1562 189a3.3 3.3 0 1 0 6.6 0a3.3 3.3 0 1 0 -6.6 0M1560 187a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0 -4.4 0M1567 206a2.6 2.6 0 1 0 5.2 0a2.6 2.6 0 1 0 -5.2 0M1590 198a2.3 2.3 0 1 0 4.6 0a2.3 2.3 0 1 0 -4.6 0M1546 196a4 4 0 1 0 8 0a4 4 0 1 0 -8 0M1546 197a4 4 0 1 0 8 0a4 4 0 1 0 -8 0M1549 202a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0"/><path class="gap" d="M797 220l24-2l25-2l24-1l24-1l25 0l24-1l24 0l24 0l23 0l24 0l24 0l23 1l24 0l23 0l-23 0l-24 1l-23 0l-24 1l-24 0l-23 0l-24 1l-24 0l-24 1l-24 0l-25 1l-24 0l-25 1l-24 0zM967 200l10-1l10-1l10 0l10 0l10 0l9 0l10 0l10 1l10 0l10 0l9 1l10 0l10 1l10 0l-10 0l-10 0l-10 1l-9 0l-10 0l-10 0l-10 0l-10 0l-9 0l-10 0l-10 0l-10-1l-10 0l-10-1zM734 234l29-3l30-2l29-2l29-2l29-1l29-1l28 0l29-1l28 0l28 0l28 0l28-1l28 0l28 0l-28 1l-28 0l-28 1l-28 0l-28 1l-28 1l-29 0l-28 1l-29 1l-29 1l-29 2l-29 1l-29 2l-30 1zM877 214l15-1l15 0l14-1l15 0l15 0l15-1l14 0l15 0l15 0l14 1l15 0l14 0l15 0l14 0l-14 1l-15 0l-14 0l-15 0l-14 1l-15 0l-14 0l-15 0l-15 0l-15 1l-15 0l-14 0l-15 0l-15-1zM992 228l6-1l7-1l7 0l7 0l7 0l7-1l7 0l7 0l7 0l7 1l7 0l6 0l7 0l7 0l-7 0l-6 1l-7 0l-7 0l-7 1l-7 0l-7 0l-7 0l-7 1l-7 0l-7 0l-7 0l-7-1l-6 0zM688 249l30-3l30-3l29-2l29-2l30-2l29-1l29-2l28-1l29 0l29-1l28-1l28 0l28 0l29-1l-29 1l-28 1l-28 1l-28 1l-29 0l-29 2l-28 1l-29 1l-29 1l-29 2l-30 2l-29 2l-30 2l-30 2z"/><path class="ac" d="M129 452l8-4l7-3l8-4l7-4l8-4l7-6l7-6l8-5l7-5l7-6l8-5l8-5l7-5l8-3l8-5l8-4l7-4l8-5l8-3l8-4l9-1l8-2l8-2l9-1l8 0l9-1l8-1l9-1l8-2l8 0l8-3l9-2l8-1l9-1l8-2l8-3l8 0l9 4l8-7l9 0l8 1l8-2l9 0l8-2l9 0l8 1l8-4l8-3l9 0l8-1l8-1l9 0l8-1l9 2l8 0l8 0l9 0l8 1l9-1l8-1l8 0l9-1l8-1l8 1l9-1l8 2l8 1l9 0l8 1l8 2l9-1l8 1l8-1l9 1l8 0l8 1l9-3l8 1l8 1l9 0l8 1l8 1l9 1l8 3l8-2l8 0l9-1l8 0l8-1l9 3l8-3l8 0l8 1l9 1l8 0l8 1l9 4l8-2l8-1l8 0l9 0l8 0l8 0l8 0l9 0l8 1l8 0l9 4l8-1l8 2l-125 4l95 15l-96 8l31 12l37 12l35 11l20 10l-47 12l-66 13l107 7l-14 11l-92 16l-5 12l72 6l15 10l-27 13l-51 16l119-4l-9 1l-8 2l-9 1l-8 1l-8 2l-9 2l-8 1l-9 2l-8 0l-9 3l-8-1l-8 0l-9 1l-8-4l-9 6l-8 0l-8-2l-9 5l-8 2l-8 1l-8 1l-9 2l-8 1l-8 0l-8 1l-9-1l-8 0l-8 1l-8-3l-8 4l-9 0l-8 1l-8 1l-8 2l-8 1l-8 2l-8 0l-8-1l-8 2l-8 0l-8-1l-8 1l-8 0l-8 0l-8-1l-8 2l-8 0l-8 2l-8 0l-8 2l-8 1l-7 0l-8 0l-8 0l-8 1l-8 0l-7-1l-8 1l-8 1l-8 1l-7 1l-8 1l-8 1l-7 3l-8-1l-8-1l-7 4l-7 1l-8 1l-8-1l-7 0l-8 2l-7 0l-8 1l-7 1l-7 3l-8 1l-7 2l-7 2l-8 0l-7 2l-7 1l-8 1l-7 0l-8 1l-7 0l-7 1l-8 1l-7 2l-7 1l-7 1l-8 0l-7 0l-8 0l-7-1l-9-6l-7 2l-8-2l-9-3l-8-2l-8-2l-8-1l-8-2l-8-2l-8 1l-8-1l-7 1l-8 0l-7 2l-8 2l-6 0l-8-12l-7-5l-6-7l-8-7l-6-16l-4-15l-4-14l-4-15l3-10l-4-17l5-5l5-1zM881 336l38 2l37 2l38 2l37 1l38 1l38 0l37 0l38-1l38-1l37-1l38-3l38-3l37-4l38-5l38-6l-38 6l-37 6l-38 4l-38 4l-38 3l-37 2l-38 1l-38 1l-37 1l-38 0l-37 0l-38-1l-38-2l-37-2l-38-1zM807 335l39 2l38 2l38 2l38 2l38 2l38 2l38 0l38 1l38 0l39-1l38-1l-38 2l-38 2l-39 1l-38 0l-38 1l-38-1l-38-1l-38-1l-38-1l-38-2l-38-1zM734 339l37 1l37 1l37 1l37 2l37 2l36 1l37 2l37 2l37 0l37 0l37 0l37-1l37-1l37-2l37-2l37-3l37-4l37-5l38-6l37-7l37-8l36-9l-36 10l-37 8l-37 7l-37 7l-37 5l-37 4l-38 4l-37 2l-37 3l-37 1l-37 1l-37 1l-37 0l-36 1l-37-1l-37-2l-37-1l-37-1l-37-1l-37-1l-37-1l-37-1zM777 349l37 1l38 2l37 1l37 2l37 1l37 2l38 1l37 0l37 0l38 0l37-1l37-1l38-2l37-3l-37 3l-38 3l-37 2l-37 2l-38 1l-37 0l-37 1l-37-1l-38 0l-37-1l-37-1l-37-1l-37-1l-38-1zM870 358l38 1l37 2l37 1l38 1l37 1l38 0l37 0l38-1l37-1l38-2l-38 3l-37 2l-38 1l-37 2l-38 0l-37 1l-37-1l-38 0l-37-1l-37-1zM777 361l37 0l37 1l37 2l37 1l37 1l36 1l37 1l37 0l37 0l37-1l37-1l37-2l38-2l37-3l-37 4l-37 2l-38 2l-37 2l-37 1l-37 1l-36 0l-37 0l-37-1l-37 0l-37-1l-37-1l-37-1l-36 0zM889 369l37 1l37 1l37 1l37 1l37 0l38-1l37 0l37-2l37-1l38-2l37-3l38-4l37-4l38-5l-38 5l-37 5l-37 5l-38 3l-37 3l-37 3l-38 1l-37 2l-37 1l-37 1l-38 0l-37-1l-37 0l-37-1zM768 373l37 0l36 1l37 1l37 1l37 1l37 1l37 0l37 0l37 0l37-1l37-1l-37 2l-37 1l-37 1l-37 1l-37 0l-37 0l-37-1l-37 0l-37-1l-36 0l-37 0zM886 379l37 0l36 1l36 1l37 0l36 0l37-1l36-1l37-1l37-2l36-2l37-3l37-3l36-5l37-5l37-6l37-7l37-7l37-9l-37 9l-37 8l-37 8l-36 6l-37 5l-37 5l-37 4l-36 3l-37 3l-37 2l-36 2l-37 2l-36 1l-37 0l-36 0l-37 0l-36 0l-36 0zM784 383l36 0l36 1l36 1l36 0l36 1l37 1l36 0l36 0l36-1l37 0l36-2l37-1l-37 2l-36 2l-36 2l-37 2l-36 1l-36 0l-36 1l-37 0l-36 0l-36 0l-36 0l-36 0zM724 392l36-1l37 0l36 1l36 0l37 0l36 1l36 0l37 0l37 0l36-1l37-1l37-1l36-2l37-2l37-3l37-4l37-4l37-5l37-5l37-7l37-7l37-9l38-9l36-11l-36 11l-37 10l-37 9l-37 7l-38 7l-37 6l-37 6l-37 4l-37 4l-36 4l-37 2l-37 3l-37 1l-37 2l-36 1l-37 1l-36 0l-37 1l-36 0l-37 0l-36 0l-36 0l-36 0l-36 1zM903 396l36 0l36 1l37 0l36-1l37 0l37-1l36-2l37-2l37-2l37-3l37-3l37-4l37-5l37-5l37-7l-37 7l-37 6l-37 6l-37 4l-37 4l-37 4l-37 3l-36 2l-37 2l-37 2l-36 1l-37 1l-36 1l-37 0l-36 0zM717 401l38 0l38 0l38 0l37 0l38 1l38 0l39 0l38 0l38 0l38-1l39-1l38-2l39-2l38-3l-38 4l-39 2l-38 3l-38 2l-39 2l-38 1l-38 1l-38 0l-38 1l-38 0l-38 0l-38 1l-38 0l-37 1zM711 412l36 0l36-1l36 0l36 0l37 0l36 0l37 0l36-1l37 0l36-1l37-1l37-2l37-2l37-2l37-3l37-4l37-4l37-5l37-5l38-7l-38 7l-37 6l-37 5l-37 5l-37 4l-37 3l-37 3l-37 3l-37 2l-36 2l-37 1l-37 1l-36 1l-37 1l-36 0l-36 1l-37 0l-36 1l-36 0l-36 1zM762 416l37-1l37 0l37 0l37 0l38-1l37 0l38 0l37-1l38-2l38-1l38-2l38-3l38-3l38-3l38-4l38-5l38-6l39-6l38-8l38-8l39-9l38-11l-38 11l-38 10l-39 8l-38 8l-38 7l-39 6l-38 5l-38 5l-38 4l-38 4l-38 3l-38 2l-38 2l-37 2l-38 1l-38 2l-37 0l-37 1l-38 1l-37 0l-37 1l-37 1zM819 424l35 0l36-1l35 0l36-1l35 0l36-1l36-1l35-1l36-2l36-2l36-3l36-2l-36 3l-36 3l-36 3l-35 2l-36 2l-36 1l-36 1l-35 2l-36 0l-35 1l-36 1l-35 1zM811 428l37-1l38 0l37-1l38 0l37-1l38-1l38-1l38-2l38-1l38-3l38-3l38-3l39-4l38-4l38-6l-38 6l-38 5l-39 5l-38 4l-38 3l-38 3l-38 3l-38 2l-38 2l-38 2l-37 1l-38 1l-37 1l-38 1l-37 1zM864 434l36 0l36-1l36-1l37-1l36-1l36-2l37-1l37-3l36-2l37-3l37-3l37-4l37-5l37-5l37-6l-37 6l-37 6l-37 5l-37 4l-37 4l-36 4l-37 3l-37 2l-36 2l-37 2l-36 2l-37 1l-36 2l-36 1l-36 1zM841 436l37-1l37 0l37-1l37-1l37-1l37-1l37-2l38-2l37-2l38-3l37-3l38-4l38-4l38-5l-38 5l-38 5l-37 5l-38 4l-38 3l-37 3l-37 3l-38 2l-37 2l-37 2l-37 1l-37 2l-37 1l-36 1zM885 442l38-1l37-1l38-1l37-2l38-1l38-2l37-2l38-3l39-3l38-3l38-5l38-4l39-6l38-6l-38 7l-39 6l-38 5l-38 5l-38 4l-38 4l-38 3l-38 3l-38 3l-38 2l-37 2l-38 2l-37 1l-37 2zM842 453l37-2l37-1l37-1l38-1l38-2l37-1l38-2l38-2l38-3l38-3l-38 4l-38 3l-38 3l-38 3l-37 2l-38 3l-37 2l-38 1l-37 2l-37 1zM833 457l36-2l37-1l36-1l37-1l37-2l37-1l37-2l37-2l37-2l-37 3l-37 3l-37 3l-37 3l-37 2l-37 2l-36 2l-37 2l-36 1zM762 467l36-2l35-1l35-1l36-1l36-2l35-1l36-2l37-1l36-2l36-2l36-3l-36 4l-36 3l-36 2l-36 3l-36 2l-36 2l-36 3l-35 1l-36 2l-35 2l-35 2zM871 466l36-1l37-2l37-2l37-2l38-2l37-2l37-2l38-3l38-3l37-4l38-4l38-5l38-5l39-6l38-7l-38 7l-38 7l-38 6l-38 5l-38 5l-38 4l-38 4l-37 3l-38 3l-37 3l-37 3l-38 2l-37 2l-36 3l-37 1zM872 470l36-1l37-2l36-2l37-2l36-2l37-2l37-3l37-2l37-4l37-3l37-5l37-4l38-5l37-6l38-7l-38 7l-37 7l-37 5l-38 5l-37 5l-37 4l-37 4l-37 4l-37 3l-37 2l-36 3l-37 3l-36 2l-36 2l-36 2zM731 485l35-2l35-1l35-2l36-1l35-2l36-2l36-2l36-2l37-2l36-2l36-2l37-3l37-3l37-4l36-4l-36 5l-37 4l-37 4l-36 4l-37 3l-36 3l-36 3l-37 3l-35 3l-36 3l-36 2l-36 2l-35 3l-35 2l-35 2zM885 481l39-2l40-2l39-2l40-2l40-2l41-2l-41 4l-40 4l-39 4l-40 3l-40 3l-39 3zM874 490l36-3l37-2l36-2l37-3l37-3l37-2l37-3l37-3l38-4l37-4l38-5l38-5l38-5l38-7l-38 7l-38 6l-38 6l-37 5l-38 4l-37 5l-38 3l-37 4l-37 3l-37 3l-37 3l-36 3l-37 2l-36 3zM721 504l37-2l37-2l37-2l38-2l37-3l38-2l38-2l38-3l38-3l39-3l38-3l39-3l39-4l39-4l39-5l-39 5l-39 5l-39 5l-38 4l-39 4l-38 4l-39 3l-38 4l-38 3l-37 3l-38 3l-37 3l-38 2l-37 3l-36 2zM881 498l37-2l36-3l36-2l37-2l37-3l37-2l37-2l-37 4l-37 4l-37 4l-36 3l-37 4l-36 3l-36 3zM854 506l37-3l37-2l38-3l37-3l38-3l38-3l38-3l38-4l38-4l39-4l38-5l39-5l39-6l39-7l39-7l39-7l39-8l40-9l39-10l40-10l-40 11l-39 10l-39 9l-40 9l-39 8l-39 7l-39 7l-38 6l-39 6l-39 5l-38 5l-39 5l-38 4l-38 3l-38 4l-37 3l-38 4l-37 3l-38 3l-37 3zM742 523l37-2l36-3l37-2l38-3l37-3l38-3l38-3l38-3l38-3l38-4l39-3l38-4l39-5l39-5l39-5l39-6l-39 6l-39 6l-39 6l-39 5l-38 5l-39 4l-38 4l-38 4l-38 4l-38 4l-38 3l-37 4l-37 3l-37 3l-37 3l-37 3zM820 523l37-3l36-2l37-3l36-3l37-4l38-3l37-3l38-3l37-4l38-4l38-4l-38 5l-38 5l-37 4l-38 4l-37 3l-37 5l-37 3l-37 4l-37 4l-36 3l-37 3zM864 524l36-2l36-3l36-4l37-3l37-3l37-3l37-3l37-4l37-4l38-4l37-5l-37 6l-38 5l-37 5l-37 5l-37 4l-37 4l-37 4l-36 5l-37 4l-36 3l-36 4zM879 531l37-4l38-3l38-4l39-4l38-3l39-4l39-3l39-5l39-4l39-5l40-6l-40 6l-39 6l-39 6l-39 5l-39 5l-39 4l-38 4l-39 5l-38 4l-38 4l-37 4zM783 544l36-3l35-3l36-3l36-3l37-3l36-4l37-4l37-3l37-3l37-4l37-4l38-5l37-5l-37 6l-38 6l-37 5l-37 4l-37 5l-37 4l-37 5l-36 4l-37 4l-36 4l-35 4l-36 4l-35 3zM989 352l38 1l39 1l38 0l38 0l39-1l38-1l39-2l38-3l39-4l38-4l39-6l38-7l39-8l38-9l38-11l38-11l-38 12l-38 10l-38 10l-39 8l-38 7l-38 6l-39 4l-39 4l-38 3l-38 2l-39 2l-38 1l-39 0l-38 0l-39 0l-38-1zM977 344l39 1l39 1l39 0l39 0l39 0l39-1l39-2l39-2l40-4l39-4l39-6l39-6l39-8l39-10l39-10l38-13l-38 13l-39 11l-39 9l-39 8l-39 7l-39 6l-39 4l-39 4l-40 3l-39 2l-39 1l-39 1l-39 0l-39-1l-39 0l-39-1zM1001 510l39-3l39-4l39-4l39-4l40-5l39-5l40-5l39-6l40-7l40-6l41-8l40-8l40-8l41-9l41-10l40-10l-40 10l-41 10l-40 9l-41 9l-40 8l-40 8l-40 7l-40 6l-40 6l-40 6l-39 5l-40 5l-39 5l-39 4l-39 4l-39 4zM993 507l37-3l37-3l37-4l37-3l37-5l37-4l38-5l38-5l37-6l38-6l38-6l38-7l39-8l38-8l39-8l39-9l-39 9l-39 9l-38 8l-39 8l-38 7l-38 7l-38 6l-37 6l-38 5l-37 5l-38 5l-37 4l-37 5l-37 3l-37 4l-37 3zM977 347l35 1l36 1l35 0l36 0l36 0l36-1l35-1l36-2l36-3l36-3l35-4l36-6l36-6l35-7l36-8l35-10l-35 10l-36 9l-35 7l-36 6l-35 6l-36 4l-36 4l-36 3l-36 2l-35 1l-36 2l-36 0l-35 0l-36 0l-36 0l-35-1zM590 575l25-3l25-3l25-3l25-2l25-2l25-2l26-1l26-1l26 0l26-1l-26 3l-26 4l-26 2l-25 3l-26 2l-25 2l-25 1l-25 0l-25 1l-25 0zM757 328l10-1l9-1l9 0l9-1l10 0l9 0l9 0l9 1l10 1l9 0l-9 1l-9 1l-10 0l-9 1l-9 0l-10 0l-9 0l-9-1l-9 0l-10-1zM253 583l25 3l25 2l24 0l23-4l24-3l24-3l24-2l24-1l24-1l24-1l-24 3l-24 4l-24 3l-23 3l-24 3l-23 3l-24 2l-24-1l-25-4l-26-6zM393 583l23-3l22-3l23-3l24-2l23-2l23-2l24-1l24-1l24-1l24-1l-24 2l-24 2l-24 3l-23 2l-24 1l-23 2l-23 2l-23 2l-23 1l-23 2zM778 559l13-2l13-2l14-2l13-1l13-1l14-1l13 0l14 0l13 0l14 0l-13 2l-14 2l-14 1l-13 2l-14 1l-13 0l-13 1l-14 0l-13 0l-13 0zM488 584l8-1l7-1l8 0l8-1l7 0l8 0l8 0l8 0l8 0l7 1l-7 1l-8 1l-8 1l-7 0l-8 1l-8 0l-8 0l-7-1l-8 0l-8-1zM239 392l27-16l28-10l29-7l29-6l29-6l29-4l29-3l30-3l29-1l29-1l-29 3l-29 4l-29 5l-29 4l-29 5l-29 5l-29 4l-29 6l-28 8l-28 13zM340 585l15-3l16-3l16-2l15-2l16-1l16-2l16-1l17-1l16-1l16 0l-16 2l-16 2l-16 1l-16 2l-16 2l-16 1l-16 2l-16 1l-15 1l-16 2zM411 336l9-2l8-2l9-2l9-2l8-2l9-1l9-1l9-1l8 0l9 0l-8 2l-9 2l-9 1l-8 2l-9 2l-9 1l-9 1l-8 1l-9 1l-9 0zM380 581l21-4l22-3l21-2l22-3l22-2l21-1l23-2l22-1l22 0l22-1l-22 3l-22 2l-22 2l-22 2l-22 2l-22 2l-21 1l-22 2l-21 1l-22 2zM645 566l9-2l10-1l10-1l10-1l10 0l10 0l10 0l9 0l10 0l11 1l-10 1l-10 1l-10 2l-10 0l-10 1l-10 0l-10 0l-10 0l-10-1l-9 0zM894 529l13-2l13-2l13-2l13-1l13-1l13-1l13 0l13-1l13 0l13 0l-13 2l-13 2l-13 2l-13 2l-13 1l-13 1l-13 0l-13 0l-13 0l-13 0zM445 350l13-3l12-3l13-2l13-2l13-2l13-1l13-1l13 0l13 0l13 0l-13 2l-13 2l-13 2l-12 2l-13 2l-13 1l-13 1l-13 1l-13 0l-13 1zM639 555l24-3l25-2l25-2l24-3l25-1l26-2l25-1l25-1l26-1l25-1l-25 3l-26 2l-25 3l-25 2l-25 2l-25 2l-25 1l-25 1l-25 0l-24 1zM410 583l25-4l26-3l26-2l26-3l26-2l26-2l27-2l27-1l26-1l28-1l-27 2l-27 3l-27 2l-26 2l-27 3l-26 1l-26 2l-26 2l-26 2l-25 2zM378 586l8-2l8-2l7-1l8-1l8-1l8 0l8 0l8 0l8 1l8 0l-8 2l-7 2l-8 1l-8 1l-8 1l-8 0l-8 0l-8 0l-8-1l-8 0zM1659 257a1.6 1.6 0 1 0 3.2 0a1.6 1.6 0 1 0 -3.2 0M1608 333a5.4 5.4 0 1 0 10.8 0a5.4 5.4 0 1 0 -10.8 0M1610 334a5 5 0 1 0 10 0a5 5 0 1 0 -10 0M1618 368a4.7 4.7 0 1 0 9.4 0a4.7 4.7 0 1 0 -9.4 0M1646 245a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0M1634 259a2.6 2.6 0 1 0 5.2 0a2.6 2.6 0 1 0 -5.2 0M1727 439a1.4 1.4 0 1 0 2.8 0a1.4 1.4 0 1 0 -2.8 0M1662 360a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M1624 389a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0M1613 367a5.9 5.9 0 1 0 11.8 0a5.9 5.9 0 1 0 -11.8 0M1623 279a4 4 0 1 0 8 0a4 4 0 1 0 -8 0M1634 394a3.4 3.4 0 1 0 6.8 0a3.4 3.4 0 1 0 -6.8 0"/><path class="ad" opacity=".75" d="M558 476l5-1l5-1l5 0l6-1l5-1l5-1l5-1l5-1l5 0l5-1l5-1l5-1l5-1l5-1l5-1l5-1l5 0l5-1l5-1l5 0l5-1l5-1l5 0l5-1l4 0l5-1l5 0l5-1l5-1l5 0l5 0l5-1l5 0l5 0l5-1l5 0l5 0l5-1l4 0l5 0l5 0l5 0l5 0l5 0l5 0l5 0l4 0l5 0l5 0l5 0l5-1l5 0l4 0l5 0l5 0l5 0l5 0l5 1l4-1l5 1l5 0l5 0l5 0l4 1l5-1l5 0l5 0l4 0l5 1l5 0l5 0l5 0l4 0l5 0l5 0l4 1l5 0l5 0l5 1l4 0l5 0l5 1l5 0l4 0l5 0l5 0l4 2l5-1l5 0l5 0l4 0l5 1l5 0l4 0l5 0l5 0l4 1l5 0l5 0l4 1l5 0l5 0l5 0l4 0l5 1l5-1l4 1l5 0l5 0l4 0l-63-1l54 5l-20 1l-32 1l60 4l-39 0l41 3l-20 2l-20 1l37 3l-53 1l17 2l-39 2l35 2l19 2l-1 2l17 2l7 2l-5 0l-5 0l-4 1l-5 0l-5 0l-4 0l-5 0l-5 0l-5-1l-4 1l-5 0l-5 0l-4 0l-5 0l-5-1l-5 1l-4 0l-5 0l-5 0l-5 0l-4 0l-5 0l-5 0l-4 0l-5-1l-5 0l-5 0l-4 0l-5 0l-5 0l-4-1l-5 1l-5-1l-5 0l-4 0l-5 0l-5 0l-5 0l-4 0l-5 0l-5 0l-4 0l-5 0l-5 0l-5 0l-4-1l-5 0l-5 0l-5 0l-4 0l-5 0l-5 0l-5 0l-4 0l-5 0l-5 0l-5 0l-4 1l-5 0l-5-1l-5 0l-4 0l-5 0l-5 0l-5 0l-5 0l-4 1l-5 0l-5 0l-5 0l-5 0l-4 0l-5 1l-5 0l-5 0l-5 0l-4-1l-5 1l-5 0l-5 0l-5 0l-5 0l-4 0l-5 0l-5 0l-5 0l-5 0l-5 0l-5 0l-5 0l-5 0l-5 0l-4 0l-5 0l-5 0l-5 1l-5 0l-5 0l-5 0l-5 0l-5 0l-5 1l-5 0l-5 0l-5 1l-5 0l-5 1l-5 0l-5 1l-5 1l-1-1l-1-1l-1 0l-1-2l-1-2l-1-3l-1-2l0-3l0-2l1-2l0-3l1-1l1 0zM929 452l22 1l22 1l22 1l22 1l22 1l22 1l22 1l21 1l22 0l22 1l22 0l21 0l22 0l22-1l22-1l22-1l22-2l22-2l22-3l22-3l23-3l22-4l22-5l23-6l-23 6l-22 5l-22 4l-23 4l-22 3l-22 3l-22 2l-22 2l-22 2l-22 1l-22 1l-22 0l-21 1l-22 0l-22 0l-22-1l-22 0l-21-1l-22-1l-22 0l-22-1l-22-1l-22-1l-22-1zM979 458l22 1l21 1l22 1l22 1l22 1l22 0l22 1l21 0l22 1l22-1l22 0l22-1l-22 2l-22 0l-22 1l-21 0l-22 0l-22 0l-22 0l-22 0l-22-1l-22-1l-22-1l-22 0zM1001 463l22 0l23 1l23 1l22 1l23 0l22 1l23 0l22 0l23 0l23-1l22-1l23-2l23-1l23-2l23-3l23-3l23-4l23-4l23-5l23-6l23-6l-22 6l-24 6l-23 5l-23 5l-23 4l-23 3l-23 3l-23 3l-23 2l-23 1l-22 2l-23 1l-23 0l-22 1l-23 0l-22 0l-23 0l-23-1l-22 0l-23-1l-22-1zM990 465l22 1l23 1l22 1l23 0l22 1l23 0l22 0l23 0l23 0l22-1l23 0l23-2l22-1l23-2l23-3l23-3l-23 3l-23 3l-23 2l-22 2l-23 2l-23 1l-22 1l-23 0l-23 0l-22 1l-23-1l-22 0l-23 0l-22-1l-23-1l-22 0zM896 465l23 1l22 1l23 0l23 1l23 1l22 1l23 1l23 0l22 1l23 0l22 0l23 0l23 0l23-1l22-1l23-1l-23 1l-22 1l-23 1l-23 1l-23 0l-22 0l-23 0l-22 0l-23 0l-23-1l-22-1l-23 0l-23-1l-23-1l-22 0l-23-1zM922 469l23 1l23 1l23 0l22 1l23 1l23 1l22 0l23 0l23 1l22 0l23-1l23 0l23-1l22-1l23-2l23-1l23-3l23-2l23-4l23-3l24-4l23-5l24-6l23-5l-23 6l-24 5l-23 5l-24 4l-23 4l-23 3l-23 3l-23 3l-23 2l-23 2l-22 1l-23 1l-23 1l-23 0l-22 0l-23 0l-23 0l-22 0l-23 0l-23-1l-22 0l-23-1l-23-1l-23 0zM1004 474l21 1l22 0l22 1l21 0l22 0l22 1l21-1l22 0l22 0l22-1l21-1l22-2l22-1l22-3l22-2l22-3l-22 3l-22 3l-22 2l-22 3l-21 1l-22 2l-22 1l-22 1l-22 0l-21 1l-22 0l-22 0l-21 0l-22 0l-22 0l-21-1zM1017 479l22 0l22 1l22 0l23 0l22 0l22 0l22 0l22-1l23-1l22-1l22-1l23-2l22-2l23-3l-23 3l-22 2l-23 3l-22 2l-22 1l-23 1l-22 1l-22 1l-22 0l-22 1l-23 0l-22 0l-22 0l-22-1zM984 479l22 1l23 1l23 0l22 1l23 0l23 0l23 0l22 0l23-1l23 0l-23 1l-23 1l-22 1l-23 1l-23 0l-23 0l-22 0l-23 0l-23 0l-23 0zM1010 483l23 1l23 0l23 0l23 0l24 0l23 0l23 0l23-1l23-1l24-1l-24 2l-23 1l-23 1l-23 1l-23 1l-24 0l-23 0l-23 1l-23 0l-23-1zM1015 488l23 0l22 1l23 0l22-1l23 0l23 0l22-1l23-1l23-1l22-1l23-2l23-2l23-3l23-3l23-3l23-4l23-5l24-4l23-6l24-5l22-6l-22 6l-24 6l-23 5l-24 5l-23 5l-23 4l-23 3l-23 3l-23 3l-23 2l-23 3l-22 1l-23 2l-23 1l-22 1l-23 1l-23 0l-22 0l-23 0l-22 1l-23-1zM970 490l23 0l23 0l23 1l23 0l23 0l23 0l23 0l23-1l23 0l-23 1l-23 0l-23 1l-23 0l-23 1l-23 0l-23 0l-23 0l-23 0zM1072 460l26 1l27 0l26 1l26 0l26 0l27-1l26-1l27-2l26-2l27-3l27-4l27-4l27-6l27-6l27-7l26-7l-26 7l-27 7l-27 6l-27 6l-27 4l-27 4l-27 3l-26 2l-27 2l-26 1l-27 1l-26 0l-26 0l-26 0l-27-1l-26-1zM782 493l19-1l18 0l19 0l18 0l18 1l19 0l18 0l18 1l19 0l18 1l-18 0l-19-1l-18 0l-18 0l-19 0l-18-1l-18 0l-19 0l-18 0l-19 0zM857 451l16 0l16 0l16 0l16 1l16 0l16 1l15 1l16 0l16 1l16 1l-16-1l-16 0l-16-1l-15 0l-16-1l-16 0l-16-1l-16-1l-16 0l-16 0zM737 492l20 0l20 0l20 0l19-1l20 1l20 0l19 0l20 1l19 0l20 0l-20 0l-19 0l-20 0l-19 0l-20-1l-20 0l-19 0l-20 0l-20 0l-20 0z"/><path class="gap" d="M647 408l29-2l29-2l30-1l29 0l30-1l29 0l30 0l30 1l29 0l30 0l30 1l30 0l30 0l30 0l-30 1l-30 1l-30 1l-30 1l-30 0l-29 1l-30 0l-30 0l-29 0l-30 1l-29 0l-30 0l-29 0l-29-2zM816 505l20-2l19-2l20-1l20-2l20-1l20-2l19-1l20-1l20-2l20-1l21-2l20-1l20-2l20-2l-20 3l-20 2l-20 2l-20 2l-20 2l-20 2l-20 1l-20 2l-20 1l-20 2l-20 1l-19 1l-20 1l-20 0zM549 380l35-4l35-2l36-2l35-1l36 0l36 0l35 1l36 1l36 1l35 1l36 1l36 1l36 1l36 1l-36 1l-36 0l-36 0l-36 0l-35-1l-36 0l-36 0l-35 0l-36 0l-35 0l-36 0l-35 1l-36 0l-35 0zM463 368l46-6l46-3l46-2l46-2l46 0l46 0l46 1l46 1l46 2l46 2l46 1l47 2l46 1l46 1l-46 0l-46-1l-47 0l-46-1l-46-2l-46-1l-46 0l-46-1l-46 0l-46 0l-46 1l-46 2l-46 2l-46 3zM637 365l28-2l28 0l28-1l28 0l29 1l28 0l28 1l28 1l29 1l28 1l28 1l28 1l29 0l28 1l-28 0l-29 0l-28-1l-28 0l-28-1l-29 0l-28-1l-28 0l-28-1l-28 0l-29 0l-28-1l-28 0l-28 0zM461 483l44-5l45-5l45-3l45-3l45-2l46-2l46-2l46-1l46-2l47-2l47-1l47-2l47-3l48-2l-48 3l-47 3l-47 3l-47 2l-46 2l-47 2l-46 2l-46 2l-46 3l-45 2l-45 2l-45 3l-45 3l-44 3zM519 420l38-4l39-3l38-2l39-2l39-1l39 0l39-1l39 0l39 1l39 0l40 0l39 0l40 0l39-1l-39 1l-40 1l-39 1l-40 1l-39 0l-39 1l-39 0l-39 1l-39 1l-39 0l-38 2l-39 1l-39 1l-38 2zM429 406l43-6l43-4l42-3l43-3l43-1l44-1l43-1l43 1l43 0l44 1l43 0l44 1l43 1l44 0l-44 1l-43 0l-44 0l-43 0l-44 0l-43 0l-43 1l-43 0l-43 1l-43 2l-43 2l-43 2l-43 3l-43 3zM739 369l24-1l24-1l23 0l24 1l24 0l23 1l24 0l24 1l23 1l24 1l24 1l24 0l23 1l24 1l-24 0l-23 0l-24 0l-24 0l-24 0l-23 0l-24 0l-24-1l-23 0l-24-1l-24 0l-23-1l-24-1l-24-2zM691 417l23-2l23-2l22-1l23 0l23-1l23 0l23 0l23 0l23 1l23 0l23 0l23 1l23 0l23 0l-23 1l-23 1l-23 1l-23 1l-23 1l-23 0l-23 1l-23 0l-23 1l-23 0l-22 0l-23 0l-23-1l-23-2zM487 459l37-6l38-4l37-3l38-2l39-2l38-1l39-1l38-1l39 0l39-1l39 0l39-1l39 0l40-1l-40 2l-39 2l-39 2l-39 1l-39 2l-39 2l-38 1l-39 2l-38 1l-38 2l-38 1l-38 2l-38 2l-37 1z"/><path class="ink" d="M65 715l6-1l5-2l6-1l5-2l5-2l6-1l5-3l5-1l6-2l5-2l6-2l5-2l6-2l5-2l6-3l5-1l6-2l5-2l6-2l5-1l6 0l6-2l5-1l6 0l6-1l6 0l5-1l6 0l6-1l6-1l5 0l6 0l6-1l6 0l6 0l5-1l6-1l6 0l6-1l6 0l5 0l6-1l6 0l6-1l6 1l6-2l6 0l5 0l6 0l6-1l6 0l6 0l6 0l6 2l6-2l6 0l6 1l5 0l6-1l6-1l6 0l6 0l6 0l6 0l6 0l6-1l6 0l6 0l6 0l6 0l6 0l6-1l6 1l6-1l6 0l6 0l6 2l6-1l6-1l6 1l6-1l6 1l6 0l6 0l6 0l6 0l6 0l6 0l7 0l6 0l6 1l6-1l6-1l6 0l6 0l6 0l6 0l6 0l7 1l6-1l6 1l6 0l6 0l6 0l6 0l7 0l6 0l6 0l6 1l6 0l-78 3l29 4l13 4l-26 4l58 3l-12 4l-81 6l-9 4l1 4l29 4l23 3l-26 5l49 2l-44 6l-18 5l75-1l-36 6l56 0l-7 0l-6 1l-6 1l-6 0l-6 0l-7 1l-6 0l-6 1l-6 0l-6 1l-6 0l-6 1l-7 1l-6 0l-6 1l-6 0l-6 1l-6 0l-6 1l-6 0l-6 0l-7 0l-6 1l-6 0l-6 0l-6 0l-6 1l-6 0l-6 0l-6 0l-6 1l-6 0l-6 0l-6 1l-6 0l-6 1l-6 0l-6 0l-6 0l-5 1l-6 0l-6 0l-6 0l-6 1l-6 0l-6 0l-6 0l-6 0l-5 1l-6-1l-6 0l-6 2l-6 1l-5 0l-6 1l-6 0l-6 1l-6 1l-5-1l-6 0l-6 2l-5 0l-6 1l-6 0l-6 0l-5 1l-6 0l-6 1l-5 0l-6 0l-6 0l-5 1l-6 0l-5 1l-6 0l-6 1l-5 0l-6 0l-5 2l-6-2l-5 2l-6 1l-6 0l-5 0l-6 1l-5 0l-6 0l-5 1l-6 0l-5 1l-6-1l-5 1l-6-1l-5 0l-6 0l-5 0l-6-1l-5 0l-6 0l-5 0l-6 0l-6 0l-5-1l-6 0l-5 0l-6 0l-5 1l-6 0l-5 1l-5 0l-2 1l-3-4l-2-1l-2-5l-2-3l-2-5l0-5l-1-5l-1-6l1-4l-1-5l2-2l1-4zM560 663l28 0l27 1l28 0l28 0l28 0l28 0l28 0l28 0l28-1l28-1l29 0l28-2l29-1l29-2l29-2l29-3l29-3l29-3l29-4l29-5l-29 5l-29 4l-29 4l-29 3l-29 3l-29 2l-29 2l-28 2l-29 1l-28 1l-29 1l-28 1l-28 0l-28 1l-28 0l-28 0l-28 0l-28 0l-27 0l-28 0zM539 665l29 0l28 0l29 1l28 0l29 0l29 0l29 0l29 0l30-1l29 0l29-1l30-1l30-2l29-2l30-2l30-2l30-3l30-4l30-4l31-5l-31 5l-30 5l-30 3l-30 4l-30 3l-30 2l-29 2l-30 2l-29 2l-30 1l-29 1l-29 1l-30 1l-29 0l-29 0l-28 1l-29 0l-29 0l-28 0l-28 0zM604 671l27 0l28 0l28 0l27 0l28 0l28-1l29 0l28-1l28-1l29-1l-29 2l-28 1l-28 1l-28 1l-29 1l-27 1l-28 0l-28 0l-28 1l-27 0zM531 674l27 0l28 0l27 0l27 0l28 0l28 0l27 0l28-1l28 0l28-1l28-1l29-1l28-1l28-2l29-2l29-2l-29 3l-28 2l-29 2l-28 2l-28 1l-29 1l-28 1l-28 1l-28 1l-27 1l-28 0l-27 0l-28 1l-27 0l-27 0l-28 1zM469 679l27 0l27-1l27 0l27 0l28 0l27 0l28 0l27 0l28-1l28 0l28-1l28-1l28-1l28-1l29-1l28-2l29-2l28-2l29-3l29-3l29-3l-29 4l-29 3l-29 3l-28 2l-29 2l-28 2l-29 2l-28 1l-28 1l-28 1l-28 1l-28 1l-28 1l-27 0l-28 0l-27 1l-28 0l-27 0l-27 1l-27 0l-27 1zM591 682l28 0l29 0l28 0l29 0l29-1l28-1l29 0l29-1l30-1l-30 1l-29 2l-29 1l-28 1l-29 1l-29 0l-28 1l-29 1l-28 0zM489 687l28-1l27 0l28 0l28-1l28 0l28 0l29-1l28 0l29-1l28-1l29 0l29-2l29-1l29-2l29-1l30-3l29-2l29-3l-29 3l-29 3l-30 2l-29 2l-29 2l-29 2l-29 1l-29 2l-28 1l-29 1l-28 0l-29 1l-28 1l-28 0l-28 1l-28 0l-27 1l-28 1zM600 686l28 0l29-1l28 0l29 0l29-1l28 0l29-1l29-1l29-2l30-1l29-2l-29 3l-30 2l-29 2l-29 1l-29 2l-28 1l-29 1l-29 1l-28 1l-28 1l-29 0zM549 692l28 0l29-1l28 0l29-1l29 0l29-1l29-1l29-1l30-1l29-2l30-1l30-2l29-2l30-3l30-2l31-3l30-4l30-4l-30 4l-30 4l-30 3l-30 4l-30 2l-30 3l-30 2l-30 2l-29 1l-29 2l-30 1l-29 2l-29 1l-29 0l-29 1l-28 1l-29 1l-28 0zM549 696l28-1l29 0l28-1l29 0l29-1l28-1l29-1l29-1l30-1l29-2l29-1l30-2l30-2l29-3l30-3l30-3l-30 4l-30 3l-29 2l-30 3l-30 2l-29 2l-29 2l-29 1l-30 2l-28 1l-29 1l-29 1l-29 1l-28 1l-28 0l-29 1zM540 699l28 0l28-1l29 0l28-1l29-1l29 0l29-1l29-1l29-1l30-2l29-1l30-2l-30 2l-29 3l-30 1l-29 2l-29 2l-29 1l-29 2l-28 1l-29 1l-28 1l-29 1l-28 1zM479 708l28-1l27 0l28-1l28-1l28-1l28-1l28-1l29-1l28-1l29-1l28-1l29-2l29-2l29-1l29-3l-29 3l-29 2l-29 2l-29 2l-28 1l-29 2l-28 1l-29 1l-28 2l-28 1l-28 1l-28 1l-28 1l-27 1l-28 1zM529 708l28-1l28-1l29 0l28-1l29-1l28-1l29-2l29-1l29-1l29-2l29-2l29-2l30-2l30-2l29-3l30-3l30-4l30-3l30-4l30-5l30-5l31-5l-31 5l-30 5l-30 5l-30 4l-30 4l-30 4l-30 3l-29 3l-30 3l-29 2l-30 2l-29 2l-29 2l-29 2l-29 1l-29 1l-28 2l-29 1l-28 1l-28 1l-29 1l-27 1zM605 710l29-1l29-1l30-1l29-1l30-1l30-2l30-1l30-2l31-2l30-2l-30 3l-31 2l-30 3l-30 2l-30 2l-30 2l-29 1l-30 2l-29 2l-29 1zM580 713l29-1l30-1l30-1l29-1l31-1l30-1l30-1l-30 2l-30 3l-30 2l-30 2l-30 2l-30 1l-29 2zM525 720l28-1l27-1l28-1l28-2l28-1l28-1l28-2l29-1l28-1l29-2l29-2l28-2l29-2l29-3l30-3l29-3l29-3l-29 4l-29 3l-29 3l-30 3l-29 3l-28 2l-29 2l-29 2l-28 2l-29 2l-28 2l-28 2l-28 1l-28 2l-28 1l-27 1l-28 2zM548 722l27-1l26-1l27-1l27-1l27-1l27-2l27-1l27-1l28-1l27-2l-27 2l-28 3l-27 2l-27 2l-27 1l-27 2l-27 2l-27 2l-26 1l-27 2zM474 732l27-1l26-2l27-1l27-1l27-1l27-2l27-1l28-2l27-1l28-2l28-1l28-2l-28 2l-28 2l-28 2l-27 2l-28 2l-27 2l-27 1l-27 2l-27 1l-27 2l-26 1l-26 2zM537 731l27-2l28-1l28-2l28-1l28-2l28-1l29-2l28-1l29-2l29-2l29-2l29-3l29-2l-29 3l-29 2l-29 3l-29 2l-29 3l-28 2l-29 2l-28 2l-28 2l-28 2l-28 2l-27 1l-28 2zM573 734l29-2l29-1l30-2l29-2l29-1l30-2l30-2l30-2l30-2l30-3l-30 4l-30 2l-30 3l-30 3l-29 2l-30 2l-29 3l-30 2l-29 2l-28 2zM685 670l29 0l29 0l30-1l29 0l30-1l30-1l30-2l30-2l30-2l30-2l30-3l30-4l31-3l30-5l31-5l30-6l-30 6l-31 5l-30 5l-31 4l-30 3l-30 3l-30 3l-30 2l-30 2l-30 1l-30 1l-30 1l-29 1l-29 0l-30 1l-29 0zM650 667l34 0l35 0l34 0l35-1l35-1l35-1l35-1l35-2l36-3l35-3l36-3l35-5l36-5l36-6l36-7l33-7l-33 7l-36 7l-36 6l-36 5l-35 5l-36 4l-35 3l-36 2l-35 2l-35 2l-35 1l-35 1l-35 1l-34 0l-35 0l-34 0zM651 664l11 0l10 0l11 0l11-1l11 0l11 0l10 0l11 0l11 0l11 0l-11 1l-11 0l-11 0l-10 1l-11 0l-11 0l-11 0l-11 0l-10-1l-11 0zM633 664l14-1l13 0l13 0l14 0l13-1l13 1l14 0l13 0l14 0l13 0l-13 1l-14 0l-13 0l-14 1l-13 0l-13 0l-14 0l-13 0l-13-1l-14 0zM134 694l18-6l17-5l18-4l18-2l18-3l18-2l18-1l18-2l18-1l19-1l-19 2l-18 2l-18 2l-18 2l-18 2l-18 2l-18 2l-18 3l-17 5l-18 5zM516 740l23-1l22-2l23-2l23-1l23-1l23-2l24-1l23-1l23-2l24-1l-24 2l-23 2l-23 2l-24 2l-23 1l-23 2l-23 1l-23 1l-22 0l-23 1zM448 743l9-1l9 0l8-1l9 0l9-1l8 0l9 0l9 0l9-1l9 0l-9 1l-9 0l-9 1l-8 0l-9 1l-9 0l-9 0l-8 0l-9 1l-9 0zM379 664l24-1l23-1l24-1l24 0l23 0l24-1l24 1l24 0l25 0l24 1l-24 0l-25 0l-24 0l-24 0l-24 1l-23 0l-24 0l-24 0l-23 1l-24 0zM384 745l11-1l12-1l11-1l12 0l12-1l12 0l11-1l12 0l12 0l12 0l-12 1l-12 1l-12 0l-11 1l-12 1l-12 0l-11 0l-12 1l-12 0l-11 0zM438 747l17-1l16-1l17-1l17-1l17-1l17-1l17-1l17 0l18-1l17 0l-17 1l-17 1l-18 2l-17 1l-17 1l-17 0l-17 1l-17 1l-16 0l-17 0zM1232 637a2.1 2.1 0 1 0 4.2 0a2.1 2.1 0 1 0 -4.2 0M1290 649a1 1 0 1 0 2 0a1 1 0 1 0 -2 0M1216 663a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0 -4.4 0M1198 629a1.9 1.9 0 1 0 3.8 0a1.9 1.9 0 1 0 -3.8 0M1182 640a3.2 3.2 0 1 0 6.4 0a3.2 3.2 0 1 0 -6.4 0"/><path class="gap" d="M449 680l23-2l22 0l23-1l23 0l22 0l23 0l23 0l23 0l24 0l23 0l23 0l23-1l24 0l23 0l-23 1l-24 0l-23 1l-23 0l-23 0l-24 1l-23 0l-23 0l-22 0l-23 0l-23 1l-23 0l-22 0l-23 0zM463 703l20-1l19-1l20-1l19-1l20 0l19-1l20 0l20 0l20-1l19 0l20-1l20 0l21-1l20 0l-20 1l-20 1l-21 1l-19 0l-20 1l-20 1l-20 0l-20 1l-19 1l-20 0l-19 1l-20 0l-19 0l-20 0zM370 700l22-2l23-1l23-1l22 0l23-1l23-1l24 0l23-1l23 0l23 0l24-1l24 0l23-1l24 0l-24 1l-23 0l-24 1l-24 0l-23 1l-23 1l-23 0l-24 1l-23 0l-22 1l-23 1l-23 0l-23 1l-22 1zM595 704l9-1l10 0l9-1l9 0l10 0l9-1l9 0l10 0l9 0l10-1l9 0l9 0l10 0l9 0l-9 0l-10 1l-9 0l-9 1l-10 0l-9 1l-10 0l-9 0l-9 1l-10 0l-9 0l-9 0l-10 0l-9 0z"/><path class="ac" d="M430 830l30-5l30-3l30-4l30-2l30-3l30-3l29-3l30-2l30-2l29-2l30-3l30-1l29-2l30-3l29-2l30-2l29-2l29-3l30-2l29-2l30-3l29-2l29-4l29-4l1 7l-29 3l-30 3l-29 3l-29 3l-30 3l-29 2l-29 2l-30 3l-29 2l-30 2l-29 1l-30 2l-29 3l-30 1l-30 2l-29 2l-30 2l-30 2l-30 3l-30 2l-30 3l-30 3l-30 3l-30 2zM1178 762l9-2l9 0l10-2l9-1l9-1l9-2l10-1l9-2l9-1l9-2l10-1l9-2l9-1l9-2l10-2l9-2l9-1l9-2l10-2l9-2l9-2l9-1l10-2l9-2l-9 3l-9 2l-9 2l-10 3l-9 1l-9 3l-9 1l-10 3l-9 2l-9 2l-9 1l-9 2l-10 2l-9 1l-9 2l-9 2l-10 1l-9 2l-9 1l-9 2l-10 1l-9 1l-9 2l-9 1z"/><path class="ink" d="M880 150l13-3l14-2l13-2l14-2l14-2l14-2l13-1l14-1l14-2l14-1l15-1l14-1l14-1l15-1l14-1l15-1l14 0l15-1l15-1l14-1l15 0l15-1l15-1l15-1l1 4l-15 1l-15 1l-15 1l-15 1l-15 0l-15 1l-15 1l-14 1l-15 1l-14 0l-15 1l-14 1l-14 1l-14 1l-14 1l-14 1l-14 2l-14 1l-14 1l-14 1l-13 2l-14 2l-13 1l-14 2zM1237 119l10-1l10 0l10-1l9-1l10 0l10-1l10 0l10-1l10-1l10-1l10-1l10-1l11 0l10-2l10-1l10-1l10-1l11-1l10-1l10-2l11-1l10-1l10-2l11-1l-10 2l-11 2l-10 2l-10 1l-11 2l-10 1l-10 1l-11 2l-10 1l-10 1l-10 1l-10 2l-10 1l-10 1l-11 0l-9 1l-10 1l-10 1l-10 1l-10 1l-10 0l-10 1l-10 1l-9 1z"/></g></svg>
+  <h1 class="rv">Give your AI agent <span class="mark">a QA mindset<svg class="paint paint-in" viewBox="0 0 600 40" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path class="ac" d="M10 15.5l5.5-0.5l6-1.5l6.5-1.5l6-1l6-1l6 0l6.5-0.5l6 0l6.5 0l6-0.5l6.5 0l6.5-0.5l6.5 0l6.5 0l6.5 0l6.5 0l6.5 0l6.5 0l6.5-0.5l6.5 0l7 0l6.5 0.5l6.5 0l7 0l6.5 0.5l7-0.5l6.5 0l7 0l6.5 0.5l7 0l7 0.5l7 0l6.5 0l7 0.5l7 0l7 0l7 0.5l7 0l7 0.5l7 0l7 0l7 0l7 0l7 0.5l7 0.5l7 0l7 0l7 0l7 0.5l7 0l7 0l7 0.5l7 0l7.5 0.5l7 0l7 0l7 0l7 0.5l7 0l7 0l-43.5 0l42 1.5l-26 0.5l16.5 0.5l-3.5 1l-14.5 0.5l33 0.5l-61.5 1l53 0.5l-14 0.5l-33 1.5l24 0.5l-32 1l3.5 1l31.5 0l6 0.5l-34 1.5l53-1l-7.5 0.5l-7 0.5l-7 0l-7 0l-7 0.5l-7 0l-7 0l-7.5 0.5l-7 0l-7 0.5l-7 0l-7 0.5l-7 0l-7 0l-7 0l-7 0.5l-7.5 0l-7 0l-7 0.5l-7 0.5l-7 0l-7 0l-6.5 0.5l-7 0l-7 0l-7 0l-7 0l-7 0l-6.5 0l-7 0.5l-7 0l-6.5 0l-7 0l-6.5 0l-7 0l-6.5 0l-7 0l-6.5 0.5l-6.5 0l-7 0l-6.5 0l-6.5 0.5l-6.5 0l-6.5 0l-6.5 0l-6.5-0.5l-6.5 0.5l-6 0l-6.5 0l-6.5 0l-6 0l-6.5 0l-6 0l-6.5 0l-6 0l-6-0.5l-6-1l-6.5-1l-6-0.5l-6-0.5l-0.5-1l-0.5 0.5l-0.5-1l0-1l-1-1l0-1.5l-0.5-1.5l0.5-1.5l0.5-1l0-1.5l0-1l0.5-0.5l0.5-0.5zM316.5 12.5l15 0.5l15 0.5l15.5 0l15 0.5l15 0.5l15.5 0.5l15 0l15 0l15 0l-15 0.5l-15 0l-15-0.5l-15.5 0l-15 0l-15-0.5l-15.5 0l-15-0.5l-15 0zM299 12.5l15 0.5l15.5 0.5l15 0l15.5 0.5l15 0.5l15.5 0l15 0.5l15.5 0l15 0l15.5 0.5l15 0l15-0.5l15 0l15 0l15-0.5l15-0.5l15-0.5l14.5-1l-14.5 1l-15 0.5l-15 0.5l-14.5 0.5l-15.5 0.5l-15 0l-15 0.5l-15 0l-15.5 0l-15 0l-15.5 0l-15-0.5l-15.5 0l-15 0l-15.5-0.5l-15 0l-15.5-0.5l-15 0zM358 15l15 0.5l15.5 0l15.5 0.5l15.5 0l15 0l15.5 0l15 0l15.5 0l15-0.5l15 0l15-0.5l15-0.5l15-0.5l15-1l14.5-0.5l15-1l-15 1l-14.5 1l-15 0.5l-15 0.5l-14.5 0.5l-15.5 0.5l-15 0.5l-15 0.5l-15.5 0l-15 0l-15.5 0.5l-15 0l-15.5 0l-15.5 0l-15.5-0.5l-15 0zM299 16l15.5 0l15.5 0.5l15.5 0l15.5 0l15.5 0.5l15 0l15.5 0l15.5 0l15.5 0l15.5 0l15 0l15.5 0l15-0.5l15.5-0.5l15-0.5l15-0.5l15-0.5l-15 0.5l-15 1l-15 0.5l-15.5 0l-15 0.5l-15.5 0.5l-15 0l-15.5 0.5l-15.5 0l-15.5 0l-15.5 0l-15 0l-15.5 0l-15.5 0l-15.5 0l-15.5 0l-15.5-0.5zM357 17.5l16.5 0.5l16 0l16 0l16 0l16.5 0l16 0l-16 0.5l-16 0l-16.5 0.5l-16 0l-16 0l-16.5 0zM342 19l15 0l14.5 0.5l15 0l14.5 0l15 0l14.5-0.5l14.5 0l15 0l14.5-0.5l-14.5 0.5l-15 0.5l-14.5 0.5l-14.5 0l-15 0.5l-14.5 0l-15 0l-14.5 0.5l-15 0zM349 20l15.5 0l15 0l15 0l15.5 0l15-0.5l15 0l15-0.5l15 0l15-0.5l15 0l15-0.5l15-0.5l14.5-1l15-0.5l14.5-0.5l14.5-1l-14.5 1l-14.5 0.5l-15 1l-14.5 0.5l-15 0.5l-15 1l-15 0.5l-15 0.5l-15 0l-15 0.5l-15 0.5l-15 0l-15.5 0.5l-15 0l-15 0.5l-15.5 0zM349.5 21.5l15-0.5l15 0l14.5 0l15 0l15-0.5l15 0l14.5-0.5l15 0l14.5-0.5l15-0.5l-15 0.5l-14.5 0.5l-15 0.5l-14.5 0.5l-15 0.5l-15 0.5l-15 0l-14.5 0.5l-15 0l-15 0.5zM354.5 22l15.5 0l15.5 0l15.5-0.5l15.5 0l15-0.5l15.5 0l15.5-0.5l15.5 0l15.5-0.5l15-0.5l-15 0.5l-15.5 0.5l-15.5 0.5l-15.5 0.5l-15 0.5l-15.5 0.5l-15.5 0.5l-15.5 0.5l-15.5 0.5l-15.5 0zM295 25l14.5 0l14.5-0.5l15 0l14.5-0.5l14.5 0l15-0.5l14.5 0l15-0.5l14.5 0l14.5-0.5l15-0.5l14.5-0.5l-14.5 0.5l-15 0.5l-14.5 0.5l-14.5 0.5l-15 0.5l-14.5 0.5l-15 0l-14.5 0.5l-14.5 0.5l-15 0l-14.5 0.5l-14.5 0zM287.5 26l15.5 0l15-0.5l15 0l15.5-0.5l15 0l15.5-0.5l15.5 0l15-0.5l15-0.5l15.5-0.5l15 0l15.5-0.5l15-0.5l-15 0.5l-15.5 0.5l-15 0.5l-15 0.5l-15.5 0.5l-15 1l-15.5 0.5l-15.5 0.5l-15 0l-15.5 0.5l-15 0.5l-15 0.5l-15.5 0zM364.5 26l15-0.5l14.5-0.5l15-0.5l15 0l15-0.5l15-0.5l15-0.5l14.5-0.5l-14.5 0.5l-15 1l-15 0.5l-15 0.5l-15 0.5l-15 0.5l-14.5 1l-15 0.5zM379 25.5l14.5-0.5l14.5-0.5l14.5 0l14.5-0.5l14-0.5l14.5-0.5l14.5-1l14-0.5l14.5-0.5l14-0.5l14-0.5l14-1l14-0.5l14-1l14-0.5l13.5-1l-13.5 1l-14 0.5l-14 1l-14 0.5l-14 1l-14 0.5l-14 0.5l-14.5 0.5l-14 1l-14.5 0.5l-14.5 0.5l-14 0.5l-14.5 0.5l-14.5 0.5l-14.5 0.5l-14.5 0zM64 32l5.5 0l5.5 0l6-0.5l5.5 0l5.5 0l5.5 0l6 0l5.5 0.5l6 0l5.5 0l-5.5 0l-6 0l-5.5 0l-6 0.5l-5.5 0l-5.5 0l-5.5-0.5l-6 0l-5.5 0l-5.5 0zM290.5 29.5l8.5 0l8.5-0.5l9 0l8.5-0.5l8.5 0l9-0.5l8.5 0l8.5-0.5l9 0l8.5 0l-8.5 0l-9 0.5l-8.5 0.5l-8.5 0l-9 0.5l-8.5 0l-8.5 0l-9 0.5l-8.5 0l-8.5 0zM369.5 26.5l7-0.5l7 0l7 0l7-0.5l7 0l7-0.5l7 0l7-0.5l7 0l7 0l-7 0l-7 0.5l-7 0l-7 0.5l-7 0l-7 0.5l-7 0l-7 0l-7 0.5l-7 0z"/><path class="gap" d="M287 21l11 0l10.5 0l11 0l10.5 0l11 0l11 0l10.5 0l11-0.5l11 0l10.5 0l11 0l11 0l10.5-0.5l11 0l-11 0.5l-10.5 0l-11 0l-11 0l-10.5 0.5l-11 0l-11 0l-10.5 0l-11 0l-11 0l-10.5 0.5l-11 0l-10.5-0.5l-11 0zM284 18.5l11 0l11.5 0l11 0l11 0l11 0l11.5 0l11 0l11 0l11.5 0l11 0l11.5 0l11 0l11 0l11.5 0l-11.5 0l-11 0.5l-11 0l-11.5 0l-11 0l-11 0l-11.5 0l-11 0l-11.5 0l-11 0l-11 0l-11 0l-11.5-0.5l-11 0z"/></svg></span>, not just browser control.</h1>
+  <p class="lede rv" style="--d:1">FastQA is a QA layer for your AI agent's browser tests, built on Playwright. While your agent's steps run, it watches the network, the console and the page, and tells the agent what passed, what looks wrong and what is safe to check next.</p>
+  <div class="get rv" style="--d:2">
+    <h2>Add it to Claude Code</h2>
+    <pre class="cmd" data-copy="the Claude Code plugin command"><code>/plugin install fastqa <span class="nb">--marketplace</span> <span class="nb">VnKk8/FastQA-MCP</span></code></pre>
+    <p>Needs Node.js 20+ and Chrome or Edge. <a href="#install">Other clients</a></p>
   </div>
-
-  <figure class="run">
-    <figcaption>One call on FastQA's demo shop: click "Place order", then check the thank-you message. Real output.</figcaption>
-<pre class="result"><code><span class="told">PASSED 2/2 steps in 208ms</span>
-✓ click "Place order" (41ms)
-  <span class="hid">↳ POST /api/notifications 500 14ms · POST /api/orders 201 68ms</span>
-<span class="told">✓ expect_text "Thank you for your order" (1ms)</span>
-↳ text now on the page: "Order ORD-1001"
---- changes ---
-url: http://127.0.0.1:4321/orders?notify=500
-+ status "Thank you for your order"
-QA: 1 new candidate finding (highest HIGH) · 2 requests observed · 1/1 assertion passed · session time 0s
-  <span class="hid">F-001 HIGH NET-5XX POST /api/notifications returned 500 — A-2 click "Place order" (inferred) — E-10</span>
-  → leads, not confirmed defects. F-001: the server failed POST /api/notifications; what it should have saved or sent may be missing (not verified); other calls of the same action succeeded (POST /api/orders 201): a partial success. Next: check the resulting state (the record, message or email it should create) without submitting it again</code></pre>
-    <ul class="key">
-      <li class="told">What the page showed: the order went through and the check passed.</li>
-      <li class="hid">What it hid: the notification call failed. FastQA ties it to the click and says what to check next.</li>
-    </ul>
-  </figure>
 </div>
 
 <section class="part" id="finds">
+  <svg class="paint rule paint-in reveal" viewBox="0 0 1200 24" preserveAspectRatio="none" aria-hidden="true" focusable="false"><use href="#rule-g"/></svg>
   <div class="wrap">
-    <h2>What a passing page can hide</h2>
-    <p>Your agent runs a whole test in one call: fill, click, check. While it runs, FastQA applies fixed QA rules to what the browser saw. There is no model inside, so the same page gives the same result.</p>
-    <ul class="hides">
-      <li><span>A save that failed while the page said nothing</span><code>SILENT-FAILURE</code></li>
-      <li><span>"Saved!" although every save failed</span><code>FALSE-SUCCESS</code></li>
-      <li><span>An error message although every call succeeded</span><code>FALSE-FAILURE</code></li>
-      <li><span>A spinner that outlives its calls</span><code>STUCK-LOADING</code></li>
-      <li><span>The same form sent twice</span><code>DUPLICATE-SUBMIT</code></li>
-      <li><span>A click that does nothing</span><code>DEAD-CLICK</code></li>
-      <li><span>A server or script error, tied to the action that caused it</span><code>NET-5XX</code></li>
-      <li><span>An image that does not load</span><code>BROKEN-IMAGE</code></li>
+    <div class="reveal">
+      <h2 class="rv">What a passing page <span class="hl"><svg class="paint swipe paint-in" viewBox="0 0 300 60" preserveAspectRatio="none" aria-hidden="true" focusable="false"><use href="#swipe-g"/></svg>can hide</span></h2>
+      <p class="rv" style="--d:1">Your agent runs a whole test in one call: fill, click, check. While it runs, FastQA applies fixed QA rules to what the browser saw. There is no model inside, so the same page gives the same result.</p>
+    </div>
+
+    <div class="player" id="player">
+      <div class="card reveal">
+      <svg class="paint swash paint-in" viewBox="0 0 600 120" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path class="ac" d="M23 51l3-1l3 0l3-1l4-1l3-1l3 0l3-1l3-1l4-1l3-1l3-1l3-2l3 0l4-2l3-1l3-1l3-1l4 0l3-1l3 0l4 0l3 1l3 0l3 0l4 0l3-1l3 0l4 0l3-1l3 0l4 0l3-1l3 0l4 0l3 1l3 0l4 0l3 0l3 0l4-1l3 0l3 0l3-1l4 0l3 0l4 0l3 1l3-1l4 1l3 0l3 0l4 1l3 0l3-1l4 0l3 1l3 0l4-1l3 1l3 0l4 1l3-1l3 0l4 1l3 0l3 2l4-1l3 0l3-1l4 1l3 0l3-1l4 1l3 0l3 0l3 0l4 1l3 0l3 0l4 0l3 0l3 0l4 0l3 0l3 0l4 0l3 0l3 0l3 0l4 1l3 0l3 0l4 0l3 1l3 0l3 0l4 0l3 0l3 0l3 0l4 0l3 1l3 0l3 0l4 0l3 1l3 0l3 0l4 0l3 0l-52 1l37 4l-27 2l26 3l-6 3l-13 3l-5 2l-4 3l5 3l-1 3l27 2l-15 3l-5 3l-15 4l19 2l24 1l2 2l4 3l-3 0l-3 0l-4 1l-3-1l-3 1l-4 0l-3 1l-3 0l-3 0l-4 1l-3 0l-3 0l-4 0l-3 1l-3 0l-3 0l-4 0l-3 0l-3 0l-4 1l-3 0l-3 0l-4 0l-3 0l-3 0l-4 1l-3 0l-3 0l-4 1l-3 0l-3 0l-3 0l-4 1l-3-1l-3 1l-4 0l-3 0l-3 1l-4 0l-3 0l-3 0l-4 0l-3 0l-3 0l-4 1l-3 0l-3 0l-4 1l-3 0l-3 0l-4 0l-3 0l-3 1l-4-1l-3 1l-3 0l-4 0l-3 0l-3 0l-4 0l-3 0l-3 0l-3 0l-4 0l-3 0l-3 0l-4 0l-3 0l-3 0l-4 0l-3 0l-3 0l-3 1l-4 0l-3 0l-3 0l-4 0l-3-1l-3 1l-3 0l-4-1l-3-1l-3 1l-3 0l-4 0l-3 0l-3 0l-3 1l-4-1l-3 1l-3 0l-3 0l-3-1l-4 0l-3 0l-3-1l-3-1l-4 0l-3-1l-3-1l-3-1l-3-2l-4 0l-3-1l-3 0l-3-2l-3 1l-4-1l-3 0l-3 0l-2 0l-1-2l-1-3l-2-2l-1-4l-1-3l1-5l-1-4l0-4l1-2l1-4l1-4l1-1zM276 34l14 1l14 1l14 0l13 1l14 1l14 1l13 1l14 0l13 1l13 0l14 0l13 1l13 0l13 0l12-1l13 0l-12 1l-13 0l-13 1l-13 0l-13 0l-14 0l-13 0l-13 0l-14 0l-13-1l-14 0l-14-1l-13 0l-14 0l-14-1l-14 0zM312 39l13 1l14 1l13 0l14 1l13 1l13 0l13 0l13 1l13 0l13 0l13 0l13 0l12-1l13 0l12-1l12-1l13-1l-13 2l-12 1l-12 1l-13 0l-12 1l-13 1l-13 0l-13 0l-13 1l-13 0l-13 0l-13 0l-13-1l-14 0l-13 0l-14-1l-13 0zM319 44l14 1l14 0l13 1l14 0l13 1l14 0l13 0l14 0l13 0l13 0l13-1l13 0l12 0l13-1l13-1l-13 1l-12 1l-13 1l-13 0l-13 1l-13 0l-13 0l-14 1l-13 0l-14 0l-13 0l-14-1l-13 0l-14 0l-14-1zM315 48l15 0l14 1l14 1l15 0l14 1l14 0l14 0l14 0l-14 1l-14 0l-14 1l-14 0l-15 0l-14 0l-14 0l-15 0zM323 52l13 0l14 1l14 0l13 0l13 0l14 0l13 0l13 0l13 0l13-1l13 0l13-1l13 0l12-1l13-1l-13 1l-12 1l-13 1l-13 1l-13 0l-13 1l-13 0l-13 1l-13 0l-13 0l-14 0l-13 0l-14 0l-14 0l-13 0zM287 54l14 0l15 0l14 1l14 0l13 0l14 0l14 0l14 0l13 0l14 0l13 0l14 0l13-1l13 0l13-1l13-1l13 0l-13 1l-13 1l-13 1l-13 1l-13 0l-13 1l-14 1l-13 0l-14 1l-14 0l-14 1l-13 0l-14 0l-14 0l-14 0l-14 0l-15 0zM327 59l14 0l13 0l14 0l13 0l14 0l13 0l14 0l13 0l13-1l-13 1l-13 1l-14 0l-13 1l-13 0l-14 1l-14 0l-13 0l-14 1zM307 60l14 0l14 0l14 0l13 0l14 0l14 0l13 0l14 0l13-1l13 0l14 0l13-1l-13 1l-14 1l-13 0l-13 1l-14 1l-13 0l-14 0l-14 1l-13 0l-14 0l-14 1l-14 0zM279 64l14 0l14 0l14 0l14 0l14 0l14 0l13 0l14 0l14 0l13 0l14-1l-14 1l-13 1l-14 1l-14 1l-13 0l-14 1l-14 0l-14 1l-14 0l-14 1l-14 0zM336 68l14 0l13 0l13-1l14 0l13-1l13 0l13 0l13-1l13-1l13 0l12-1l13-1l-13 1l-12 1l-13 1l-13 1l-13 1l-13 1l-13 0l-13 1l-14 0l-13 1l-13 1l-14 0zM300 71l14 0l14 0l13-1l14 0l13 0l14 0l13-1l14 0l13 0l-13 1l-14 1l-13 1l-13 0l-14 1l-14 1l-13 1l-14 0l-14 1zM297 75l14 0l13 0l14-1l13 0l14-1l13 0l13-1l13 0l14-1l13-1l13 0l13-1l12-1l13-1l13-1l12-1l-12 2l-13 1l-13 1l-12 1l-13 1l-13 1l-13 1l-14 0l-13 1l-13 1l-13 1l-14 0l-13 1l-14 1l-13 0l-14 1zM329 76l14-1l13 0l14-1l14 0l13-1l14 0l13 0l13-1l13-1l-13 2l-13 1l-13 1l-14 1l-13 1l-14 1l-13 1l-14 1l-14 1zM314 81l14-1l14 0l14-1l14-1l14 0l14-1l14-1l14 0l13-1l14-1l13-1l-13 2l-14 1l-13 1l-14 1l-14 1l-14 2l-14 1l-14 1l-14 1l-14 1l-14 1zM294 86l14-1l14-1l14 0l14-1l13-1l14-1l14-1l14-1l13-1l14 0l13-1l14-1l13-1l13-2l13-1l13-1l13-1l12-1l13-1l12-2l-12 2l-13 1l-12 1l-13 2l-13 1l-13 1l-13 1l-13 2l-14 1l-13 1l-14 1l-13 1l-14 1l-14 1l-14 1l-13 1l-14 1l-14 1l-14 1l-14 1zM276 91l13-1l14-1l14 0l14-1l13-1l14-1l13-1l14-1l13 0l14-1l-14 1l-13 1l-14 1l-13 2l-14 1l-13 1l-14 1l-14 1l-14 1l-13 1zM360 84l14-1l14-1l14-1l14-1l14-1l13-1l14-1l14-1l13-1l14-1l13-2l13-1l13-1l13-1l13-2l13-1l-13 2l-13 1l-13 1l-13 1l-13 2l-13 1l-14 1l-13 1l-14 2l-13 1l-14 1l-14 1l-14 1l-14 1l-14 1l-14 1zM372 84l13-1l13 0l13-1l13-1l12-1l13-2l13-1l13-1l12-1l12-1l13-1l12-1l12-1l12-1l12-2l13-1l-13 2l-12 1l-12 1l-12 1l-12 1l-13 1l-12 2l-12 1l-13 1l-13 1l-12 1l-13 1l-13 1l-13 1l-13 1l-13 1zM150 33l6 0l6-1l5 0l6 0l6-1l6 0l6 1l6 0l6 0l6 0l-6 1l-6 0l-6 0l-6 1l-6 0l-6 0l-6 0l-5 0l-6 0l-6-1zM58 94l9 2l8 2l8 0l9 1l8 0l9 0l8 0l8 0l9 0l8 1l-8 0l-9 0l-8 1l-8 0l-9 0l-8 0l-9-1l-8-1l-8-2l-9-3zM190 100l12-1l12 0l12-1l12 0l12-1l13 0l12-1l12 0l12-1l12 0l-12 1l-12 1l-12 1l-12 0l-13 1l-12 0l-12 1l-12 0l-12 0l-12 0zM585 68a1.2 1.2 0 1 0 2.4 0a1.2 1.2 0 1 0 -2.4 0M572 65a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0 -3.6 0M559 44a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0 -3.6 0M563 49a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0 -3.6 0M581 55a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path class="gap" d="M228 52l12-1l12 0l12 0l12 0l12 0l12 1l11 0l12 0l12 1l12 0l12 0l11 0l12 1l12 0l-12 0l-12 0l-11 0l-12 0l-12 0l-12 0l-12 0l-11 0l-12-1l-12 0l-12 0l-12 0l-12-1l-12 0zM227 73l13 0l13 0l13-1l14 0l13 0l13-1l13 0l13 0l13-1l14 0l13 0l12-1l13 0l13-1l-13 1l-13 1l-12 0l-13 1l-14 0l-13 1l-13 0l-13 1l-13 0l-13 0l-14 0l-13 0l-13 1l-13-1zM186 69l15-1l14 0l15-1l14 0l14 0l15 0l14 0l14 0l15 0l14 0l14-1l14 0l14 0l14 0l-14 0l-14 1l-14 0l-14 1l-14 0l-15 1l-14 0l-14 0l-15 0l-14 1l-14 0l-15 0l-14-1l-15 0z"/></svg>
+      <figure class="run">
+        <div class="bar-top"><span class="call">act · FastQA's demo shop</span><button type="button" class="replay" hidden>Play again</button></div>
+        <p class="now" aria-hidden="true"><span></span></p>
+        <div class="screen">
+          <div class="scan" aria-hidden="true"></div>
+          <pre class="result"><code><span class="ln" data-beat="1"><span class="told">PASSED 2/2 steps in 208ms</span></span>
+<span class="ln">✓ click "Place order" (41ms)</span>
+<span class="ln sub" data-wait="2">  <span class="hid">↳ POST /api/notifications 500 14ms · POST /api/orders 201 68ms</span></span>
+<span class="ln"><span class="told">✓ expect_text "Thank you for your order" (1ms)</span></span>
+<span class="ln" data-beat="2" data-wait="2">↳ text now on the page: "Order ORD-1001"</span>
+<span class="ln dim">--- changes ---</span>
+<span class="ln">url: http://127.0.0.1:4321/orders?notify=500</span>
+<span class="ln">+ status "Thank you for your order"</span>
+<span class="ln">QA: 1 new candidate finding (highest HIGH) · 2 requests observed · 1/1 assertion passed · session time 0s</span>
+<span class="ln sub" data-beat="3" data-wait="3">  <span class="bug">F-001 HIGH <b class="stamp">NET-5XX</b> POST /api/notifications returned 500 — A-2 click "Place order" (inferred) — E-10</span></span>
+<span class="ln sub" data-beat="4" data-wait="3">  → leads, not confirmed defects. F-001: the server failed POST /api/notifications; what it should have saved or sent may be missing (not verified); other calls of the same action succeeded (POST /api/orders 201): a partial success. Next: check the resulting state (the record, message or email it should create) without submitting it again</span></code></pre>
+        </div>
+        <figcaption class="after">One call on FastQA's demo shop: click "Place order", then check the thank-you message. Real output.</figcaption>
+      </figure>
+      </div>
+      <ol class="beats" aria-label="How to read it">
+        <li data-beat="1"><div><b>Every step passes</b><span>The click goes through and the check for the thank-you message passes.</span></div></li>
+        <li data-beat="2"><div><b>The page says it worked</b><span>"Thank you for your order" and an order number are on the page.</span></div></li>
+        <li data-beat="3" class="warn"><div><b>A call behind it failed</b><span>The notification call returned 500. FastQA ties it to the click, while the order call succeeded.</span></div></li>
+        <li data-beat="4"><div><b>One safe next check</b><span>A lead, not a verdict: check the record, message or email the order should create, without placing it again.</span></div></li>
+      </ol>
+    </div>
+
+    <div class="stages reveal">
+    <ol aria-label="What happens in one call">
+      <li style="--i:0"><span class="no" aria-hidden="true">1</span><b>Execute</b><span>runs the batched steps in a real browser</span></li>
+      <li style="--i:1"><span class="no" aria-hidden="true">2</span><b>Observe</b><span>records network, console and page signals as the steps run</span></li>
+      <li style="--i:2"><span class="no" aria-hidden="true">3</span><b>Correlate</b><span>ties each signal to the action that most likely caused it</span></li>
+      <li style="--i:3"><span class="no" aria-hidden="true">4</span><b>Verdict</b><span>returns leads, with evidence and one safe next check</span></li>
+    </ol>
+    </div>
+
+    <ul class="hides reveal">
+      <li class="rv" style="--d:0"><span>A save that failed while the page said nothing</span><code>SILENT-FAILURE</code></li>
+      <li class="rv" style="--d:0"><span>"Saved!" although every save failed</span><code>FALSE-SUCCESS</code></li>
+      <li class="rv" style="--d:1"><span>An error message although every call succeeded</span><code>FALSE-FAILURE</code></li>
+      <li class="rv" style="--d:1"><span>The same form sent twice</span><code>DUPLICATE-SUBMIT</code></li>
+      <li class="rv" style="--d:2"><span>A filled form whose submit button does nothing</span><code>DEAD-SUBMIT</code></li>
+      <li class="rv" style="--d:2"><span>A click that does nothing</span><code>DEAD-CLICK</code></li>
+      <li class="rv" style="--d:3"><span>A spinner that outlives its calls</span><code>STUCK-LOADING</code></li>
+      <li class="rv" style="--d:3"><span>An image the browser cannot show</span><code>BROKEN-IMAGE</code></li>
+      <li class="rv" style="--d:4"><span>A server error, tied to the action that caused it</span><code>NET-5XX</code></li>
+      <li class="rv" style="--d:4"><span>A call that failed without any answer</span><code>NET-FAIL</code></li>
+      <li class="rv" style="--d:5"><span>A script error the page did not catch</span><code>JS-EXCEPTION</code></li>
+      <li class="rv" style="--d:5"><span>A 200 answer the page could not read as JSON</span><code>NET-UNPARSED</code></li>
+      <li class="rv" style="--d:6"><span>A call the server turned away (4xx)</span><code>NET-4XX</code></li>
+      <li class="rv" style="--d:6"><span>An error the page writes to its console</span><code>CONSOLE-ERROR</code></li>
+      <li class="rv" style="--d:7"><span>A request retried with the same idempotency key</span><code>KEYED-RETRY</code></li>
     </ul>
-    <p>Each one comes as a lead, not a verdict: what was observed, which action it came from and how sure that link is, and one check that is safe to run next.</p>
-    <h3>Then replay it without a model</h3>
-    <p class="say">Save a journey your agent verified, and replay it in CI without a model, with HTML and JUnit reports, or export it as a Playwright test.</p>
+    <div class="more-rules reveal">
+      <h3 class="rv">With your own settings</h3>
+      <p class="rv" style="--d:1">These stay off until you set them up: they need an OpenAPI document, a rule, a limit or a baseline of yours, or payload capture, which is off by default, to read the body of an answer. <a href="https://github.com/VnKk8/FastQA-MCP/blob/main/docs/REFERENCE.md#rules">Every rule, in the reference</a>.</p>
+      <ul class="hides more">
+        <li class="rv" style="--d:2"><span>An answer that breaks your OpenAPI document</span><span class="codes"><code>CONTRACT-STATUS</code> <code>CONTRACT-MEDIA</code> <code>CONTRACT-SCHEMA</code></span></li>
+        <li class="rv" style="--d:2"><span>A 200 answer whose body says it failed</span><span class="codes"><code>ENVELOPE-ERROR</code></span></li>
+        <li class="rv" style="--d:3"><span>A 200 answer that breaks a business rule you set</span><span class="codes"><code>BUSINESS-ERROR</code></span></li>
+        <li class="rv" style="--d:3"><span>The page not in the state you expect after an answer</span><span class="codes"><code>STATE-INVARIANT</code></span></li>
+        <li class="rv" style="--d:4"><span>Slower, or more calls, than your limit or baseline</span><span class="codes"><code>PERF-SLOW</code> <code>PERF-CALLS</code> <code>PERF-BASELINE</code></span></li>
+      </ul>
+    </div>
+    <div class="reveal">
+      <p class="say rv">Each one comes as a lead, not a verdict: what was observed, which action it came from and how sure that link is, and one check that is safe to run next.</p>
+      <h3 class="rv" style="--d:1">Then replay it without a model</h3>
+      <p class="say rv" style="--d:2">Save a journey your agent verified, and replay it in CI without a model, with HTML and JUnit reports, or export it as a Playwright test.</p>
+    </div>
   </div>
 </section>
 
 <section class="part" id="benchmark">
+  <svg class="paint rule paint-in reveal" viewBox="0 0 1200 24" preserveAspectRatio="none" aria-hidden="true" focusable="false"><use href="#rule-g" transform="matrix(-1 0 0 1 1200 0)"/></svg>
   <div class="wrap">
-    <h2>Every bug caught, for less</h2>
-    <p>The same 17 test cases on a public practice shop for every setup: Claude Opus 5.5 and Sonnet 5.5 at medium effort, each with Playwright MCP, Playwright CLI and FastQA, three runs per setup.</p>
-    <a href="benchmark/" class="chart">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="media/qa-benchmark-dark.png">
-        <img src="media/qa-benchmark-light.png" width="2236" height="1274" loading="lazy" alt="Two dot charts, one per model, of cost per run against minutes per run for the same 17 test cases. Opus 5.5 (Medium): Playwright MCP $0.76 and 4.4 minutes, Playwright CLI $0.89 and 6.1 minutes, FastQA $0.55 and 2.3 minutes. Sonnet 5.5 (Medium): Playwright MCP $0.50 and 3.0 minutes, Playwright CLI $0.32 and 5.0 minutes, FastQA $0.29 and 2.7 minutes. Every setup found all 11 bugs.">
-      </picture>
-    </a>
-    <dl class="figures">
-      <div><dt>11 / 11</dt><dd>bugs caught in every run, with no false alarms</dd></div>
-      <div><dt>28–42%</dt><dd>lower cost per run than Playwright MCP</dd></div>
-      <div><dt>29–58%</dt><dd>fewer tokens than Playwright MCP</dd></div>
-      <div><dt>62%</dt><dd>lower cost: Sonnet with FastQA against Opus with Playwright MCP</dd></div>
+    <div class="reveal">
+      <h2 class="rv">Every bug caught, for less</h2>
+      <p class="say rv" style="--d:1">The same 17 test cases on a public practice shop for every setup: Opus 5.5 (Medium) and Sonnet 5.5 (Medium), each with Playwright MCP, Playwright CLI and FastQA, three runs per setup.</p>
+    </div>
+    <a href="benchmark/" class="chart reveal rv"><img src="media/qa-benchmark-dark.png" width="2236" height="1275" loading="lazy" alt="Two dot charts, one per model, of cost per run against minutes per run for the same 17 test cases. Opus 5.5 (Medium): Playwright MCP $0.76 and 4.4 minutes, Playwright CLI $0.89 and 6.1 minutes, FastQA $0.55 and 2.3 minutes. Sonnet 5.5 (Medium): Playwright MCP $0.50 and 3.0 minutes, Playwright CLI $0.32 and 5.0 minutes, FastQA $0.29 and 2.7 minutes. Every setup found all 11 bugs."></a>
+    <dl class="figures reveal">
+      <div style="--i:0"><dt><span class="fig"><span class="n">11</span> / <span class="n">11</span></span></dt><dd>bugs caught in every run, with no false alarms</dd></div>
+      <div style="--i:1"><dt><span class="fig"><span class="n">28</span>–<span class="n">42</span>%</span></dt><dd>lower cost per run than Playwright MCP</dd></div>
+      <div style="--i:2"><dt><span class="fig"><span class="n">29</span>–<span class="n">58</span>%</span></dt><dd>fewer tokens than Playwright MCP</dd></div>
+      <div style="--i:3"><dt><span class="fig"><span class="n">62</span>%</span></dt><dd>lower cost: Sonnet with FastQA against Opus with Playwright MCP</dd></div>
     </dl>
     <p><a href="benchmark/">Read the full report</a></p>
     <p class="small">36 runs in all. Every setup gave the right verdict on every test case, so the comparison is what the same result costs.</p>
+
+    <div class="bench-sub">
+      <div class="reveal">
+        <h3 class="rv">On 28 public sites</h3>
+        <p class="rv" style="--d:1">FastQA against Playwright MCP in 120 runs: 10 lists of checks across 28 public sites in English, Bulgarian, German and French. Both tools got the same lists, and every failed check was verified by hand on the site.</p>
+      </div>
+      <a href="benchmark/#real-sites" class="chart reveal rv"><img src="media/qa-benchmark-sites-dark.png" width="2236" height="1318" loading="lazy" alt="Two dot charts, one per model, of the tokens and minutes of one pass through the same lists of checks with each tool. On Opus 5.5 (Medium) and on Sonnet 5.5 (Medium), FastQA sits lower and further left than Playwright MCP: fewer tokens and less time. In all, FastQA used 52–62% fewer tokens, 16–32% less time and 37–54% fewer tool calls."></a>
+      <div class="slab reveal">
+      <svg class="paint paint-in slab-narrow" viewBox="0 0 1000 720" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path class="ac" d="M27 5l13-2l12-4l13-2l12-2l13 5l13-6l13 0l12 0l13 1l13-1l13 0l12-1l13 0l13-1l13-1l13 0l12 0l13 1l13 0l13 0l13 0l12-1l13 0l13-1l13 1l12 1l13 1l13 0l12 0l13 1l12-1l13 0l13 1l12 1l13 0l12 1l12 0l13 0l12 1l12 0l13-1l12 0l12 1l12 0l12 0l12 0l12 1l12 0l12 0l12-1l11 0l12 1l12 0l11 1l12 0l11 1l12 0l11-1l11 1l11 0l11 0l11 0l11 1l11 0l11 1l10 0l11-1l10 0l11 0l10-1l6 14l-4 14l5 13l-14 14l1 14l10 14l-8 14l11 13l-5 14l-8 14l5 14l2 14l6 13l-11 15l13 13l1 14l-4 14l0 14l-11-1l-11-1l-11 2l-11 0l-11 0l-11 2l-11-1l-11 1l-12 0l-11 1l-11 1l-12 1l-11-1l-12 0l-12 0l-11 1l-12 0l-12 0l-12 0l-12-1l-11 0l-12 0l-12 1l-13 1l-12 0l-12 0l-12-1l-12 1l-12 1l-13 1l-12 1l-12 0l-13-1l-12 0l-13 0l-12 0l-13 0l-12 1l-13-2l-12 0l-13 0l-12 0l-13 1l-12 0l-13 0l-12 0l-13-1l-13 2l-12 0l-13 1l-12 0l-13 0l-13-1l-12 0l-13 1l-12 0l-13 0l-12 0l-13-1l-12-1l-13 0l-12 1l-13 0l-12 1l-12-1l-13 1l-12-1l-12-2l-13-2l-12-1l-4-4l-4-11l-3-12l-4-21l-3-22l-1-27l-1-28l-1-27l2-25l1-24l2-19l3-18l3-6zM858 3l7 0l7 0l6 0l7-1l6-1l7-1l-7 2l-6 2l-7 2l-6 2l-7 0l-7 0zM864 8l15-1l14-3l14-3l13-2l13-3l14-3l-14 4l-13 3l-13 4l-14 3l-14 3l-14 1zM853 11l16 0l16-2l15-3l16-2l15-3l15-3l-15 5l-15 4l-16 3l-15 4l-16 2l-16 1zM837 16l15 0l15 0l15-1l15-2l15-2l14-2l-14 4l-15 3l-15 4l-15 2l-15 0l-15 1zM863 18l14 0l13-3l14-2l13-2l13-2l13-1l-13 3l-13 4l-13 3l-13 3l-14 3l-14 0zM835 23l11 0l11 0l10 0l11 0l10-1l10-1l-10 2l-10 3l-11 1l-10 0l-11 1l-10 0zM867 27l5 0l5 0l5 0l5 0l5 0l5 0l-5 2l-5 2l-5 1l-5 2l-5 1l-5 0zM836 32l15 1l16 0l15-1l15-2l15-2l15-2l-15 4l-15 3l-15 3l-15 2l-15 0l-16 1zM859 34l15 0l15-2l14-2l14-1l14-2l14-2l-14 3l-14 3l-14 3l-14 3l-15 3l-15 0zM845 38l18 0l18 0l17-3l17-2l17-2l16-2l-16 4l-17 4l-17 3l-17 3l-18 2l-18 0zM863 44l11 0l11-1l11-2l11-1l11-1l11-2l-11 2l-11 2l-11 2l-11 2l-11 2l-11 0zM865 46l11 0l10-1l11-1l10-1l10-1l10-1l-10 2l-10 2l-10 2l-11 2l-10 2l-11 0zM873 52l12-1l12-1l12-1l12-2l12-1l11-1l-11 3l-12 2l-12 2l-12 2l-12 2l-12 2zM861 55l7 1l7 0l6 0l7-1l6 0l7 0l-7 2l-6 1l-7 2l-6 1l-7 0l-6 1zM872 60l11 0l10-1l11-1l10-1l10-1l10 0l-10 2l-10 2l-10 1l-10 2l-11 2l-10 1zM864 63l3 0l3 0l3 1l3 0l4 0l3 0l-3 2l-4 0l-3 1l-3 0l-3 1l-3 0zM856 66l13 0l12 0l13-1l12-1l12-1l12 0l-12 2l-12 2l-12 2l-12 2l-13 1l-13 0zM840 71l16 0l16 1l16-1l16-1l16-1l15 0l-15 2l-16 3l-15 2l-17 2l-16 1l-16 1zM860 76l3 1l4 0l4 0l4 0l3 0l4 0l-4 1l-3 0l-4 1l-4 0l-4 0l-3 1zM869 82l14-1l13-1l13-1l13-1l13-1l13-1l-13 2l-13 1l-13 2l-13 1l-13 2l-14 0zM850 82l13 0l14 0l13 0l13 0l13-1l12 0l-12 3l-13 2l-13 2l-13 2l-13 0l-14 1zM846 89l14 0l14 0l14 0l14-1l13-1l13 0l-13 1l-13 2l-14 2l-14 1l-14 0l-14 1zM873 93l7 0l8-1l7 0l7 0l7 0l8 0l-8 1l-7 1l-7 1l-7 0l-8 1l-7 0zM866 94l7 0l7 0l8 0l7 1l7 0l8 1l-8 1l-7 2l-7 1l-7 1l-8 1l-7 0zM856 100l13 0l13 0l14 0l12-1l13 0l13 0l-13 2l-12 2l-13 1l-13 2l-14 1l-13 0zM873 102l3 0l3 0l3 1l3 0l4 1l3 1l-3 2l-3 1l-4 1l-3 1l-3 0l-3 1zM847 108l16 0l15 0l16 0l15 0l15 0l14 0l-14 1l-15 2l-15 1l-15 1l-16 1l-15 1zM864 110l8 0l7 0l8 1l7 0l7 1l8 1l-8 1l-7 2l-7 1l-8 1l-7 1l-8 0zM853 118l12-1l11 0l11 1l11 0l11 0l11 0l-11 1l-11 1l-11 1l-11 0l-11 1l-12 0zM842 119l10 0l11 0l10 1l11 0l10 1l10 1l-10 1l-10 1l-11 1l-10 1l-11 1l-10 0zM842 124l13 0l12 0l13 0l12 0l12 1l12 0l-12 1l-12 1l-12 0l-13 1l-12 0l-13 1zM852 127l15 0l14 0l15 0l14 0l15 0l14 1l-14 1l-15 1l-14 1l-15 1l-14 0l-15 1zM869 131l7 0l7 1l7 0l7 1l7 1l7 0l-7 1l-7 1l-7 1l-7 0l-7 1l-7 0zM852 138l17 0l17-1l17 1l16 0l17 0l16 0l-16 1l-17 0l-16 1l-17 0l-17 0l-17 1zM860 140l15-1l16 1l15 0l16 0l15 1l14 0l-14 1l-15 0l-16 1l-15 0l-16 1l-15 0zM855 147l11 0l10 0l11 0l10 0l10 1l10 0l-10 0l-10 0l-10 1l-11 0l-10 0l-11 0zM863 146l8 0l9 0l8 1l9 1l8 1l8 0l-8 1l-8 1l-9 0l-8 1l-9 0l-8 1zM839 153l19 0l20 0l19 0l19 1l19 1l18 1l-18 0l-19 0l-19 0l-19 0l-20 1l-19 0zM852 155l10 0l9 0l10 0l10 1l9 1l10 1l-10 1l-9 0l-10 1l-10 0l-9 1l-10 0zM845 160l18 0l18 0l18 1l17 2l18 1l17 1l-17 1l-17 0l-18 0l-18 0l-18 1l-18 0zM847 165l13 0l14 0l13 0l14 1l13 1l13 1l-13 0l-13 0l-14-1l-13 0l-14 1l-13 0zM870 167l14 0l14 1l14 1l14 1l13 1l14 1l-14 1l-13 0l-14 0l-14-1l-14 0l-14 0zM840 175l8 0l8 0l9 0l8 0l8 1l8 0l-8 1l-8 0l-8 1l-9 0l-8 1l-8 0zM869 176l15 0l14 1l14 1l14 1l13 1l14 1l-14 0l-13-1l-14 0l-14-1l-14 0l-15 0zM839 182l12-1l12 0l12 1l12 0l12 2l12 1l-12 0l-12-1l-12 0l-12 1l-12 1l-12 0zM870 184l9 0l9 1l8 0l9 1l9 1l8 1l-8 0l-9 0l-9-1l-8 0l-9 0l-9 0zM844 187l11 0l11 0l10 1l11 1l11 1l10 2l-10 0l-11 0l-11 0l-10 1l-11 1l-11 0zM845 193l10 0l10 0l10 1l10 1l10 1l10 2l-10 0l-10 0l-10 0l-10 1l-10 1l-10 0zM851 198l7 0l8 0l7 0l8 0l7 1l8 1l-8 0l-7 0l-7 0l-8 0l-8 1l-7 0zM852 199l9 0l9 0l9 0l9 2l9 2l9 2l-9 0l-9 0l-9 0l-9 1l-9 1l-9 0zM856 205l7 0l7 0l7 1l6 1l7 1l7 1l-7 0l-7 1l-6 0l-7 0l-7 1l-7 0zM866 208l8 0l9 0l9 1l8 2l9 1l8 1l-8 0l-9-1l-8 0l-9-1l-9 0l-8 1zM861 212l7 0l8 0l7 1l8 1l7 1l7 1l-7 0l-7 0l-8 0l-7 0l-8 0l-7 1zM854 217l8 0l7 0l7 1l8 0l7 2l7 1l-7 0l-7 0l-7 0l-8 1l-7 0l-8 1zM862 222l4 0l3 0l4 1l4 0l4 0l4 1l-4 0l-4 1l-4 0l-3 1l-4 0l-4 0zM864 225l5 0l4 0l5 0l4 1l5 1l5 1l-5 0l-4 0l-5 0l-5 0l-4 0l-5 1zM844 227l10 0l11 0l11 1l10 1l11 3l11 2l-11 0l-10-1l-11 1l-11 1l-10 0l-11 1zM868 233l15 0l14 2l15 2l14 3l14 2l14 2l-14-1l-14-2l-14-1l-15-2l-14-2l-15 0zM868 237l15 0l15 3l15 2l14 3l15 3l14 3l-14-1l-14-1l-15-2l-15-1l-15-2l-15 0zM865 243l7 0l7 0l8 1l7 1l7 2l8 1l-8-1l-7-1l-7 0l-8-1l-7 0l-7 0zM831 245l8 1l8 0l8 1l9 1l8 0l8 1l8 2l7 1l8 1l8 2l8 1l8 2l8 2l7 2l8 2l8 2l-8-2l-8-1l-7-2l-8-1l-8-2l-8-1l-8-1l-7-1l-8-1l-8-1l-8 0l-8-1l-8-1l-9 0l-8 0l-8 0zM844 18l7-1l7 0l6-1l7-1l7 0l6-1l7-1l6-1l7-2l6-1l6-1l7-2l6-2l6-1l6-2l6-2l-6 2l-6 3l-6 2l-6 2l-7 2l-6 1l-6 2l-7 2l-6 1l-7 1l-6 1l-7 2l-7 1l-6 0l-7 1l-7 1zM861 221l6 0l6 1l6 0l7 1l6 1l6 1l6 1l6 1l5 1l6 1l6 1l6 2l6 1l6 2l6 2l6 1l-6-1l-6-1l-6-2l-6-1l-6-1l-6-1l-5-1l-6 0l-6-1l-6-1l-6 0l-6-1l-6 0l-7 0l-6-1l-6 0zM841 230l8 1l7 0l7 1l8 0l7 1l7 1l8 1l7 1l7 2l7 1l8 1l7 2l7 1l7 2l7 2l7 2l-7-2l-7-1l-7-1l-7-1l-7-2l-7-1l-8-1l-7 0l-7-1l-7-1l-8 0l-7-1l-8 0l-7-1l-7 0l-8 0zM840-1l7-1l7 0l7-1l7-1l7-1l6-1l7-1l7-2l6-1l7-2l6-1l7-2l6-2l7-2l6-3l6-2l-6 2l-6 3l-7 2l-6 3l-6 2l-7 2l-7 2l-6 1l-7 2l-7 1l-6 2l-7 1l-7 1l-7 1l-7 0l-7 1zM47 234l13-1l13-2l13-3l12-2l13 1l13-2l12 1l13-1l13 1l12 1l13 0l12 1l13-1l12 0l13 1l12 0l13 1l12 0l12 0l13 0l12-1l12 0l13 0l12-1l12 1l12-1l12 0l12 0l12-1l13 0l12 1l12 1l11 0l12 1l12 0l12 0l12 0l12 0l11 0l12 1l12 1l12 0l11-1l12 0l11 0l12 2l11-3l12 1l11 0l11 1l12-1l11 0l11 0l11 1l12 0l11 1l11 1l11 0l11 0l11 1l11-1l10 1l11 0l11 1l11 0l11 0l10 0l11-1l10 0l11 1l7 15l-10 14l3 14l-3 15l7 14l-15 14l11 14l2 15l2 14l-1 14l-2 14l-5 14l6 15l-10 14l8 14l-6 14l-8 14l8 16l-10-1l-10-1l-10 0l-10-1l-10 0l-11 1l-10 1l-11 0l-10-1l-11 1l-10 0l-11 1l-11 0l-11 1l-10 0l-11 0l-11 0l-11-1l-11 0l-12 1l-11 0l-11 1l-11 0l-12-1l-11 1l-11-1l-12 1l-11 2l-12 0l-12 1l-11 0l-12 0l-12 1l-12 0l-12 1l-11 0l-12 0l-12 1l-12-1l-13 0l-12-1l-12 1l-12 1l-12 0l-13-1l-12-1l-13 0l-12 1l-12 1l-13 1l-13 1l-12-1l-13 0l-12 0l-13 0l-13 1l-13 0l-13-1l-12 0l-13-1l-13-1l-13-1l-13 1l-13-1l-13 0l-13 0l-14-2l-13-3l-13-4l-13-1l-4-2l-3-11l-4-13l-2-23l-1-23l-1-27l0-28l1-29l2-28l3-23l3-18l4-16l4-8zM845 237l10 0l9 1l10 1l9-1l10-1l9 0l-9 2l-10 3l-9 2l-10 0l-9 1l-10 0zM860 243l6 0l7 0l6 0l6-1l6 0l7-1l-7 2l-6 1l-6 2l-6 1l-7 0l-6 0zM854 245l7 1l7 0l6 1l7-1l7 0l7 0l-7 2l-7 2l-7 1l-7 1l-6 0l-7 0zM864 249l14 0l14-2l14-1l14-1l14-1l14-1l-14 3l-14 3l-14 3l-14 2l-14 3l-15 0zM855 256l8 0l8 0l8 0l8-1l7-1l8-1l-8 2l-7 1l-8 2l-8 1l-8-1l-8 0zM864 259l4 0l3 1l4 0l3 0l4 0l3 1l-3 1l-4 2l-3 1l-4 1l-3 0l-4 0zM852 261l9 1l10 1l10-1l9 0l10 0l9 0l-9 2l-10 2l-9 2l-10 2l-10 0l-9 0zM850 270l5 0l5 0l5 1l5 0l5 0l5 0l-5 1l-5 1l-5 0l-5 0l-5 0l-5 0zM848 269l8 0l9 1l9 1l8 0l9 0l9 0l-9 2l-9 2l-8 1l-9 1l-9 0l-9 0zM836 275l7 0l7 1l7 1l7 0l7 1l7 0l-7 2l-7 0l-7 1l-7 0l-7 0l-7 0zM861 278l3 1l3 0l3 1l3 1l3 1l3 0l-3 2l-3 1l-3 1l-3 1l-3 0l-3 0zM848 280l11 1l11 1l11 0l11 0l11 0l11 0l-11 2l-11 2l-11 2l-11 1l-11 1l-11 0zM845 288l12 1l12 0l13 0l12 0l11 0l12 0l-12 2l-12 1l-12 2l-12 1l-12 0l-12 0zM846 294l8 0l8 1l8 0l8 0l8 0l8 0l-8 1l-8 1l-8 1l-8 0l-8 0l-8 0zM855 294l6 1l5 0l6 1l5 0l6 1l5 0l-5 2l-6 1l-5 1l-6 0l-5 1l-6 0zM839 300l13 1l13 1l13 0l13 0l12-1l13 0l-13 2l-12 2l-13 1l-13 1l-13 0l-13 0zM845 303l11 0l11 1l11 0l12 0l11 1l11 0l-11 2l-11 1l-12 2l-11 1l-11 0l-12 0zM833 307l14 1l13 0l13 1l13 0l13 0l13 0l-13 2l-13 2l-13 1l-13 1l-13 0l-14 0zM861 311l8 0l8 0l8 0l7 1l8 0l8 1l-8 1l-8 2l-8 1l-8 1l-7 1l-8 0zM850 316l11 0l11 1l10 0l11 1l11 0l11 1l-11 1l-11 2l-11 1l-11 1l-11 0l-10 0zM838 320l11 1l10 0l11 1l10 1l10 1l11 0l-11 2l-10 1l-10 1l-11 1l-10 0l-11 0zM836 327l13 0l12 0l13 1l12 0l13-1l12 0l-12 1l-13 1l-12 0l-13 0l-12 0l-13 0zM864 329l10 0l10 0l10 0l9 0l10 1l9 0l-9 1l-10 1l-10 0l-9 1l-10 1l-10 0zM843 333l11 0l10 0l11 1l11 0l10 0l11 1l-11 1l-10 0l-11 1l-11 0l-10 0l-11 0zM851 339l10 0l11 0l10 1l11 0l10 0l10 1l-10 0l-11 1l-10 0l-10 1l-11 0l-10-1zM850 344l10 0l10 1l10 0l10 0l10 1l10 0l-10 1l-10 0l-10 1l-10 0l-10 0l-10 0zM839 345l18 0l17 1l18 1l17 1l17 1l16 1l-17 1l-16 1l-18 1l-17 1l-17 0l-18 0zM844 350l10 0l10 0l11 1l10 0l10 1l10 0l-10 1l-10 0l-10 0l-11 1l-10 0l-10 0zM846 355l14 0l14 1l14 0l14 1l13 0l14 1l-14 0l-13 1l-14 0l-14 0l-14 0l-14 0zM850 357l8 1l7 0l8 1l8 1l8 1l7 0l-7 1l-8 1l-8 0l-8 0l-8 1l-7 0zM854 363l12 0l11 1l12 1l11 0l11 1l11 1l-11 0l-11 0l-12 0l-11 0l-11 0l-12 0zM836 367l9 1l8 0l9 0l9 1l8 1l9 0l-9 0l-8 1l-9 0l-9 0l-8 0l-9 0zM849 373l13 0l14 1l13 1l13 0l13 1l12 2l-12-1l-13 0l-13 0l-14 0l-13-1l-13 0zM834 376l12 1l11 0l11 1l11 0l10 1l11 1l-11 0l-10 0l-11 0l-11 0l-11 0l-12 0zM857 379l11 0l10 1l11 1l10 2l11 1l10 2l-10 0l-11 0l-10 0l-11 0l-10 0l-11 0zM858 383l14 1l15 1l14 2l14 2l14 1l14 3l-14 0l-14-1l-14 0l-14 0l-15 0l-14-1zM834 387l8 0l8 1l8 0l9 1l8 1l8 1l-8 0l-8 0l-9 0l-8 0l-8 1l-8 0zM865 393l12 1l11 1l11 1l11 1l11 1l11 2l-11-1l-11 0l-11-1l-11 0l-11-1l-12-1zM856 397l5 0l5 1l5 0l5 1l6 1l5 1l-5 0l-6 1l-5 0l-5 0l-5 0l-5 0zM857 399l8 1l7 0l7 1l7 2l7 1l8 1l-8 0l-7 0l-7 0l-7 0l-8 0l-7 0zM841 403l13 0l12 1l12 2l13 2l12 2l12 2l-12 0l-12 0l-13-1l-12 0l-12 0l-13 0zM835 409l15 0l14 1l15 1l14 2l14 2l14 3l-14-1l-14-1l-14-1l-15 0l-14 0l-15 0zM841 410l15 0l16 1l15 2l15 3l14 2l15 3l-15-1l-15 0l-15-1l-15-1l-15 0l-15 0zM865 415l11 1l11 2l11 2l11 2l11 2l11 2l-11 0l-11-1l-11 0l-11-1l-11-1l-11 0zM853 418l9 1l10 1l10 2l10 1l9 2l10 3l-10-1l-9 0l-10 0l-10-1l-10 0l-10 0zM860 427l8 0l8 1l8 1l7 2l8 1l8 1l-8-1l-8 0l-7-1l-8-1l-8-1l-8 0zM862 429l10 0l11 2l10 2l10 3l10 2l10 3l-10-1l-10-1l-10 0l-11-1l-10-1l-11 0zM850 432l13 1l13 1l12 3l13 2l12 3l12 3l-12-1l-12-1l-13-1l-12-1l-13-1l-13 0zM841 437l9 1l9 0l9 1l9 2l9 2l9 2l-9-1l-9 0l-9-1l-9 1l-9 0l-9 0zM832 443l16 0l16 0l15 2l16 3l15 3l15 3l-15-2l-16-2l-15-2l-16-1l-15 0l-16 0zM847 445l11 1l11 0l11 3l11 2l11 3l11 3l-11-1l-11 0l-11-1l-11-1l-11 0l-11 0zM862 453l13 1l12 2l13 2l12 3l13 3l12 2l-12-2l-13-2l-12-2l-13-2l-12-2l-13-1zM856 455l13 0l14 3l13 3l13 3l13 3l13 3l-13-1l-13-2l-13-2l-13-2l-14-2l-13 0zM840 460l8 0l8 1l8 0l8 1l7 2l8 1l-8-1l-7-1l-8 0l-8 0l-8 0l-8 0zM833 463l17 0l17 1l16 3l16 4l16 4l16 4l-16-3l-16-2l-16-3l-17-2l-16 0l-17 0zM844 465l13 1l13 1l12 3l13 3l12 4l12 4l-12-2l-12-1l-13-2l-12-2l-13 0l-13 1zM859 470l7 1l6 1l7 2l6 2l6 2l7 3l-7-1l-6 0l-7 0l-6-1l-7-1l-6 1zM843 475l7 0l8 0l7 1l7 1l7 2l7 3l-7-1l-7-1l-7 0l-8 0l-7 0l-7 0zM835 477l18 0l17 2l17 4l17 5l16 4l17 6l-17-3l-16-3l-17-3l-17-3l-18 0l-17 0zM857 481l13 1l12 3l12 3l12 4l12 3l12 4l-12-2l-12-2l-12-2l-12-2l-12-2l-13 0zM834 488l3 1l3 0l2 1l3 1l3 1l3 2l3 1l3 2l3 1l3 2l3 2l3 2l3 2l2 2l3 3l3 2l-3-2l-3-2l-2-2l-3-2l-3-1l-3-2l-3-1l-3-2l-3-1l-3-1l-3-1l-3-1l-3-1l-3-1l-3 0l-2-1zM833 261l8 0l7 0l7 0l8-1l7 0l7-1l7 0l8-1l7-1l7-1l7-1l7-1l7-1l7-1l8-1l7-2l-8 2l-7 2l-7 1l-7 2l-7 1l-7 1l-7 1l-8 1l-7 1l-7 1l-7 1l-7 1l-8 0l-7 1l-7 0l-8 1zM850 488l6 1l5 0l6 1l6 1l5 1l6 2l5 1l6 2l6 2l5 1l5 2l6 3l5 2l6 2l5 3l5 2l-5-2l-5-2l-6-2l-5-2l-6-2l-5-2l-6-2l-5-1l-6-2l-5-1l-6-1l-5-1l-6-1l-6-1l-5 0l-6-1zM850 474l6 0l6 1l5 1l6 1l6 1l5 1l6 1l5 2l6 2l5 1l6 2l5 2l6 2l5 2l5 3l6 2l-6-2l-5-2l-5-2l-6-2l-5-1l-6-2l-5-1l-6-2l-5-1l-6-1l-5-1l-6-1l-6-1l-5 0l-6-1l-6 0zM845 232l4-1l3 0l4-1l3 0l4-1l4-1l3-1l4-1l3-1l4-2l3-1l4-2l4-2l3-1l4-2l3-2l-3 2l-4 2l-3 3l-4 2l-4 2l-3 1l-4 2l-3 2l-4 1l-3 1l-4 1l-4 2l-3 0l-4 1l-3 1l-4 0zM23 461l12-1l12-3l13-2l12-1l12 0l13-1l12 1l13-1l12-1l13 0l12-1l13 1l13 0l13-1l13 1l12 0l13-1l13-1l13-1l13 1l13 0l13 1l13 0l13 0l13 1l13-1l13 1l13 0l13 0l13 2l13 0l13 1l13 1l13-1l13 1l13 0l13-1l13 0l13 0l13 1l12 1l13-1l13 0l12 0l13 1l12 0l13-1l12 1l12 4l12-2l12-1l12 2l12-1l12 1l12 0l12 0l11 0l12 0l11 1l12 2l11-1l11 0l11 0l11-1l10 0l11-1l11 0l10 0l10 0l10 1l6 14l-7 15l7 14l-9 15l11 15l-3 14l-8 15l3 15l-6 14l6 15l-1 15l11 14l-6 15l-5 15l7 14l3 15l0 14l-3 14l-10 1l-11 0l-11 1l-11 1l-11-1l-11 0l-11 1l-11 0l-12 0l-11 0l-12 1l-12 0l-12 2l-11 0l-12 1l-12 0l-12 0l-13 0l-12 0l-12 0l-13 0l-12 0l-12 0l-13 1l-13 0l-12 0l-13 0l-13 0l-12-1l-13 0l-13 0l-13 0l-13 0l-13 1l-12 1l-13 0l-13 1l-13 0l-13 0l-13 0l-13 0l-13 1l-13-1l-13 0l-13 1l-13 0l-13 0l-13 0l-12 0l-13-1l-13 0l-13 0l-13-1l-12 0l-13 0l-13 0l-12 1l-13 0l-12 0l-12 0l-13-1l-12 1l-12-1l-12 1l-12-1l-12 1l-12 0l-12-3l-12-1l-11-2l-5-4l-3-14l-4-13l-4-21l-3-23l-1-28l-1-30l0-28l0-29l2-24l3-20l3-16l4-7zM864 467l15 0l16-3l15-3l14-3l14-4l14-3l-14 4l-14 4l-14 4l-15 3l-15 3l-16 0zM847 470l17 0l17 0l17-3l16-4l16-3l16-4l-16 4l-16 5l-16 4l-17 3l-17 0l-17 1zM869 472l14 0l14-3l14-2l14-2l13-3l13-2l-13 5l-13 4l-14 4l-13 4l-15 3l-14 1zM846 475l14 0l14 1l14-1l14-2l13-2l13-2l-13 4l-13 3l-14 4l-14 1l-14 1l-14 0zM876 481l10-1l10-1l9-1l10-1l9-1l9-1l-9 3l-9 3l-10 3l-9 2l-10 3l-9 1zM864 484l6 0l6 0l6 1l6 0l6 0l6 0l-6 2l-6 2l-6 1l-6 1l-6 1l-6 0zM863 491l15 0l14-2l14-2l13-2l13-2l13-2l-13 3l-13 3l-13 3l-14 3l-14 2l-15 0zM849 493l11 0l12 1l12 0l11-1l11-2l11-1l-11 3l-11 3l-11 3l-12 0l-11 1l-12 0zM845 499l12 0l11 0l11 1l11-1l11-2l11-1l-11 2l-11 2l-11 2l-11 0l-11 1l-12 0zM862 502l9 0l10 0l9 0l9-1l9 0l9 0l-9 2l-9 3l-9 2l-9 2l-10 1l-9 0zM879 505l7 0l7-1l7 0l7 0l7-1l7 0l-7 3l-7 2l-7 2l-7 1l-6 2l-8 1zM855 512l7 0l7 1l7 0l7 0l7-1l7-1l-7 2l-7 1l-7 0l-7 0l-7 1l-7 0zM855 514l10 0l9 0l10 0l9 0l10-1l9 0l-9 2l-10 2l-9 2l-10 0l-9 1l-10 0zM870 521l14 0l13-2l12-1l13-2l12-1l12-1l-12 2l-12 3l-12 2l-13 2l-13 2l-14 1zM864 525l9-1l9 1l8-1l8-1l9-1l8 0l-8 1l-9 2l-8 1l-8 1l-9 0l-9 1zM856 526l15 0l14 0l14-1l14-1l14-1l13-1l-13 3l-14 2l-13 3l-14 2l-15 1l-14 0zM878 530l3 0l3 1l2 0l3 1l3 1l3 1l-3 1l-3 1l-2 2l-3 1l-3 0l-3 1zM855 538l17 0l16 0l16-2l16-1l16-1l15-2l-15 3l-16 2l-15 2l-17 2l-16 1l-17 0zM881 542l7 0l6-1l6 0l6 0l6-1l6 0l-6 1l-6 1l-6 1l-6 1l-6 0l-7 1zM848 548l19 0l18 0l18-2l17-2l17-1l17-2l-17 3l-17 2l-17 2l-18 1l-18 1l-19 0zM863 548l9 0l9 0l9 0l9 1l9 0l9 0l-9 2l-9 2l-8 2l-9 1l-9 1l-10 0zM847 555l12 0l11 0l11 0l11 0l10 0l11 0l-11 1l-10 2l-11 1l-11 0l-11 1l-12 0zM857 558l14 0l15 0l14 0l14-1l14 0l13 0l-13 2l-14 2l-14 2l-14 1l-14 1l-15 0zM861 563l7 0l7 0l7 0l7 0l6 0l7 0l-7 1l-6 1l-7 1l-7 1l-7 0l-7 0zM858 567l17-1l17 0l17 0l16-1l16 0l15-1l-15 3l-16 1l-16 2l-17 2l-17 1l-17 0zM872 570l11 0l10 0l10-1l10 0l10 0l10 1l-10 1l-10 1l-10 1l-10 1l-10 1l-11 1zM864 575l10 0l9 0l10 0l9 0l9 0l10 1l-10 1l-9 1l-9 1l-10 1l-9 1l-10 0zM855 580l14 0l15-1l14 0l13 0l14 0l13-1l-13 1l-14 1l-13 1l-14 1l-15 1l-14 0zM866 582l7 0l8 1l8 0l7 1l8 0l7 1l-7 1l-8 1l-7 1l-8 1l-7 1l-8 0zM859 586l11 0l11 1l11 0l10 0l11 1l10 0l-10 2l-11 1l-10 1l-11 1l-11 0l-11 1zM859 592l13 0l12 0l12 0l12 1l12 0l12 1l-12 1l-12 2l-12 1l-12 1l-12 0l-13 1zM858 597l17 0l18 0l17 0l16 0l16 0l16 0l-16 0l-16 1l-16 1l-17 0l-18 1l-17 0zM882 601l9 0l8 0l9 1l9 0l8 1l8 0l-8 1l-8 0l-9 1l-9 0l-8 1l-9 0zM860 603l7 0l7 0l6 1l7 0l7 1l6 1l-6 1l-7 1l-7 1l-6 0l-7 1l-7 0zM868 609l6 0l7 0l7 1l7 0l6 1l7 0l-7 1l-6 0l-7 0l-7 1l-6 0l-7 1zM871 611l9 0l9 0l9 1l9 1l8 1l9 1l-9 1l-8 1l-9 1l-9 1l-8 0l-9 1zM860 620l12-1l12 0l11 1l12 0l11 1l11 1l-11 0l-11 0l-12 0l-11 0l-12 1l-12 0zM875 622l6 0l5 0l6 0l5 1l6 1l5 0l-5 1l-6 0l-5 1l-6 0l-5 0l-6 1zM876 626l11 0l10 1l11 1l11 1l10 1l10 1l-10 1l-10 1l-11 0l-10 0l-11 0l-11 1zM856 629l13 0l13 1l12 0l13 1l12 2l12 1l-12 0l-12 1l-12 0l-13 0l-13 1l-12 1zM848 635l14 0l14 0l13 1l14 1l13 1l13 1l-13 0l-13 0l-14 0l-13 1l-14 0l-14 1zM867 639l7 0l6 0l6 0l6 1l7 1l6 1l-6 1l-6 0l-7 1l-6 0l-6 1l-7 0zM868 642l4 0l5 1l5 0l5 0l5 1l4 1l-4 1l-5 0l-5 1l-5 0l-4 1l-5 0zM863 648l7 0l7 0l6 0l7 1l7 1l6 1l-6 0l-7 0l-7 1l-6 1l-7 0l-7 0zM848 652l15 0l16 0l15 1l14 2l15 1l14 2l-14 0l-15 0l-14-1l-15 1l-15 0l-16 1zM875 657l5 0l6 0l5 1l5 0l5 1l5 1l-5 0l-5 0l-5 0l-5 1l-5 0l-6 0zM848 659l14 0l14 0l14 1l13 2l14 2l13 2l-13 0l-14 0l-13-1l-14 1l-14 1l-14 1zM878 665l4 0l5 0l4 0l4 1l5 1l4 1l-4 0l-4 0l-5 0l-4 0l-5 1l-4 0zM881 668l3 0l3 0l3 1l3 1l4 0l3 1l-3 1l-3 0l-4 0l-3 0l-3 1l-3 0zM867 673l10 0l10 0l9 1l10 1l9 1l10 2l-10-1l-9-1l-10 0l-9-1l-10 1l-10 0zM863 678l9 0l10 0l10 0l9 2l10 1l9 2l-9-1l-10-1l-9 0l-10 0l-9 0l-10 0zM848 682l13 0l13 0l13 0l12 2l13 2l12 2l-12-1l-13 0l-12-1l-13 1l-13 0l-13 1zM858 687l8 0l8 0l8 0l8 0l8 2l7 1l-7 0l-8-1l-8 1l-8 0l-8 1l-8 0zM854 691l12 0l13-1l12 1l13 1l12 2l12 2l-12-1l-12-1l-13-2l-12 1l-13 0l-12 0zM866 693l6 0l6 0l6 0l6 1l6 2l5 1l-5 0l-6 0l-6 1l-6 1l-6 0l-6 1zM858 702l18-1l18 1l17 2l18 3l17 3l16 3l-16-2l-17-2l-18-3l-17-2l-18 0l-18 1zM875 704l5 0l5 0l5 1l5 1l5 2l5 1l-5 0l-5 0l-5 0l-5 0l-5 1l-5 0zM866 708l5 0l5 0l6 1l5 0l5 1l5 1l-5 0l-5 1l-5 0l-5 1l-6 0l-5 1zM862 715l6-1l6 0l7 0l6 0l6 1l7 2l-7-1l-6 0l-6 0l-6 0l-7 1l-6 0zM858 718l10-1l10 0l10 1l10 1l9 3l10 2l-10-1l-9-1l-10-1l-10 1l-10 0l-10 1zM852 690l6 1l7 0l6 1l6 0l7 1l6 1l6 1l7 1l6 1l6 2l6 1l6 2l6 1l6 2l6 2l6 1l-6-1l-6-1l-6-1l-6-1l-6-1l-6-1l-6-1l-6-1l-7-1l-6 0l-6-1l-7 0l-6-1l-6 0l-7 0l-6 0zM844 483l8 0l7-1l7-1l7 0l7-1l7-1l7-1l7-1l7-1l6-2l7-1l7-2l6-2l6-1l7-2l6-2l-6 2l-7 2l-6 3l-6 2l-7 2l-6 1l-7 2l-7 2l-7 1l-7 2l-7 1l-7 1l-7 1l-7 1l-7 0l-8 1zM845 697l8 0l7 1l8 0l8 1l7 1l8 0l7 1l8 1l7 1l7 2l8 1l7 1l7 2l7 2l7 1l7 2l-7-1l-7-2l-7-1l-7-1l-7-2l-7-1l-8-1l-7 0l-8-1l-7-1l-8 0l-7-1l-8 0l-8-1l-7 0l-8 0zM845 694l7 0l7 1l7 0l7 1l7 1l7 0l7 1l7 1l7 2l7 1l6 1l7 1l7 2l6 2l7 1l6 2l-6-1l-7-2l-6-1l-7-1l-7-1l-6-1l-7-1l-7-1l-7-1l-7-1l-7 0l-7-1l-7 0l-7 0l-7-1l-7 0zM848 715l7 1l8 0l8 1l7 1l7 0l8 1l7 2l8 1l7 1l7 2l7 1l7 2l7 2l7 2l7 2l7 2l-7-2l-7-2l-7-2l-7-1l-7-1l-7-2l-7-1l-7-1l-8-1l-7-1l-7-1l-8 0l-7-1l-8 0l-8-1l-7 0z"/></svg><svg class="paint paint-in slab-wide" viewBox="0 0 1000 220" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path class="ac" d="M20 21l10-1l10-1l10-2l10-2l11-1l10 0l11 0l10 0l11 0l11 0l11 1l10 0l11 0l11 0l11-2l12 1l11-1l11 0l11 1l12 0l11-1l11 1l12 0l11-1l12 0l12-1l11 0l12 0l11 1l12 0l12 1l12 0l11-1l12 1l12 0l12 0l11 0l12 0l12 0l12 1l11 1l12 1l12 0l12 0l11 1l12-1l12 1l11 0l12 0l12 0l11 0l12 2l11 0l12 0l11-1l12 1l11 0l11 0l11-1l12 0l11 1l11 0l11 0l11 0l11 1l10 0l11-1l11 0l10 0l11 0l10 0l10 0l11 0l10 1l10 1l10-1l10 1l9-1l10-1l9 0l-1 10l6 10l-4 10l0 10l-3 10l11 9l-21 11l11 9l-18 11l2 10l27 9l-14 10l-11 10l18 10l-5 10l2 9l-11 11l15 9l-9 0l-10 1l-10-1l-10 1l-11 0l-10-1l-10 0l-11 0l-10 1l-11 1l-10 1l-11 0l-11 0l-11 1l-11-1l-11 1l-11 1l-11 0l-11 0l-11 1l-12-1l-11 0l-11 0l-12 1l-11 0l-12 0l-11 0l-12-1l-11-1l-12 1l-12 1l-11 1l-12 0l-12 0l-11 0l-12 0l-12 0l-12 1l-11 1l-12 1l-12-1l-12 0l-12-1l-11 0l-12 1l-12 0l-11 0l-12 0l-12-1l-11-1l-12 1l-12 0l-11 0l-12 1l-11 0l-12 0l-11-1l-12 1l-11 0l-11 1l-11 0l-12 1l-11-1l-11 0l-11-1l-11 0l-10 0l-11 1l-11 0l-11-1l-10-1l-11 0l-10 1l-10 0l-10 0l-11 0l-10-1l-9-2l-10-1l-10-1l-3-4l-4-4l-2-13l-3-14l-2-16l-1-19l-1-20l0-19l0-19l2-17l1-16l3-8l3-7zM840 25l17 0l16 0l16 0l16 1l15-2l16-1l-15 3l-16 3l-16 1l-16 0l-16 1l-17 0zM836 27l18 0l17 0l17 0l16 1l17-2l15-1l-15 3l-17 3l-16 1l-17 1l-17 0l-18 0zM854 32l17 0l17 0l17 1l16-2l16-1l16-2l-16 3l-16 4l-16 2l-17 1l-17 1l-17 0zM860 40l12 0l11 0l11 0l12 1l11-1l11 0l-11 2l-11 2l-11 1l-12 1l-11 0l-12 1zM854 43l14 0l15 0l14 0l14 0l14-1l13-2l-13 3l-14 2l-14 1l-14 1l-15 1l-14 0zM842 50l17 0l17 0l17 0l16 1l16-2l16-1l-16 3l-16 3l-16 1l-17 1l-17 0l-17 0zM839 54l19 0l20 0l19 0l19 0l18-2l18-1l-18 2l-18 3l-19 1l-19 1l-19 0l-20 1zM826 59l19 0l19 0l18 1l19 0l17 0l18-1l-18 2l-17 2l-19 1l-18 1l-19 1l-19 0zM859 63l16 0l16 0l16 0l15 0l16-1l14-1l-14 3l-15 2l-16 2l-15 1l-16 1l-17 0zM865 68l15 0l14 0l15 0l14-1l14-1l14 0l-14 2l-14 2l-14 1l-14 1l-15 1l-15 0zM882 75l8 0l7 0l7 0l8 1l7 0l7 0l-7 2l-7 1l-8 1l-7 1l-7 0l-8 1zM826 79l16 0l15 0l16 1l15 0l14 1l15 0l-14 2l-15 1l-15 1l-16 1l-15 0l-16 1zM830 83l17 0l16 0l17 0l16 1l16 0l15 0l-15 1l-16 1l-16 1l-17 1l-16 0l-17 1zM858 90l14 0l14 0l13 1l13 0l13 0l13 0l-13 2l-13 1l-13 1l-13 1l-14 1l-13 0zM861 93l13 0l12 0l13 1l12 0l12 0l12 1l-12 1l-12 2l-12 1l-13 1l-12 0l-13 1zM857 100l17 0l16 0l17 0l16 1l16 0l16 1l-16 1l-16 2l-16 1l-16 1l-17 1l-17 1zM827 103l21 0l21 0l20 0l20 0l19 1l19 0l-19 2l-19 1l-20 1l-20 1l-21 1l-21 0zM860 110l15 0l15 0l15 0l14 0l14 0l14 0l-14 1l-14 1l-14 1l-15 0l-15 1l-15 0zM833 116l20 0l20 0l19 0l19 0l18 1l18 0l-18 1l-18 1l-19 1l-19 1l-20 0l-20 1zM866 122l12 0l11 0l11 0l12 0l11 1l11 0l-11 1l-11 0l-12 1l-11 0l-11 1l-12 0zM827 126l19 0l18 0l18 0l18 0l18 1l17 1l-17 1l-18 1l-17 1l-18 1l-19 1l-18 1zM847 129l16 0l16 0l16 0l15 1l15 1l15 1l-14 1l-16 0l-15 1l-16 1l-15 1l-17 1zM852 134l13 0l13 0l13 1l13 0l12 0l12 1l-12 1l-12 0l-13 1l-13 1l-13 0l-13 1zM855 140l12 0l13 0l12 0l11 1l12 1l12 1l-12 1l-11 1l-12 1l-12 1l-13 1l-12 0zM873 146l9 0l8 0l9 0l9 1l8 0l9 1l-8 1l-9 0l-9 0l-8 1l-9 0l-9 1zM854 150l14 0l15 0l14 0l14 0l14 1l14 2l-14 0l-13 0l-15 0l-14 1l-15 1l-14 0zM845 156l16 0l15 0l15 0l16 1l14 1l15 2l-15 1l-14 0l-15 1l-16 1l-15 1l-16 0zM878 158l7 0l8 1l7 0l7 1l7 1l7 1l-7 1l-7 0l-7 1l-7 1l-8 1l-7 0zM880 167l6 0l6 1l6 0l6 0l6 1l6 1l-6 0l-6 0l-6 1l-6 0l-6 1l-6 0zM826 171l17 0l17 0l17 0l17 1l17 0l16 3l-16-1l-17 1l-16 1l-17 1l-18 1l-17 1zM861 176l10 0l10 0l10 0l10 1l9 0l10 2l-10-1l-9 1l-10 1l-10 1l-10 0l-10 1zM867 178l10 0l10 1l10 0l10 1l9 1l10 2l-10 0l-9 1l-10 1l-10 1l-10 0l-10 1zM867 188l9 0l10 0l9 0l9 0l9 1l10 1l-10 0l-9 0l-9 1l-9 1l-10 0l-9 0zM833 191l16 0l17 0l16 0l16 0l15 1l16 3l-16-1l-15 1l-16 1l-16 1l-16 1l-17 1zM883 199l2 0l2 0l1 1l2 0l1 1l2 1l1 1l2 1l1 1l2 1l1 1l2 1l2 2l1 1l2 2l1 1l-1-1l-2-1l-1-2l-2-1l-2-1l-1-1l-2-1l-1-1l-2 0l-1-1l-2 0l-1-1l-2 0l-1-1l-2 0l-2 0zM882 195l5 0l5 0l5 1l4 0l5 1l5 0l5 1l5 1l5 1l5 1l4 1l5 1l5 1l5 1l4 2l5 1l-5-1l-4-1l-5-1l-5-1l-4-1l-5-1l-5-1l-5 0l-5-1l-5 0l-5-1l-4 0l-5-1l-5 0l-5 0l-5 0z"/></svg>
+      <dl class="figures three reveal">
+        <div style="--i:0"><dt><span class="fig"><span class="n">52</span>–<span class="n">62</span>%</span></dt><dd>fewer tokens than Playwright MCP</dd></div>
+        <div style="--i:1"><dt><span class="fig"><span class="n">16</span>–<span class="n">32</span>%</span></dt><dd>less time</dd></div>
+        <div style="--i:2"><dt><span class="fig"><span class="n">37</span>–<span class="n">54</span>%</span></dt><dd>fewer tool calls</dd></div>
+      </dl>
+      </div>
+      <p><a href="benchmark/#real-sites">Read the results on real sites</a></p>
+      <p class="small">Both measurements are of fixed lists of checks, the same for every tool, not of open-ended exploration.</p>
+    </div>
   </div>
 </section>
 
 <section class="part" id="install">
-  <div class="wrap">
-    <h2>Install</h2>
-    <p>FastQA runs on your computer, so it can test apps on localhost and staging sites. It needs Node.js 20+ and a browser: Chrome or Edge is enough, otherwise run <code>npx playwright install chromium</code> once.</p>
+  <svg class="paint rule paint-in reveal" viewBox="0 0 1200 24" preserveAspectRatio="none" aria-hidden="true" focusable="false"><use href="#rule-g"/></svg>
+  <div class="wrap reveal">
+    <h2 class="rv">Install</h2>
+    <p class="rv" style="--d:1">FastQA runs on your computer, so it can test apps on localhost and staging sites. It needs Node.js 20+ and a browser: Chrome or Edge is enough, otherwise run <code>npx playwright install chromium</code> once.</p>
     <div class="ways">
-      <div>
+      <div class="rv" style="--d:2">
         <h3>Claude Code, as a plugin</h3>
         <p>Adds the server and <code>/fastqa:qa</code>, a command that starts a QA session.</p>
-        <pre class="cmd"><code>/plugin install fastqa --marketplace VnKk8/FastQA-MCP</code></pre>
+        <pre class="cmd" data-copy="the Claude Code plugin command"><code>/plugin install fastqa <span class="nb">--marketplace</span> <span class="nb">VnKk8/FastQA-MCP</span></code></pre>
       </div>
-      <div>
+      <div class="rv" style="--d:3">
         <h3>Claude Code, the server only</h3>
-        <pre class="cmd"><code>claude mcp add fastqa -- npx -y fastqa-mcp@latest</code></pre>
+        <pre class="cmd" data-copy="the Claude Code server command"><code>claude mcp add fastqa <span class="nb">-- npx</span> -y <span class="nb">fastqa-mcp@latest</span></code></pre>
       </div>
-      <div>
+      <div class="rv" style="--d:4">
         <h3>Claude Desktop, Cursor and other MCP clients</h3>
         <p>Add this entry to the client's MCP settings: <code>claude_desktop_config.json</code> for Claude Desktop, <code>.cursor/mcp.json</code> for Cursor.</p>
-        <pre class="cmd"><code>{
+        <pre class="cmd" data-copy="the MCP settings entry"><code>{
   "mcpServers": {
     "fastqa": {
       "command": "npx",
@@ -238,17 +589,19 @@ QA: 1 new candidate finding (highest HIGH) · 2 requests observed · 1/1 asserti
 </section>
 
 <section class="part" id="privacy">
-  <div class="wrap">
-    <h2>What it sends: nothing</h2>
-    <p>FastQA opens only the pages your agent asks for, makes no network requests of its own and has no telemetry. Flows, reports and screenshots stay in your project's <code>.fastqa</code> folder, with recognised secrets masked.</p>
-    <p><a href="https://github.com/VnKk8/FastQA-MCP/blob/main/PRIVACY.md">Privacy</a> and <a href="https://github.com/VnKk8/FastQA-MCP/blob/main/SECURITY.md">how to report a vulnerability</a></p>
+  <svg class="paint rule paint-in reveal" viewBox="0 0 1200 24" preserveAspectRatio="none" aria-hidden="true" focusable="false"><use href="#rule-g" transform="matrix(-1 0 0 1 1200 0)"/></svg>
+  <div class="wrap reveal">
+    <h2 class="rv">What it sends: <span class="hl"><svg class="paint swipe paint-in" viewBox="0 0 300 60" preserveAspectRatio="none" aria-hidden="true" focusable="false"><use href="#swipe-g"/></svg>nothing</span></h2>
+    <p class="rv" style="--d:1">FastQA opens only the pages your agent asks for, makes no network requests of its own and has no telemetry. Flows, reports and screenshots stay in your project's <code>.fastqa</code> folder, with recognised secrets masked.</p>
+    <p class="rv" style="--d:2"><a href="https://github.com/VnKk8/FastQA-MCP/blob/main/PRIVACY.md">Privacy</a> and <a href="https://github.com/VnKk8/FastQA-MCP/blob/main/SECURITY.md">how to report a vulnerability</a></p>
   </div>
 </section>
 </main>
 
 <footer>
+  <svg class="paint rule paint-in reveal" viewBox="0 0 1200 24" preserveAspectRatio="none" aria-hidden="true" focusable="false"><use href="#rule-g" transform="matrix(-1 0 0 1 1200 0)"/></svg>
   <div class="wrap">
-    <p>FastQA is made by Ivan Velkov Velev, an independent developer, and is open source under the MIT license. This page sets no cookies and runs no scripts.</p>
+    <p>FastQA is made by Ivan Velkov Velev, an independent developer, and is open source under the MIT license. This page sets no cookies and loads nothing from other sites; its one short script, written into the page, plays the animations and copies a command when you ask.</p>
     <ul>
       <li><a href="https://github.com/VnKk8/FastQA-MCP">GitHub</a></li>
       <li><a href="https://www.npmjs.com/package/fastqa-mcp">npm</a></li>

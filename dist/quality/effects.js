@@ -190,13 +190,13 @@ export function keyedRetries(e) {
 }
 /** What the person was told right after the action: its own window and the gap until the next action. Not later. */
 export function outcomeTold(e) {
-    const out = { success: [], error: [], mixed: false, strong: false, validation: false };
+    const out = { success: [], error: [], mixed: false, strong: false, validation: false, byField: [] };
     for (const p of [e.probe, e.gap]) {
         if (!p)
             continue;
         if (p.invalid.length || p.marked)
             out.validation = true;
-        for (const m of p.messages) {
+        for (const m of [...p.messages, ...(p.toned ?? [])]) {
             if (!m.tone)
                 continue;
             if (m.tone === 'mixed') {
@@ -208,18 +208,13 @@ export function outcomeTold(e) {
                 out[m.tone].push(m.text);
                 out.strong ||= m.by === 'class';
             }
-        }
-        for (const t of p.toned ?? []) {
-            if (t.tone === 'mixed')
-                out.mixed = true;
-            else if (t.tone === 'success' || t.tone === 'error') {
-                out[t.tone].push(t.text);
-                out.strong ||= t.by === 'class';
-            }
+            if (m.tone === 'error' && m.field !== undefined)
+                out.byField.push(m.text);
         }
     }
     out.success = [...new Set(out.success)];
     out.error = [...new Set(out.error)];
+    out.byField = [...new Set(out.byField)];
     return out;
 }
 /** Feedback categories of an action, for behaviour signatures: success, error, validation, navigation, new tab, dialog, download. */
@@ -262,7 +257,8 @@ export function falseSuccess(e, j) {
 /**
  * An error message that says the input was not accepted (invalid, required, already taken, expired, does not match…).
  * That is the page answering the person, and HTTP 200 is how many applications deliver such an answer: no contradiction
- * between what was sent and what was shown. English wording only; other languages keep the plain rule.
+ * between what was sent and what was shown. English wording only: in any language, a message that stands by one field
+ * (Told.byField) is such an answer too.
  */
 const REJECTED = /\b(not (a )?valid|invalid|incorrect|(is|are) required|required field|must (be|contain|have|match|include)|do(es)? not match|doesn'?t match|don'?t match|already (exists?|taken|in use|registered|been used|used)|too (short|long|many|few|large|small|weak)|(has|is|have) expired|expired (code|coupon|card|link|token|voucher)|please (enter|select|choose|provide|fill|check|correct)|at (least|most) \d|minimum|maximum)\b/i;
 /** True when every error message of the action reads as a rejected input. */
@@ -285,8 +281,9 @@ export function falseFailure(e, j) {
     const t = outcomeTold(e);
     if (!t.error.length || t.success.length || t.mixed || t.validation)
         return undefined;
-    // the page said the input was not accepted: an answer to the person, not an operation that failed behind a 2xx
-    if (rejectedInput(t.error))
+    // the page said the input was not accepted, in words or by where it said it (beside a field): an answer to the
+    // person, not an operation that failed behind a 2xx. One message that is neither keeps the lead.
+    if (t.error.every((m) => rejectedInput([m]) || t.byField.includes(m)))
         return undefined;
     // another call that failed meanwhile (background or ambiguous, so not in this action's list) may be what the message
     // is about: then it is no lead. Asked only now, when everything else points to a false failure.

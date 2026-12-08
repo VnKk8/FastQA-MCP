@@ -278,7 +278,14 @@ function fastqa(page: import('@playwright/test').Page) {
       const m = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\\s+(.+)$/i.exec(spec);
       const method = m?.[1].toUpperCase(); const urlPart = m ? m[2] : spec;
       const okStatus = (st: number) => /^\\dxx$/i.test(want) ? Math.floor(st / 100) === Number(want[0]) : /^<\\d+$/.test(want) ? st > 0 && st < Number(want.slice(1)) : st === Number(want);
-      const match = (e: Ev) => e.kind === 'http' && (!method || e.method === method) && matches(e.url!, urlPart);
+      // a path with placeholders ("/items/{id}", as fastqa names a group of calls) matches every path it stands for
+      const urlMatches = (actual: string, expected: string) => {
+        if (matches(actual, expected)) return true;
+        if (!/\\{[^/{}?#]+\\}/.test(expected)) return false;
+        const src = expected.split(/\\{[^/{}?#]+\\}/).map((p) => p.replace(/[.*+?^$(){}|[\\]\\\\]/g, '\\\\$&')).join('[^/?#]+');
+        try { return new RegExp(src).test(actual); } catch { return false; }
+      };
+      const match = (e: Ev) => e.kind === 'http' && (!method || e.method === method) && urlMatches(e.url!, urlPart);
       // no call or page matches: the other requests that do are judged (fastqa replay does the same)
       const hits = () => { const h = log.filter(match); return h.length ? h : other.filter(match); };
       // the latest matching response decides (fastqa replay narrows further, to the latest action's requests)

@@ -28,7 +28,7 @@ const writeFlow = (dir, name, steps, extra = {}) => {
     'Not executed: "Delete" matches 2 elements and fastqa does not guess the target of a destructive action', /in "Invoice 1001/, /in "Invoice 1002/);
   lacks('destructive and ambiguous: no request was sent', out, '/api/intel/delete', 'Deleted');
   out = await s.call('act', { steps: [{ do: 'click', target: 'Delete', within: 'Invoice 1001' }, { do: 'expect_text', value: 'Deleted Invoice 1001' }] });
-  has('within: the Delete of that row', out, /^PASSED 2\/2/, 'click "Delete" within "Invoice 1001"', 'POST /api/intel/delete/{id} 200');
+  has('within: the Delete of that row', out, /^PASSED 2\/2/, 'click "Delete" within "Invoice 1001"', 'POST /api/intel/delete/1 200');
   const net = await s.call('evidence', { view: 'network', path: '/api/intel/delete' });
   has('within: the request went to that row', net, '/api/intel/delete/1');
   lacks('within: never the other row', net, '/api/intel/delete/2');
@@ -144,6 +144,22 @@ const writeFlow = (dir, name, steps, extra = {}) => {
   await rule('falsefailure', 'Submit order', 'FALSE-FAILURE', true, 'HTTP 201 with an error alert');
   await rule('validation', 'Create account', 'FALSE-FAILURE', false, 'the browser blocked the form (validation)');
   await rule('rejected', 'Apply code', 'FALSE-FAILURE', false, 'the page rejected the input and said why (HTTP 200 is how many apps answer that)');
+  // the same in a language without a word list: where the message stands says what it is about, not its words
+  await rule('besidebg', 'Изпрати', 'FALSE-FAILURE', false, 'a message in another language beside one field of a form of two');
+  await rule('namedbg', 'Изпрати', 'FALSE-FAILURE', false, 'a message in another language that a field names (aria-describedby)');
+  await rule('onemarkedbg', 'Изпрати', 'FALSE-FAILURE', false, 'a message under the only field, which the page marked');
+  await rule('topbg', 'Изпрати', 'FALSE-FAILURE', true, 'a notice in another language at the top of the form: about no one field');
+  await rule('onebg', 'Изпрати', 'FALSE-FAILURE', true, 'an unmarked message under the only field of a form of one: a failure is shown there too');
+  // markup of real design systems and component libraries (Q6): a group of fields, a styled box, a message wrapped
+  // twice, text coloured as danger; and red things beside no field, which say nothing
+  await rule('groupbg', 'Изпрати', 'FALSE-FAILURE', false, 'a message that a group of fields points to (a date of three fields)');
+  await rule('styledbg', 'Изпрати', 'FALSE-FAILURE', false, 'a message beside a styled box that hides its field and shows its label');
+  await rule('wrappedbg', 'Изпрати', 'FALSE-FAILURE', false, 'a message that a component library wraps twice under the box of its field');
+  await rule('redbg', 'Изпрати', 'FALSE-FAILURE', false, 'a red count, a red word in a list and a red button, beside no field');
+  // text coloured as danger beside the field is the page refusing the form: not "sent with … see whether the answer refuses it"
+  out = await run('dangerbg', [{ do: 'fill', target: 'Имейл', value: 'ann@' }, { do: 'click', target: 'Изпрати' }]);
+  matrix.push({ ruleId: 'FALSE-FAILURE', scenario: 'text coloured as danger beside one field, after a real submit', expectFinding: false, got: / FALSE-FAILURE /.test(out) });
+  lacks('text coloured as danger beside a field is a refusal: the form is not called sent', out, 'sent with', ' FALSE-FAILURE ');
   out = await run('unrelated', [{ do: 'click', target: 'Save note' }, { do: 'click', target: 'Show tip' }]);
   matrix.push({ ruleId: 'FALSE-FAILURE', scenario: 'an error toast of a later action', expectFinding: false, got: / FALSE-FAILURE /.test(out) });
   lacks('FALSE-FAILURE not raised: the error toast belongs to a later action without a submission', out, 'FALSE-FAILURE');

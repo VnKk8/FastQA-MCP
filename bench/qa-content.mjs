@@ -31,6 +31,24 @@ const cart = (title, keep) => html(title, '<div id="line"></div>', `
 const pages = {
   '/cart': () => cart('Cart', '() => 2'),                      // the defect: whatever was sent, 2 comes back
   '/cart-ok': () => cart('Cart that keeps', '(s) => s'),       // the opposite: the value is kept
+  // a save that brings each value back as another one, in ways 1.0.13 called the same: another day with the same
+  // numbers, another currency, cut, a letter lost, the neighbouring size, a time with its parts swapped
+  '/profile-bad': () => html('Profile', `<label>Birthday <input id="bd"></label> <label>Price limit <input id="pr"></label> <label>First name <input id="fn"></label>
+<label>Email <input id="em"></label> <label>Size <select id="sz"><option>S</option><option>XL</option><option>XXL</option></select></label> <label>Call time <input id="ct"></label>
+<button type="button" id="sv">Save</button>`, `document.getElementById('sv').onclick = async () => { await fetch('/api/qty', { method: 'POST', body: 'p' });
+  const set = (id, v) => { document.getElementById(id).value = v; };
+  set('bd', '2026-06-12'); set('pr', '€10'); set('fn', 'Jo'); set('em', 'ann@example.co'); set('sz', 'XXL'); set('ct', '05:10'); say('Saved'); };`),
+  // a save that writes each value the Bulgarian way: the same day with its month as a word, the national phone number
+  '/profile-bg': () => html('Профил', `<div lang="bg"><label>Рождена дата <input id="bd"></label> <label>Телефон <input id="ph"></label> <label>Сума <input id="am"></label>
+<button type="button" id="sv">Запази</button></div>`, `document.getElementById('sv').onclick = async () => { await fetch('/api/qty', { method: 'POST', body: 'p' });
+  const set = (id, v) => { document.getElementById(id).value = v; };
+  set('bd', '6 декември 2026 г.'); set('ph', '088 123 4567'); set('am', '12,50 лв.'); say('Запазено'); };`),
+  // a day and a month that change places: written back the same way, and read month first on a page in German
+  '/date-swap': () => html('Delivery', `<label>Delivery date <input id="dd"></label> <button type="button" id="sv">Save</button>`, `document.getElementById('sv').onclick = async () => { await fetch('/api/qty', { method: 'POST', body: 'd' });
+  const f = document.getElementById('dd'); const p = f.value.split('/'); f.value = [p[1], p[0], p[2]].join('/'); say('Saved'); };`),
+  '/date-de': () => html('Lieferung', `<div lang="de"><label>Lieferdatum <input id="ld"></label> <label>Rechnungsdatum <input id="rd"></label> <button type="button" id="sv">Speichern</button></div>`, `document.getElementById('sv').onclick = async () => { await fetch('/api/qty', { method: 'POST', body: 'd' });
+  const iso = (id, dayFirst) => { const f = document.getElementById(id); const p = f.value.split('/'); f.value = dayFirst ? p[2] + '-' + p[1] + '-' + p[0] : p[2] + '-' + p[0] + '-' + p[1]; };
+  iso('ld', false); iso('rd', true); say('Gespeichert'); };`),
   '/cart-fmt': () => html('Cart that formats', `<label>Amount <input id="a" value="1"></label> <label>Phone <input id="p"></label> <label>Name <input id="n"></label> <label>Date <input id="d"></label> <button type="button" id="s">Save</button>`, `
   document.getElementById('s').onclick = async () => { await fetch('/api/qty', { method: 'POST', body: 'x' });
     document.getElementById('a').value = Number(document.getElementById('a').value).toFixed(2);
@@ -75,6 +93,12 @@ const pages = {
   '/stock-a': () => html('Stock a', `<form><label>Pieces <input type="number" min="1" max="15"></label> <input type="number" min="2" max="9"> <button>Add</button></form>`),
   '/stock-b': () => html('Stock b', `<form><label>Pieces <input type="number" min="1" max="12"></label> <input type="number" min="3" max="7"> <button>Add</button></form>`),
   '/find': () => html('Find', `<form role="search"><label>Search <input id="s" type="search"></label> <button>Go</button></form>`),
+  // the same fields with names in another language: what they are for is in their autofill token or keyboard
+  '/details-bg': () => html('Данни', `<form><label>Телефон <input id="ph" autocomplete="tel"></label> <label>Пощенски код <input id="zip" autocomplete="shipping postal-code"></label>
+<label>Имейл <input id="em" inputmode="email"></label> <label>Град <input id="ct" autocomplete="address-level2"></label> <button>Напред</button></form>`),
+  // the same purposes by the words of the name only, in other languages, and names that only look alike
+  '/details-words': () => html('Details', `<form><label>Telefonnummer <input id="a"></label> <label>Teléfono móvil <input id="b"></label> <label>Courriel <input id="c"></label>
+<label>Пощенски код <input id="d"></label> <label>CAP <input id="e"></label> <label>Captcha <input id="f"></label> <label>Capital city <input id="g"></label> <label>Telephoto lens <input id="h"></label> <button>Weiter</button></form>`),
   // 5. forms that are sent, each with fields of its own names (an idea is named once in a session). `how` handles it.
   ...Object.fromEntries(Object.entries({
     '/order': [`<label>Name <input id="nm"></label> <label>Daytime phone <input id="ph"></label> <label>Postcode <input id="zip"></label> <label>Promo code <input id="cp"></label> <label>Billing e-mail <input id="be"></label>`, `f.onsubmit = async (e) => { e.preventDefault(); await fetch('/api/qty', { method: 'POST', body: 'o' }); say('Order received'); };`],
@@ -104,6 +128,9 @@ const pages = {
     // the opposites: a refusal that is about no field, and a value of a placeholder
     '/order-vague': [`<label>Depot phone <input id="ph"></label> <label>Depot postcode <input id="zip"></label>`, `f.onsubmit = (e) => { e.preventDefault(); document.getElementById('st').className = 'error'; say('Error: please correct the form'); };`],
     '/order-part-var': [`<label>Agent phone <input id="ph"></label> <label>Agent e-mail <input id="em"></label>`, `f.onsubmit = (e) => { e.preventDefault(); say('Please enter a valid e-mail address'); };`],
+    // …in a language without a word list: a message beside the address field, with no mark and no field name in it
+    '/order-beside': [`<div><label for="ph">Телефон</label> <input id="ph" autocomplete="tel"></div> <div><label for="zip">Пощенски код</label> <input id="zip" autocomplete="postal-code"></div> <div><label for="em">Имейл</label> <input id="em" autocomplete="email"><span id="em-note"></span></div>`,
+      `f.onsubmit = (e) => { e.preventDefault(); document.getElementById('em-note').innerHTML = '<span class="field-error">Моля, проверете адреса</span>'; };`],
   }).map(([path, [fields, how, attrs = '']]) => [path, () => html(`Order ${path.slice(7) || 'form'}`, `<form id="f"${attrs}>${fields} <button id="go">Place order</button></form>`, `const f = document.getElementById('f'); ${how}`)])),
   // a form that a click puts into the page, filled and sent in the same batch
   '/order-late': () => html('Order later', `<button type="button" id="start">Start order</button><div id="box"></div>`, `document.getElementById('start').onclick = () => { document.getElementById('box').innerHTML = '<form id="f"><label>Shop phone <input id="ph"></label> <button id="go">Place order</button></form>'; document.getElementById('f').onsubmit = async (e) => { e.preventDefault(); await fetch('/api/qty', { method: 'POST', body: 'o' }); say('Order received'); }; };`),
@@ -181,6 +208,24 @@ const KEPT = /↳ (holds|shows) "|↳ (un)?checked again/;
   out = await act([{ do: 'fill', target: 'Amount', value: '4' }, { do: 'fill', target: 'Phone', value: '5555550123' }, { do: 'fill', target: 'Name', value: ' ann lee' }, { do: 'fill', target: 'Date', value: '2026-12-06' }, { do: 'click', target: 'Save' }]);
   has('values the page writes differently: 4.00, a formatted phone number, capitals, a date in another order', out, 'PASSED 5/5');
   lacks('…say nothing', out, KEPT);
+  await s.call('open', { url: `${base}/profile-bad` });
+  out = await act([{ do: 'fill', target: 'Birthday', value: '2026-12-06' }, { do: 'fill', target: 'Price limit', value: '$10' }, { do: 'fill', target: 'First name', value: 'Joanna' },
+    { do: 'fill', target: 'Email', value: 'ann@example.com' }, { do: 'select', target: 'Size', value: 'XL' }, { do: 'fill', target: 'Call time', value: '10:05' }, { do: 'click', target: 'Save' }]);
+  has('another day with the same numbers, another currency, a cut name, a lost letter, the next size, a swapped time: each is said', out, 'PASSED 7/7',
+    '↳ holds "2026-06-12" after click "Save", not the "2026-12-06" entered', '↳ holds "€10" after click "Save", not the "$10" entered',
+    '↳ holds "Jo" after click "Save", not the "Joanna" entered', '↳ holds "ann@example.co" after click "Save", not the "ann@example.com" entered',
+    '↳ shows "XXL" after click "Save", not the "XL" chosen', '↳ holds "05:10" after click "Save", not the "10:05" entered');
+  await s.call('open', { url: `${base}/profile-bg` });
+  out = await act([{ do: 'fill', target: 'Рождена дата', value: '2026-12-06' }, { do: 'fill', target: 'Телефон', value: '+359 88 123 4567' }, { do: 'fill', target: 'Сума', value: '12.50' }, { do: 'click', target: 'Запази' }]);
+  has('values a page in another language writes its own way: the month as a word of that language, a national phone number, a decimal comma', out, 'PASSED 4/4');
+  lacks('…say nothing', out, KEPT);
+  await s.call('open', { url: `${base}/date-swap` });
+  out = await act([{ do: 'fill', target: 'Delivery date', value: '06/12/2026' }, { do: 'click', target: 'Save' }]);
+  has('a date written back the same way with its day and month swapped', out, 'PASSED 2/2', '↳ holds "12/06/2026" after click "Save", not the "06/12/2026" entered');
+  await s.call('open', { url: `${base}/date-de` });
+  out = await act([{ do: 'fill', target: 'Lieferdatum', value: '06/12/2026' }, { do: 'fill', target: 'Rechnungsdatum', value: '06/12/2026' }, { do: 'click', target: 'Speichern' }]);
+  has('a page in German that reads a date month first', out, 'PASSED 3/3', '↳ holds "2026-06-12" after click "Speichern", not the "06/12/2026" entered');
+  lacks('…and not the one it reads day first, as German writes it', out, '"2026-12-06"');
   await s.call('open', { url: `${base}/comment` });
   out = await act([{ do: 'fill', target: 'Comment', value: 'A test comment' }, { do: 'fill', target: 'Name', value: 'Ann' }, { do: 'click', target: 'Post' }]);
   has('a form that is emptied after its submit', out, 'PASSED 3/3');
@@ -294,6 +339,17 @@ const KEPT = /↳ (holds|shows) "|↳ (un)?checked again/;
   lacks('…with no example', last, 'e.g.');
   out = await s.call('open', { url: `${base}/find` });
   has('a search field: a term nothing matches', out, '"Search" ← "zzqqx" (a term nothing matches)');
+  out = await s.call('open', { url: `${base}/details-bg` });
+  has('a field whose name is in another language says what it is for by its autofill token or keyboard', out,
+    /textbox "Телефон" autocomplete:tel\b/, /textbox "Пощенски код" autocomplete:postal-code\b/, /textbox "Имейл" inputmode:email\b/);
+  lacks('…and only that: a city is no phone, e-mail or postal code', out, /textbox "Град" (autocomplete|inputmode):/);
+  out = await s.call('evidence', { view: 'forms' });
+  has('…so it gets the same ideas as an English one', out, /Телефон[^\n]*not a phone number/, /Пощенски код[^\n]*not a postal code/, /Имейл[^\n]*not an e-mail address/);
+  await s.call('open', { url: `${base}/details-words` });
+  out = await s.call('evidence', { view: 'forms' });
+  has('a field that says what it is for in the words of another language only', out, /Telefonnummer[^\n]*not a phone number/, /Teléfono móvil[^\n]*not a phone number/,
+    /Courriel[^\n]*not an e-mail address/, /Пощенски код[^\n]*not a postal code/, /CAP[^\n]*not a postal code/);
+  lacks('…not a name that only starts like one', out, /Captcha[^\n]*not a/, /Capital city[^\n]*not a/, /Telephoto lens[^\n]*not a/);
   out = await s.call('open', { url: `${base}/need` });
   has('a limit the page declares is an example: the values at it and just below', out, '2 fields (2 required)', 'e.g. "Age" ← "17", "18" (min 18)');
   lacks('…a required field left empty is not: the line already counts the required fields', out, '(required)');
@@ -342,7 +398,7 @@ const KEPT = /↳ (holds|shows) "|↳ (un)?checked again/;
   await s.call('open', { url: `${base}/order-tried` });
   out = await act([{ do: 'fill', target: 'Mobile phone', value: 'not-a-number' }, { do: 'fill', target: 'ZIP', value: '10001' }, { do: 'fill', target: 'Voucher', value: 'SAVE10' }, go]);
   has('a form sent with letters for a phone number: said as that, with what to look at', out, 'PASSED 4/4',
-    /↳ POST \/api\/qty 200[^\n·]* · sent with "Mobile phone" = "not-a-number" \(not a phone number\): see whether the answer refuses it\n/);
+    /↳ POST \/api\/qty 200[^\n·]* · sent with "Mobile phone" = "not-a-number" \(not a phone number\): see whether the answer refuses it; if it is taken, read it back after a reload\n/);
   out = await act([go]);
   lacks('…once', out, 'sent with');
 
@@ -350,7 +406,7 @@ const KEPT = /↳ (holds|shows) "|↳ (un)?checked again/;
   await s.call('open', { url: `${base}/order-plain` });
   out = await act([{ do: 'fill', target: 'Telephone', value: 'call me' }, { do: 'fill', target: 'Post code', value: 'xyz' }, go]);
   has('a form sent the plain way, to another page, with two such values', out, 'PASSED 3/3',
-    /↳ → \/order-done[^\n·]* · sent with "Telephone" = "call me" \(not a phone number\), "Post code" = "xyz" \(not a postal code\): see whether the answer refuses them\n/);
+    /↳ → \/order-done[^\n·]* · sent with "Telephone" = "call me" \(not a phone number\), "Post code" = "xyz" \(not a postal code\): see whether the answer refuses them; if they are taken, read them back after a reload\n/);
 
   // the opposites: nothing is said of a form that was refused, of fields that are no form, of a secret
   for (const [path, what, field, shown] of [
@@ -400,7 +456,7 @@ const KEPT = /↳ (holds|shows) "|↳ (un)?checked again/;
   // that sent it).
   out = await act([{ do: 'goto', value: `${base}/order-b1` }, { do: 'fill', target: 'Line phone', value: 'no-digits' }, go]);
   has('a page reached, filled and sent in one batch: the form is read all the same', out, 'PASSED 3/3',
-    /↳ POST \/api\/qty 200[^\n·]* · sent with "Line phone" = "no-digits" \(not a phone number\): see whether the answer refuses it\n/);
+    /↳ POST \/api\/qty 200[^\n·]* · sent with "Line phone" = "no-digits" \(not a phone number\): see whether the answer refuses it; if it is taken, read it back after a reload\n/);
   out = await act([{ do: 'goto', value: `${base}/order-b2` }, { do: 'fill', target: 'Desk phone', value: 'letters' }, go]);
   has('…and a form that gives no answer', out, 'the form was not sent and nothing says why', `it held "Desk phone" = "letters" (not a phone number): ${HELD}`);
   await s.call('open', { url: `${base}/order-late` });
@@ -445,6 +501,12 @@ const KEPT = /↳ (holds|shows) "|↳ (un)?checked again/;
   out = await act([{ do: 'fill', target: 'Agent phone', value: '{{phoneword}}' }, { do: 'fill', target: 'Agent e-mail', value: 'user@' }, go]);
   has('a refusal that passes over the value of a placeholder', out, 'PASSED 3/3');
   lacks('…does not echo it', out, 'letters-only', NOT_NAMED);
+  // in a language without a word list: a message beside one field names that field, by where it stands
+  await s.call('open', { url: `${base}/order-beside` });
+  out = await act([{ do: 'fill', target: 'Телефон', value: 'abc' }, { do: 'fill', target: 'Пощенски код', value: 'abc' }, { do: 'fill', target: 'Имейл', value: 'user@' }, go]);
+  has('a refusal in another language beside the address field: the other two are the ones passed over', out, 'PASSED 4/4',
+    `${NOT_NAMED} "Телефон" = "abc" (not a phone number), "Пощенски код" = "abc" (not a postal code): leave them in`);
+  lacks('…not the field it stands beside', out, '"Имейл" = ');
 }
 
 // ---------------------------------------------------------------- 6. the plan from the user's request, and what is still open
@@ -480,7 +542,8 @@ const KEPT = /↳ (holds|shows) "|↳ (un)?checked again/;
   out = await act([{ do: 'select', target: 'Currency', value: 'EUR' }, { do: 'click', target: 'Apply' }, { do: 'expect_text', value: 'Applied' }], { plan_item: 4 });
   has('an item on another page: one is left', out, /\nplan: not yet 5 "the cart can be emptied"$/);
   out = await act([{ do: 'click', target: 'Apply' }], { plan_item: 5 });
-  has('the last item: the plan is run', out, /\nplan: all 5 items run$/);
+  // run is not verified: items 2 and 5 were only clicked, and item 3's failed check is a verdict like a passed one
+  has('the last item: the plan is run, and the items no check was made for are named by number', out, /\nplan: all 5 items run, 2 of them without a check \(2, 5\)$/);
   out = await act([{ do: 'click', target: 'Apply' }]);
   lacks('a batch without an item, with nothing open: nothing is said', out, 'plan:');
   // a session that was given no plan

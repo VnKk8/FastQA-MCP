@@ -279,14 +279,17 @@ export async function movedAfter(st, capMs) {
         const [l0, y0] = st.before.s[i];
         const [l1, y1] = now.s[i];
         const parts = [];
-        const rtl = getComputedStyle(e).direction === 'rtl';
+        const cs = getComputedStyle(e);
+        const rtl = cs.direction === 'rtl';
+        // a scroller that snaps goes on to its next stop after the finger lifts by design (see coastLine)
+        const snap = !!cs.scrollSnapType && cs.scrollSnapType !== 'none';
         if (l0 !== l1)
             parts.push(`scrollLeft ${l0} → ${l1}${rtl ? ' (right to left: scrollLeft is 0 at the start and goes negative)' : ''}`);
         if (y0 !== y1)
             parts.push(`scrollTop ${y0} → ${y1}`);
         if (parts.length) {
             scrolled.push(`${name(e)} ${parts.join(', ')}`);
-            moves.push({ name: name(e), ...(l0 !== l1 ? { x: [l0, l1] } : {}), ...(y0 !== y1 ? { y: [y0, y1] } : {}), ...(rtl ? { rtl } : {}) });
+            moves.push({ name: name(e), ...(l0 !== l1 ? { x: [l0, l1] } : {}), ...(y0 !== y1 ? { y: [y0, y1] } : {}), ...(rtl ? { rtl } : {}), ...(snap ? { snap } : {}) });
         }
     });
     let box;
@@ -343,6 +346,29 @@ export function movedLine(r, capMs) {
     if (r.cut)
         parts.push('the page around the frame was not checked (another origin)');
     return parts.join('; ');
+}
+/** How much farther than the finger a scroller must move before a swipe is said to have coasted: half as far again, and 50 px. */
+const COAST_RATIO = 1.5;
+const COAST_MIN_PX = 50;
+/**
+ * A touch swipe after which the first scroller that moved along it (the page, a list) went clearly farther than the
+ * finger: it went on after the finger lifted, as a flick does on a phone. Said with the numbers, so that a check of how
+ * far a swipe moves the page is not read against the finger's distance, and, while `tell` (once in a session), the
+ * slow drag that moves about as far as the finger. Not for the mouse, which does not fling, nor for a scroller that
+ * snaps (it goes on to its next stop by design), nor for a swipe that was already slow. undefined: nothing to say.
+ */
+export function coastLine(g, moves, tell) {
+    if (!g.touch)
+        return undefined;
+    const m = moves.find((x) => (g.axis === 'x' ? x.x : x.y));
+    const along = m && (g.axis === 'x' ? m.x : m.y);
+    if (!m || !along || m.snap)
+        return undefined;
+    const moved = Math.abs(along[1] - along[0]);
+    if (moved < g.distance * COAST_RATIO || moved - g.distance < COAST_MIN_PX)
+        return undefined;
+    const slow = tell && (g.wantMs ?? 0) < 600 ? `; "${g.dir} ${g.distance} in 600ms" drags about as far as the finger` : '';
+    return `${m.name} moved ${moved}px for the finger's ${g.distance}px: it went on after the finger lifted${slow}`;
 }
 /**
  * The scroll step's value: a direction and how far, in the page's pixels ("down 600") or as a share of the screen

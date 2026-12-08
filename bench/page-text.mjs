@@ -118,6 +118,47 @@ await s.close();
   g.close();
 }
 
+// ---------------------------------------------------------------- 8. a value of one character is text; a symbol alone is not
+{
+  const http = await import('node:http');
+  const page = (title, body, script = '') => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title><style>body{margin:0;padding:20px}</style></head><body>${body}<script>${script}</script></body></html>`;
+  const ICON = String.fromCharCode(0xE001); // an icon font's glyph: a character of the private use area
+  const pages = {
+    '/bookings': () => page('Bookings', '<h1>Bookings</h1><p><a href="/booking/3">Booking 3</a></p>'),
+    // a booking whose name, persons and children are one character each, in a definition list (no table row keeps the
+    // label with them); a table row; an output with its label; a count after its label; and decoration around them
+    '/booking/3': () => page('Booking 3', `<nav><span>Bookings</span><span>›</span><span>Booking 3</span></nav>
+<h1>Booking 3</h1>
+<dl><dt>Name</dt><dd>A</dd><dt>Persons</dt><dd id="persons">5</dd><dt>Children</dt><dd>0</dd><dt>Note</dt><dd>–</dd></dl>
+<table><tr><th>Table</th><th>Seats</th></tr><tr><td>Window</td><td>4</td></tr></table>
+<form><label for="total">Total due</label> <output id="total">9</output></form>
+<div class="tools"><span class="close">×</span><span class="sep">|</span><span class="dot">•</span><i class="icon">${ICON}</i><span>★</span></div>
+<button type="button" onclick="document.getElementById('persons').textContent = '6'">Add a person</button>
+<p><input aria-label="Seats wanted" id="want" value="2"><span id="left"></span> <button type="button" onclick="document.getElementById('want').value = '6'; document.getElementById('left').textContent = '6'">Show seats</button></p>`),
+  };
+  const v = http.createServer((req, res) => {
+    const body = pages[new URL(req.url, 'http://x').pathname]?.();
+    res.writeHead(body ? 200 : 404, { 'content-type': 'text/html' }); res.end(body ?? '');
+  });
+  await new Promise((r) => v.listen(0, '127.0.0.1', r));
+  v.keepAliveTimeout = 120_000;
+  const vb = `http://127.0.0.1:${v.address().port}`;
+  const o = await connect({ prefix: 'fq-text-one-' });
+  await o.call('open', { url: `${vb}/bookings` });
+  out = await o.call('act', { steps: [{ do: 'click', target: 'Booking 3' }], snapshot: 'none' });
+  has('one character: a letter and digits that are the whole value of something are said, with the label before them', out,
+    /\n↳ text new on this page: [^\n]*"Name A"[^\n]*"Persons 5"[^\n]*"Children 0"/);
+  lacks('one character: …and the label is not said again alone', out, '"Name" ·', '"Persons" ·', '"Children" ·', '"Total due" ·');
+  has('one character: …a table row keeps its value as before, an output gets its label', out, /"Window 4"[^\n]*"Total due 9"/);
+  lacks('one character: a symbol alone is decoration, not text', out, '"›"', '"×"', '"|"', '"•"', JSON.stringify(ICON), '"★"', '"–"', '"Note –"');
+  out = await o.call('act', { steps: [{ do: 'click', target: 'Add a person' }], snapshot: 'none' });
+  has('one character: a value of one character that changed in place is said', out, '\n↳ text now on the page: "Persons 6"');
+  out = await o.call('act', { steps: [{ do: 'click', target: 'Show seats' }], snapshot: 'full' });
+  has('one character: …said alone when no label stands before it, even when the listing below holds the same character in quotes', out, /\n↳ text now on the page: "6"/, '="6"');
+  await o.close();
+  v.close();
+}
+
 // ---------------------------------------------------------------- 6. FASTQA_FOLD=off: the 1.0.7 listing
 {
   const c = await connect({ prefix: 'fq-text-off-', env: { FASTQA_FOLD: 'off' } });

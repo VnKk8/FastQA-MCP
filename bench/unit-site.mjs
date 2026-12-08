@@ -1,6 +1,8 @@
 // fastqa-mcp.com: one static page in site/, published by GitHub Pages (.github/workflows/pages.yml).
 // The page is also what Anthropic's reviewer reads for a Verified request: it has to name the person behind FastQA,
-// the same legal name as in the request. Like FastQA itself it sends nothing: no scripts, fonts or images from elsewhere.
+// the same legal name as in the request. Like FastQA itself it sends nothing: no scripts, fonts or images from elsewhere,
+// and its one inline script plays the animations and copies commands (no network call of any kind, and a Content-Security-Policy that
+// would refuse one).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
@@ -22,7 +24,15 @@ test('the page says what FastQA is and who makes it', () => {
 });
 
 test('the page loads nothing from other sites', () => {
-  assert.doesNotMatch(html, /<script/i, 'no scripts');
+  assert.doesNotMatch(html, /<script\b[^>]*\bsrc=/i, 'no script files');
+  const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1]);
+  assert.equal(scripts.length, 1, 'exactly one inline script: animations and copy buttons');
+  for (const call of ['fetch(', 'XMLHttpRequest', 'sendBeacon', 'WebSocket', 'EventSource', 'import(', 'new Image', '.src']) {
+    assert.ok(!scripts[0].includes(call), `the script makes no request: ${call}`);
+  }
+  const csp = /<meta http-equiv="Content-Security-Policy" content="([^"]+)">/.exec(html)?.[1];
+  assert.ok(csp, 'a Content-Security-Policy');
+  assert.match(csp, /(^|;)\s*default-src 'none'/, 'nothing is allowed unless named');
   assert.doesNotMatch(html, /<(img|link|iframe|source|video|audio|embed|object)\b[^>]*\b(src|srcset|href)="(https?:)?\/\//i, 'no images, stylesheets or fonts from elsewhere');
   assert.doesNotMatch(html, /@import|url\(\s*["']?(https?:)?\/\//i, 'no CSS from elsewhere');
 });
@@ -57,31 +67,87 @@ test('the result shown is the real output the README quotes, line for line', () 
   assert.ok(lines.some((l) => l.includes('POST /api/notifications 500')) && lines.some((l) => l.startsWith('PASSED')));
 });
 
+test('the finding line is the one red thing on the page', () => {
+  assert.match(html, /<span class="bug">F-001 HIGH <b class="stamp">NET-5XX<\/b> POST \/api\/notifications returned 500/, 'the finding line is marked');
+  assert.equal(html.match(/class="bug"/g).length, 1, 'only that line');
+  const uses = [...html.matchAll(/^([^{\n]*)\{[^}\n]*var\(--bug\)/gm)].map((m) => m[1].trim());
+  assert.deepEqual(uses, ['.result .bug', '.stamp', '.stamp::after'], 'the red is used by the finding line and its stamp, nothing else');
+});
+
+test('the rules the page names are the rules of the reference, every one of them', () => {
+  const ref = readFileSync('docs/REFERENCE.md', 'utf8').replace(/\r\n/g, '\n');
+  const table = /\n### Rules\n([\s\S]*?)\n#/.exec(ref)?.[1] ?? '';
+  const rows = table.split('\n').filter((l) => /^\| `/.test(l));
+  assert.ok(rows.length >= 15, 'the Rules table of docs/REFERENCE.md');
+  const inRef = new Set(rows.flatMap((l) => [...l.split('|')[1].matchAll(/`([A-Z0-9]+(?:-[A-Z0-9]+)+)`/g)].map((m) => m[1])));
+  const part = /<section class="part" id="finds">([\s\S]*?)<\/section>/.exec(html)?.[1] ?? '';
+  const lists = [...part.matchAll(/<ul class="hides[^"]*">([\s\S]*?)<\/ul>/g)].map((m) => m[1]).join('');
+  const onPage = [...lists.matchAll(/<code>([^<]+)<\/code>/g)].map((m) => m[1]);
+  assert.equal(new Set(onPage).size, onPage.length, 'each rule once');
+  for (const c of onPage) assert.ok(inRef.has(c), `${c} is a rule in the reference`);
+  for (const c of inRef) assert.ok(onPage.includes(c), `${c} of the reference is on the page`);
+  // any other rule-like code on the page (the stamp in the result) is a rule too
+  for (const [, c] of html.matchAll(/<(?:code|b class="stamp")>([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)<\/(?:code|b)>/g)) assert.ok(inRef.has(c), c);
+  assert.match(part, /off until you set them up[\s\S]*?href="https:\/\/github\.com\/VnKk8\/FastQA-MCP\/blob\/main\/docs\/REFERENCE\.md#rules"/, 'the rules that need settings say so and lead to the reference');
+});
+
 test('install lines and figures are the ones the README gives', () => {
   for (const line of ['/plugin install fastqa --marketplace VnKk8/FastQA-MCP', 'claude mcp add fastqa -- npx -y fastqa-mcp@latest']) {
     assert.ok(readme.includes(line), `README: ${line}`);
     assert.ok(text(html).includes(line), `page: ${line}`);
   }
-  const json = /<pre class="cmd"><code>(\{[\s\S]*?\})<\/code><\/pre>/.exec(html)?.[1];
+  const json = /<pre class="cmd"[^>]*><code>(\{[\s\S]*?\})<\/code><\/pre>/.exec(html)?.[1];
   assert.ok(json, 'the JSON entry for other clients');
   const entry = JSON.parse(text(json));
   assert.deepEqual(entry, { mcpServers: { fastqa: { command: 'npx', args: ['-y', 'fastqa-mcp@latest'] } } });
   assert.equal(text(json), JSON.stringify(entry, null, 2), 'printed the standard way, so a copy reads like the file');
   assert.ok(text(json).split('\n').every((l) => l.length <= 30), 'no line wraps on a phone');
-  for (const figure of ['11 / 11', '28–42%', '29–58%', '62%']) {
+  for (const figure of ['11 / 11', '28–42%', '29–58%', '62%', '52–62%', '16–32%', '37–54%']) {
     assert.ok(readme.includes(figure), `README: ${figure}`);
     assert.ok(text(html).includes(figure), `page: ${figure}`);
   }
 });
 
-test('the benchmark charts are the README pictures, light and dark, with the same description, and lead to the report', () => {
-  const alt = /<img src="docs\/benchmarks\/qa-benchmark-light\.png" width="960" alt="([^"]+)"/.exec(readme)?.[1];
+test('every command block gets a Copy button that names what it copies, and copying sends nothing', () => {
+  const blocks = [...html.matchAll(/<pre class="cmd"([^>]*)><code>([\s\S]*?)<\/code><\/pre>/g)];
+  assert.equal(blocks.length, (html.match(/<pre class="cmd"/g) || []).length, 'every command block has its code inside');
+  assert.ok(blocks.length >= 4, 'the hero command and the three install ways');
+  for (const [, attrs, code] of blocks) {
+    assert.match(attrs, /^ data-copy="the [^"]+"$/, `a name for the Copy button: ${text(code).slice(0, 40)}`);
+    assert.doesNotMatch(text(code), /^\s*[$>#]\s/, 'no prompt sign is copied');
+    assert.equal(text(code), text(code).trim(), 'no blank line or space is copied around the command');
+  }
+  assert.doesNotMatch(html, /<pre class="result"[^>]*data-copy/, 'the played result has no Copy button');
+  const script = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)][0][1];
+  assert.match(script, /querySelectorAll\('pre\.cmd'\)/, 'the script adds a button to every command block (none without JS)');
+  assert.match(script, /type = 'button'/, 'a real button');
+  assert.match(script, /aria-live', 'polite'/, 'Copied is announced');
+  assert.match(script, /navigator\.clipboard\.writeText\(text\)/, 'copies with the clipboard API');
+  assert.match(script, /execCommand\('copy'\)/, 'falls back to the selection when the clipboard API is refused');
+  assert.match(script, /'Selected'/, 'and says so when it can only select');
+});
+
+test('the page is dark only: no theme button, no colour-scheme rule, no light picture', () => {
+  assert.match(html, /<meta name="color-scheme" content="dark">/);
+  assert.doesNotMatch(html, /prefers-color-scheme|data-theme|class="theme"|localStorage/, 'one theme, nothing to switch or keep');
+  for (const [name, text] of [['page', html], ['pages.yml', readFileSync('.github/workflows/pages.yml', 'utf8')], ['README', readme]]) {
+    assert.doesNotMatch(text, /qa-benchmark(-sites)?-light\.png/, `${name}: no light chart picture`);
+  }
+});
+
+test('the benchmark charts are the README picture and the real-site picture, dark, with their real size, and lead to the report', () => {
+  const alt = /<img src="docs\/benchmarks\/qa-benchmark-dark\.png" width="960" alt="([^"]+)"/.exec(readme)?.[1];
   assert.ok(alt, 'the README chart and its alt text');
-  const pic = /<a href="benchmark\/"[^>]*>\s*<picture>([\s\S]*?)<\/picture>\s*<\/a>/.exec(html);
-  assert.ok(pic, 'a picture that links to the report');
-  assert.match(pic[1], /<source media="\(prefers-color-scheme: dark\)" srcset="media\/qa-benchmark-dark\.png">/);
-  assert.match(pic[1], /<img src="media\/qa-benchmark-light\.png" width="2236" height="1274" loading="lazy" alt="([^"]+)">/);
-  assert.equal(/alt="([^"]+)"/.exec(pic[1])[1], alt);
+  const size = (f) => { const png = readFileSync(`docs/benchmarks/${f}`); return [png.readUInt32BE(16), png.readUInt32BE(20)]; };
+  const first = /<a href="benchmark\/" class="chart[^"]*"><img src="media\/qa-benchmark-dark\.png" width="(\d+)" height="(\d+)" loading="lazy" alt="([^"]+)"><\/a>/.exec(html);
+  assert.ok(first, 'the dark chart, linked to the report, with its size and a description');
+  assert.deepEqual([+first[1], +first[2]], size('qa-benchmark-dark.png'), 'the width and height of the picture itself');
+  assert.equal(first[3], alt, 'the README description');
+  // the chart of the real sites, which leads to that part of the report
+  const sites = /<a href="benchmark\/#real-sites" class="chart[^"]*"><img src="media\/qa-benchmark-sites-dark\.png" width="(\d+)" height="(\d+)" loading="lazy" alt="([^"]+)"><\/a>/.exec(html);
+  assert.ok(sites, 'the dark real-site chart, linked to its part of the report, with its size and a description');
+  assert.deepEqual([+sites[1], +sites[2]], size('qa-benchmark-sites-dark.png'), 'the width and height of the picture itself');
+  assert.match(readFileSync('docs/benchmarks/qa-benchmark.html', 'utf8'), /id="real-sites"/, 'the report has the part the link leads to');
 });
 
 test('GitHub Pages publishes the page, the logo and the benchmark report from main', () => {
@@ -93,10 +159,11 @@ test('GitHub Pages publishes the page, the logo and the benchmark report from ma
   const job = Object.values(wf.jobs)[0];
   const run = job.steps.map((s) => s.run ?? '').join('\n');
   for (const [from, to] of [['site/.', '_site/'], ['plugin/logo.svg', '_site/logo.svg'], ['docs/benchmarks/qa-benchmark.html', '_site/benchmark/index.html'],
-    ['docs/benchmarks/qa-benchmark-light.png', '_site/media/'], ['docs/benchmarks/qa-benchmark-dark.png', '_site/media/']]) {
+    ['docs/benchmarks/qa-benchmark-dark.png', '_site/media/'], ['docs/benchmarks/qa-benchmark-sites-dark.png', '_site/media/']]) {
     assert.ok(run.includes(`cp -R ${from} ${to}`) || run.includes(`cp ${from} ${to}`), `${from} -> ${to}`);
     if (!from.endsWith('/.')) assert.ok(existsSync(from), from);
   }
+  assert.deepEqual(run.match(/cp \S+\.png \S+/g), ['cp docs/benchmarks/qa-benchmark-dark.png _site/media/', 'cp docs/benchmarks/qa-benchmark-sites-dark.png _site/media/'], 'exactly the two dark pictures');
   const uses = job.steps.map((s) => s.uses ?? '');
   assert.ok(uses.some((u) => u.startsWith('actions/upload-pages-artifact@')));
   assert.ok(uses.some((u) => u.startsWith('actions/deploy-pages@')));

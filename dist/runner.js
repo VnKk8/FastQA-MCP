@@ -5,7 +5,7 @@ import { dismissCookies, describeOutcome, COOKIE_CHOICES, COOKIE_WAIT_MS, COOKIE
 import { prepareUpload, accepts, sendAsBytes, asBytes } from './upload.js';
 import { judgeBackend, judgeUi, permissionText, operationOf } from './permissions.js';
 import { looksLikeSelector } from './util/selector.js';
-import { swipeGesture, swipeLine, movedBefore, movedAfter, movedLine, wheelAsked, wheelLine } from './gesture.js';
+import { swipeGesture, swipeLine, movedBefore, movedAfter, movedLine, coastLine, wheelAsked, wheelLine } from './gesture.js';
 import { pointerAct } from './moving.js';
 import { navigate } from './navigation.js';
 import { reachInPage, reachLine } from './reach.js';
@@ -38,6 +38,8 @@ catch {
 } };
 /** How long a swipe's effect (a snap, a transition) is waited for once the step settled, before it is read anyway. */
 const MOVED_CAP_MS = 1000;
+/** Sessions that were told how to drag without coasting (see coastLine): guidance is given once. */
+const coastTold = new WeakSet();
 const q = JSON.stringify;
 /** Steps that search their target (or, for expect_text, the text) inside a `within` container. */
 const WITHIN_STEPS = /^(click|dblclick|rightclick|hover|swipe|scroll|check|uncheck|fill|type|select|press|wait|expect_text|expect_no_text|expect_value|expect_visible|expect_hidden|expect_enabled|expect_disabled)$/;
@@ -72,6 +74,24 @@ function matches(actual, expected) {
         catch { /* not a valid regex: substring */ }
     }
     return actual.includes(expected);
+}
+/**
+ * The URL of a request against an expect_request or expect_permission target: as matches() reads it, and a path written
+ * with placeholders, as a result names a group of calls ("POST /items/{id}"), matches every path it stands for: each
+ * {name} is one segment of the path. A target without braces is matched as before.
+ */
+function urlMatches(actual, expected) {
+    if (matches(actual, expected))
+        return true;
+    if (!/\{[^/{}?#]+\}/.test(expected))
+        return false;
+    const src = expected.split(/\{[^/{}?#]+\}/).map((p) => p.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&')).join('[^/?#]+');
+    try {
+        return new RegExp(src).test(actual);
+    }
+    catch {
+        return false;
+    }
 }
 /** Any run of white space (line breaks, tabs, non-breaking spaces) as one space. */
 const oneSpace = (s) => s.replace(/\s+/g, ' ');
@@ -697,7 +717,14 @@ export async function runStep(session, s, tmpl, o = {}) {
                     if (!st)
                         return want ? 'what the swipe moved was not checked: the page could not be read before it' : undefined;
                     try {
-                        return want ? movedLine(await st.evaluate(movedAfter, MOVED_CAP_MS), MOVED_CAP_MS) : undefined;
+                        if (!want)
+                            return undefined;
+                        const moved = await st.evaluate(movedAfter, MOVED_CAP_MS);
+                        // a page that went on after the finger lifted: said with the numbers, and the slow drag once a session
+                        const coast = coastLine(g, moved.moves, !coastTold.has(session));
+                        if (coast?.includes(' in 600ms"'))
+                            coastTold.add(session);
+                        return movedLine(moved, MOVED_CAP_MS) + (coast ? `; ${coast}` : '');
                     }
                     catch (e) {
                         return `what the swipe moved was not checked: ${String(e?.message || e).split('\n')[0]}`;
@@ -1377,7 +1404,7 @@ export async function runStep(session, s, tmpl, o = {}) {
                 let otherKinds = '';
                 let early = false; // requests match, and none of them is the latest action's
                 const ok = await poll(session.signal, async () => {
-                    const all = session.since(session.mark).filter((e) => e.kind === 'http' && (!method || e.method === method) && matches(e.url, urlPart));
+                    const all = session.since(session.mark).filter((e) => e.kind === 'http' && (!method || e.method === method) && urlMatches(e.url, urlPart));
                     let hits = all;
                     waiting = undefined;
                     others = 0;
@@ -1385,7 +1412,7 @@ export async function runStep(session, s, tmpl, o = {}) {
                     if (!batchScope) {
                         const ids = mine();
                         const attributed = all.filter((h) => h.rid && ids.has(h.rid)).sort((a, b) => seqOf(a.rid) - seqOf(b.rid));
-                        const open = session.openRequests().filter((r) => ids.has(r.rid) && (!method || r.method.toUpperCase() === method) && matches(r.url, urlPart));
+                        const open = session.openRequests().filter((r) => ids.has(r.rid) && (!method || r.method.toUpperCase() === method) && urlMatches(r.url, urlPart));
                         const lastOpen = open.reduce((x, r) => (!x || r.seq > x.seq ? r : x), undefined);
                         const lastDone = attributed[attributed.length - 1];
                         if (lastOpen && (!lastDone || lastOpen.seq > seqOf(lastDone.rid))) {
@@ -1402,10 +1429,10 @@ export async function runStep(session, s, tmpl, o = {}) {
                         };
                         hits = attributed.length ? attributed : all.filter(counts).sort((a, b) => (a.rid && b.rid ? seqOf(a.rid) - seqOf(b.rid) : 0));
                     }
-                    if (!hits.length && !session.openRequests().some((r) => (!method || r.method.toUpperCase() === method) && matches(r.url, urlPart))) {
+                    if (!hits.length && !session.openRequests().some((r) => (!method || r.method.toUpperCase() === method) && urlMatches(r.url, urlPart))) {
                         // no call (fetch, XHR) and no page matches: the other requests that do are judged, as the person who asked
                         // means them (a map's tiles, a script, an event sent as a beacon). One the page cancelled is no answer.
-                        const rest = (session.obs?.untrackedSince(obsFrom) ?? []).filter((r) => !r.aborted && (!method || r.method.toUpperCase() === method) && matches(r.url, urlPart));
+                        const rest = (session.obs?.untrackedSince(obsFrom) ?? []).filter((r) => !r.aborted && (!method || r.method.toUpperCase() === method) && urlMatches(r.url, urlPart));
                         if (rest.length) {
                             const answered = rest.filter((r) => r.status !== undefined || r.failure);
                             const statusOf = (r) => (r.failure ? 0 : r.status);
@@ -1464,7 +1491,7 @@ export async function runStep(session, s, tmpl, o = {}) {
                     const urlPart = operation.path;
                     let hits = [];
                     await poll(session.signal, async () => {
-                        hits = session.since(session.mark).filter((e) => e.kind === 'http' && (!method || e.method === method) && matches(e.url, urlPart));
+                        hits = session.since(session.mark).filter((e) => e.kind === 'http' && (!method || e.method === method) && urlMatches(e.url, urlPart));
                         return hits.length > 0;
                     }, timeout);
                     const rec = (id) => (id ? session.obs?.requests.get(id) : undefined);

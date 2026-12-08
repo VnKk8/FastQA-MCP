@@ -57,6 +57,15 @@ test('P4: a bound secret is never dropped when many values were learned, and esc
   assert.equal(r.text(clipped), 'textbox "Key" ="{{apiToken}}"', 'a clipped prefix of a long secret is hidden');
   assert.equal(r.text('sig6990123456789abcdef'), MASK, 'recent learned values still work');
 });
+test('RD-004: a secret the page cut is hidden by its first half; a word that starts a password is not', () => {
+  const r = new Redactor();
+  r.addSecret('CANARY-APIKEY-8x2m5q9w', 'api_key');
+  r.addSecret('Password123', 'password');
+  assert.equal(r.text('textbox "API key" ="CANARY-APIKE"'), 'textbox "API key" ="{{api_key}}"', 'cut to 12 of 22 characters');
+  assert.equal(r.text('key CANARY-AP saved'), 'key CANARY-AP saved', 'less than half is not recognised');
+  assert.equal(r.text('textbox "Password" ="Password12"'), 'textbox "Password" ="{{password}}"', 'the label stays, the cut value goes');
+  assert.equal(r.knownOnly('fill "Password" "Password12"'), 'fill "Password" "{{password}}"', 'the same in a flow file');
+});
 test('P5: URL credentials and JSON-looking secrets in free text; children of secret-named objects', () => {
   const r = new Redactor();
   assert.equal(r.text('goto "https://admin:s3cretpw@host.test/a"'), 'goto "https://host.test/a"');

@@ -279,7 +279,9 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
     for (const [i, sub] of submits) marks.set(i, new Set(await session.page?.evaluate(markedInPage, sub.fields.map((f) => f.ref)).catch(() => [] as string[]) ?? []));
     const refusalOf = (e: ActionEffects, marked: Set<string>): Refusal => {
       const ps = [e.probe, e.gap].filter((p): p is ProbeData => !!p);
-      return { said: ps.flatMap((p) => [...p.messages.map((m) => m.text), ...p.texts, ...(p.toned ?? []).map((t) => t.text), ...p.invalid.map((x) => x.message)]), invalid: ps.flatMap((p) => p.invalid.map((x) => x.name)), marked };
+      // a field an error message stands beside is named by it, in whatever language it is said
+      const beside = ps.flatMap((p) => [...p.messages, ...(p.toned ?? [])].map((m) => m.field).filter((f): f is string => !!f));
+      return { said: ps.flatMap((p) => [...p.messages.map((m) => m.text), ...p.texts, ...(p.toned ?? []).map((t) => t.text), ...p.invalid.map((x) => x.message)]), invalid: ps.flatMap((p) => p.invalid.map((x) => x.name)), marked: beside.length ? new Set([...marked, ...beside]) : marked };
     };
     text = [
       ...(earlier.length ? [`${FACT}before this batch: ${earlier.map(eventText).join(' · ')}`] : []),
@@ -293,7 +295,10 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
         if (sub && e) try { more = sentIdeas(sub.lines, sub.fields, formSent(e) ? 'sent' : deadSubmit(e) ? 'silent' : 'refused', session.ideasSaid, session.sentWith, session.typed, formSent(e) ? undefined : refusalOf(e, marks.get(i) ?? new Set())); } catch { /* probe data the page tampered with: no ideas */ }
         const eff = more.length ? (said ? `${said} · ${more.join(' · ')}` : FACT + more.join(' · ')) : said;
         const own = !eff && events[i]?.length ? `${FACT}${events[i].map(eventText).join(' · ')}` : undefined;
-        return [l, ...(facts[i] ?? []), ...(eff ? [eff] : []), ...(own ? [own] : [])];
+        // what the page said in answer to it and no longer shows at the end: the page text of the result cannot carry it
+        let lost: string | undefined;
+        if (w && PROBED.test(steps[i].do)) try { lost = lostLine(windows, i, (t) => session.redactor.text(t)); } catch { /* probe data the page tampered with */ }
+        return [l, ...(facts[i] ?? []), ...(eff ? [eff] : []), ...(own ? [own] : []), ...(lost ? [lost] : [])];
       }),
     ];
   }
@@ -365,6 +370,56 @@ const suspicious = (e: ActionEffects, obs: Observer) => {
 /** The ids of messages that went away in action i's own window or in the gap right after it. */
 function goneAfter(windows: ProbeWindow[], i: number): Set<string> {
   return new Set(windows.filter((x) => x.owner === i).flatMap((x) => x.data?.gone ?? []));
+}
+
+/** Messages of one step said in its lost line, at most; the rest are counted. */
+const LOST_MAX = 3;
+/**
+ * "↳ shown after this step, gone when the batch ended: alert "…" · "…"": the messages the page showed in answer to step
+ * i (its own window and the gap after it: alerts, status lines, toasts, error and success notes, field messages) that
+ * are no longer on the page when the batch ends. The page text of the result is read at the end, so a message on a page
+ * that a later step left (goto, back, a click that loads another page or posts a form), or one that went away while
+ * later steps ran, never reached the agent. Nothing is read from the page for it: the windows already name the document
+ * they were read on (ProbeData.doc) and the messages that went away. undefined when nothing was lost, so a batch whose
+ * page still shows its messages, or that showed none, gets no line.
+ * A document the step itself loaded shows its static notices too (a status line in its header): there only a message
+ * with a tone, an alert or a toast counts. A message that came and went in the step's own window is said in its effect line.
+ */
+export function lostLine(windows: ProbeWindow[], i: number, redact: (t: string) => string = (t) => t): string | undefined {
+  const mine = windows.map((w, k) => ({ w, k })).filter((x) => x.w.owner === i);
+  const ownAt = mine.find((x) => x.w.kind === 'own')?.k;
+  if (ownAt === undefined) return undefined;
+  const endDoc = windows[windows.length - 1]?.data?.doc;
+  const beforeDoc = ownAt > 0 ? windows[ownAt - 1].data?.doc : undefined;
+  const ownGone = new Set(windows[ownAt].data?.gone ?? []);
+  const gapGone = new Set(mine.filter((x) => x.w.kind === 'gap').flatMap((x) => x.w.data?.gone ?? []));
+  const said: string[] = []; const texts: string[] = [];
+  const known = (t: string) => texts.some((s) => s === t || (t.endsWith('…') && s.startsWith(t.slice(0, -1))) || (s.endsWith('…') && t.startsWith(s.slice(0, -1))));
+  const add = (text: string, kind?: string) => {
+    const t = String(text ?? '').replace(/\s+/g, ' ').trim();
+    if (!t || known(t)) return;
+    texts.push(t); said.push(`${kind ? `${kind} ` : ''}${JSON.stringify(redact(t))}`);
+  };
+  for (const { w, k } of mine) {
+    const d = w.data;
+    if (!d) continue;
+    // read on a document that is not the page at the end: everything on it is gone
+    const left = !!d.doc && !!endDoc && d.doc !== endDoc;
+    const fresh = w.kind === 'own' && !!d.doc && !!beforeDoc && d.doc !== beforeDoc;
+    // the messages that went away after this window, on the same document
+    const later = new Set(windows.slice(k + 1).flatMap((x) => x.data?.gone ?? []));
+    for (const m of d.messages ?? []) {
+      if (k === ownAt && (ownGone.has(m.id) || gapGone.has(m.id))) continue; // "came and went", in the effect line
+      if (!left && !later.has(m.id)) continue;
+      if (fresh && !m.tone && !/^(alert|alertdialog|toast)$/.test(String(m.kind))) continue;
+      add(m.text, String(m.kind));
+    }
+    // notes (an error or success area, a field's message) have no identity of their own: gone with their document
+    if (left) for (const t of d.toned ?? []) add(t.text);
+  }
+  if (!said.length) return undefined;
+  const more = said.length - LOST_MAX;
+  return `${FACT}shown after this step, gone when the batch ended: ${said.slice(0, LOST_MAX).join(' · ')}${more > 0 ? ` (+${more} more)` : ''}`;
 }
 
 /** First-party images the page could not show, whose request (after redirects) did not fail: a failed one is a NET finding. */

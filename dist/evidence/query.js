@@ -2,6 +2,7 @@ import { SEVERITIES } from '../observation/types.js';
 import { byImportance } from '../quality/engine.js';
 import { describeConfig } from '../config.js';
 import { explainFinding } from '../quality/summary.js';
+import { pathMatches } from '../util/paths.js';
 const enc = (view, offset) => Buffer.from(JSON.stringify({ v: view, o: offset })).toString('base64url');
 function offsetOf(view, cursor) {
     if (!cursor)
@@ -198,7 +199,7 @@ export function queryEvidence(obs, q) {
             const list = eng.findings.filter((f) => (status === 'all' || f.status === status) && (!q.finding || f.id === q.finding) &&
                 (!q.batch || f.batchId === q.batch) &&
                 (!q.action || f.association.actionId === q.action || !!f.association.candidateActionIds?.includes(q.action)) &&
-                (!q.path || !!f.endpoint?.route.includes(q.path))).sort(byImportance);
+                (!q.path || !!f.endpoint?.route.includes(q.path) || !!f.endpoint?.path?.includes(q.path) || (!!f.endpoint && pathMatches(f.endpoint.route, q.path)))).sort(byImportance);
             if (!list.length)
                 return q.finding ? `No finding ${q.finding} in session ${obs.sessionId}.` : `No ${status === 'all' ? '' : status + ' '}findings in session ${obs.sessionId}.`;
             const p = page('findings', list, q);

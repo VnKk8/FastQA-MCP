@@ -680,13 +680,49 @@ test('kept: the same value written differently is the same value', async () => {
   for (const [a, b] of [
     ['4', '4'], ['4', '4.00'], ['4', ' 4 '], ['1000', '1,000.00'], ['1000', '1.000,00'], ['1000', '1 000'], ['12.5', '12,50'], ['46', '$46.00'], ['15', '15%'],
     ['5555550123', '(555) 555-0123'], ['+1 555 555 0123', '15555550123'], [' ann lee', 'Ann Lee'], ['EUR', 'eur'],
-    ['2026-12-06', '06/12/2026'], ['12.06.2026', '2026-12-06'], ['New Y', 'New York'], ['abcdefghij', 'abcde'], ['', ''],
+    ['2026-12-06', '06/12/2026'], ['12.06.2026', '2026-12-06'], ['New Y', 'New York'], ['', ''],
     // a unit or a word around the number, a date with its month as a word or a short year, a time, a country code
     ['5', '5 kg'], ['4', 'Qty: 4'], ['2026-12-06', 'Dec 6, 2026'], ['2026-12-06', 'Sunday, 6th December 2026'], ['06/12/26', '2026-12-06'],
     ['9:00', '09:00 AM'], ['5555550123', '+1 (555) 555-0123'], ['york', 'New York, NY'], ['Lee', 'Ann Lee'],
+    // the same day in other words and orders, an amount with its currency or in the way of a language, a name reordered, an address's case
+    ['2026-12-06', '6.12.2026'], ['2026-12-06', '6.12.2026 г.'], ['2026-12-06', '6th of December 2026'], ['2026-12-06', 'Sunday, December 6, 2026'],
+    ['2026-12-06', '2026年12月6日'], ['10', '$10.00'], ['12,50 лв.', '12.50'], ['1 234,56 лв.', '1234.56'], ['1 234,56 €', '1 234,56 €'],
+    ['John Smith', 'Smith, John'], ['Ann@Example.com', 'ann@example.com'],
+    // what a page puts before a value may go again: a country code, a URL's scheme
+    ['+1 555 555 0123', '555 555 0123'], ['https://example.com', 'example.com'],
+    // a phone number in its national form, and back
+    ['+359 88 123 4567', '088 123 4567'], ['088 123 4567', '+359 88 123 4567'], ['+44 20 7946 0958', '020 7946 0958'],
+    // what cannot be told apart is not called different: 6 December or 12 June, 1 or 1000, a name or its suggestion
+    ['06/12/2026', '2026-06-12'], ['06/12/2026', 'Dec 6, 2026'], ['1,000', '1.000'], ['Ann', 'Anna'],
+    // the same marks, each number with its own: a short year, a leading zero
+    ['06/12/26', '06/12/2026'], ['6.12.2026', '06.12.2026'],
+    // a currency by its sign, its code or its local name; a time of day in 24 or 12 hours, with "Uhr", seconds dropped
+    ['1500 лв.', '1 500,00 BGN'], ['15 EUR', '€15.00'], ['100 PLN', '100 zł'], ['50 lei', '50 RON'],
+    ['14:30', '2:30 PM'], ['14.30 Uhr', '14:30'], ['14h30', '2:30 pm'], ['2:30 PM', '2:30'], ['12:30 AM', '12:30'], ['14:30:00', '14:30'],
   ]) assert.equal(sameValue(a, b), true, `${JSON.stringify(a)} and ${JSON.stringify(b)}`);
+  // …unless the language of the page tells the order: a day first in Bulgarian, German or British English, a month
+  // first in the US. A page in "en" or "en-US" (what many pages say whatever they write) tells none.
+  for (const [a, b, lang, same] of [
+    ['06/12/2026', '6 декември 2026', 'bg', true], ['06/12/2026', '12 юни 2026', 'bg', false], ['06/12/2026', '2026-12-06', 'de', true],
+    ['06/12/2026', '2026-06-12', 'de', false], ['06/12/2026', '2026-06-12', 'en-GB', false], ['06/12/2026', '2026-06-12', 'en-CA', true],
+    ['06/12/2026', '2026-06-12', 'en', true], ['06/12/2026', '2026-12-06', 'en-US', true], ['25/12/2026', '2026-12-25', 'en-CA', true],
+  ]) assert.equal(sameValue(a, b, { lang }), same, `${a} and ${b} (${lang})`);
+  // a number that reads two ways ("1,000": 1 or 1000) is settled where the language writes a decimal point and a comma
+  // for thousands, as a program does (not en, en-US). A page with a decimal comma may take a typed "1.234" and show
+  // "1,234", the same number in its own way: nothing is settled there, nor for a lang the runtime does not know
+  for (const [a, b, lang, same] of [
+    ['1,000', '1.000', 'en-GB', false], ['1,000', '1.000', 'ja', false], ['1.000', '1000', 'en-GB', false], ['£1,000', '£1.000', 'en-GB', false],
+    ['1,234 kg', '1.234', 'en-GB', false], ['1,000', '1000', 'en-GB', true], ['1.000', '1', 'en-GB', true], ['1,5', '1.5', 'en-GB', true],
+    ['1,000', '1.000', 'en', true], ['1,000', '1.000', 'en-US', true], ['1.234', '1,234', 'de', true], ['1.234', '1,234', 'bg', true],
+    ['1,000', '1.000', 'de-CH', true], ['1,000', '1.000', 'xx-yy', true],
+  ]) assert.equal(sameValue(a, b, { lang }), same, `${a} and ${b} (${lang})`);
+  // month names in the language of the page (Intl): the same day, and another day
+  for (const [a, b, lang] of [['2026-12-06', '6 декември 2026', 'bg'], ['2026-12-06', '6. Dezember 2026', 'de'], ['2026-12-06', '6 déc. 2026', 'fr']]) {
+    assert.equal(sameValue(a, b, { lang }), true, `${a} and ${b} (${lang})`);
+  }
+  assert.equal(sameValue('2026-12-06', '12 юни 2026', { lang: 'bg' }), false);
   // and the other way round: what was entered and what is held now are compared, not ordered
-  for (const [a, b] of [['4.00', '4'], ['5 kg', '5'], ['Dec 6, 2026', '2026-12-06'], ['New York', 'New Y']]) assert.equal(sameValue(a, b), true, `${JSON.stringify(a)} and ${JSON.stringify(b)}`);
+  for (const [a, b] of [['4.00', '4'], ['5 kg', '5'], ['Dec 6, 2026', '2026-12-06'], ['09:00', '9:00']]) assert.equal(sameValue(a, b), true, `${JSON.stringify(a)} and ${JSON.stringify(b)}`);
 });
 
 test('kept: another value is another value', async () => {
@@ -696,7 +732,24 @@ test('kept: another value is another value', async () => {
     ['2026-12-06', '2026-12-07'], ['5555550123', '5555550124'], ['qa.one@example.com', 'someone.else@example.com'], ['x', 'y'], ['', 'back again'],
     // a name inside another name, another amount with the same unit, another day, another year, a number that only starts the same
     ['ann', 'joanna'], ['5', '6 kg'], ['10', '100 kg'], ['2026-12-06', 'Dec 7, 2026'], ['2026-12-06', '2025-12-06'], ['12.06.2026', '13.06.2026'], ['2026-12-02', '2026-12-26'],
+    // the same numbers in another order: 6 December and 12 June, 4 March and 3 April, a time, a room, an id
+    ['2026-12-06', '2026-06-12'], ['2026-03-04', '2026-04-03'], ['Dec 6, 2026', 'June 12, 2026'], ['2026-12-06', 'June 12, 2026'], ['2026-12-06', '13.06.2026'],
+    ['10:05', '05:10'], ['Room 12 Floor 3', 'Room 3 Floor 12'], ['ORD-123-456', 'ORD-456-123'],
+    // written the same way, a day and a month that changed places: whichever order the page uses, one of them moved
+    ['06/12/2026', '12/06/2026'], ['06.12.2026', '12.06.2026'], ['06/12/26', '12/06/2026'],
+    // another currency, sign, decimal point or unit; another currency by its code or local name
+    ['$10', '€10'], ['1,5', '15'], ['-5', '5'], ['5 kg', '5 lb'], ['1500 лв.', '1 500,00 €'], ['100 PLN', '100 €'], ['£50', '$50.00'],
+    // another time: 12 hours apart when neither says am or pm, midnight for noon, another second; two prices are not times
+    ['14:30', '2:30'], ['12:30 PM', '00:30'], ['14:30:05', '14:30:10'], ['1.30', '13.30'],
+    // an e-mail address that lost a character
+    ['a.b@example.com', 'ab@example.com'], ['ann@example.com', 'ann@example.co'],
+    // shorter than it was entered: was is read back once filled, so a cut at maxlength is in it already
+    ['555-555-0123', '555-555-012'], ['Joanna', 'Jo'], ['abcdefghij', 'abcde'], ['New York', 'New Y'], ['Joanna Smith', 'Smith'],
+    ['088 123 4567', '088 123 456'], ['+359 88 123 4567', '+359 88 123 4568'],
   ]) assert.equal(sameValue(a, b), false, `${JSON.stringify(a)} and ${JSON.stringify(b)}`);
+  // a list's choice is its label: a neighbouring option is another choice, its case is not
+  for (const [a, b] of [['XL', 'XXL'], ['Mr', 'Mrs'], ['Blue', 'Light Blue']]) assert.equal(sameValue(a, b, { kind: 'list' }), false, `${a} and ${b} (list)`);
+  assert.equal(sameValue('Express', 'express', { kind: 'list' }), true);
 });
 
 test('kept: the line for a field, a list and a box, and no line when there is nothing to say', async () => {
@@ -706,6 +759,10 @@ test('kept: the line for a field, a list and a box, and no line when there is no
   assert.equal(keptLine(l('EUR'), l('USD'), 'click "Apply"'), 'shows "USD" after click "Apply", not the "EUR" chosen');
   assert.equal(keptLine(b('checked'), b('unchecked'), 'click "Save"'), 'unchecked again after click "Save"');
   assert.equal(keptLine(b('unchecked'), b('checked'), 'press "Enter"'), 'checked again after press "Enter"');
+  assert.equal(keptLine(l('XL'), l('XXL'), 'click "Save"'), 'shows "XXL" after click "Save", not the "XL" chosen');
+  // the language is the one the control was read in: a Bulgarian date is the same day there
+  assert.equal(keptLine(t('2026-12-06'), { kind: 'text', v: '6 декември 2026', lang: 'bg' }, 'click "Save"'), undefined);
+  assert.equal(keptLine(t('2026-12-06'), t('2026-06-12'), 'click "Save"'), 'holds "2026-06-12" after click "Save", not the "2026-12-06" entered');
   // a long value is cut, so a line stays a line
   const long = keptLine(t('a'.repeat(200)), t('b'.repeat(200)), 'click "Save"');
   assert.ok(long.length < 190 && long.includes('…'), long);

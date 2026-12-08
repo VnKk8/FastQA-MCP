@@ -161,5 +161,9 @@ export interface Finding {
   lastAt: string;
   /** set when the finding was created after its batch had already returned */
   late?: boolean;
-  endpoint?: { method: string; route: string; origin: string; status?: number };
+  /**
+   * route: the normalized path that groups the occurrences (/api/orders/{id}). path: the path the call was sent to, while
+   * every occurrence went to that one; absent once they went to different paths (`paths` says how many).
+   */
+  endpoint?: { method: string; route: string; origin: string; status?: number; path?: string; paths?: number };
 }

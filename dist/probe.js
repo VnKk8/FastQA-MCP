@@ -131,6 +131,9 @@ export function probeInit() {
     // messages that are reported ("came and went"); NOTE adds elements that only count as "the person was told"
     const MSG = '[role=alert],[role=status],[role=alertdialog],[role=dialog],dialog,[aria-live=assertive],[aria-live=polite],[class*=toast],[class*=snackbar],[class*=Toast],[class*=Snackbar]';
     const NOTE = `${MSG},[class*=error],[class*=Error],[class*=invalid-feedback],[class*=alert],[class*=notice],[class*=notification],[class*=flash],.help-block`;
+    /** text coloured as danger: a note only where it stands by one field (see drain) */
+    const DANGER = '[class*=danger],[class*=Danger]';
+    const CONTROL = 'a,button,input,select,textarea,option,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=option]';
     const SKIP = /^(SCRIPT|STYLE|TEMPLATE|NOSCRIPT)$/;
     const frame = Math.random().toString(36).slice(2, 7);
     const clip = (s, n) => { s = (s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
@@ -184,6 +187,88 @@ export function probeInit() {
         }
         return { tone: ok && bad ? 'mixed' : ok ? 'success' : bad ? 'error' : '', by: 'words' };
     };
+    // Which field an error message is about, told by where it stands and not by its words, so in any language: a field
+    // names it (aria-errormessage, aria-describedby), or a group of fields does (a fieldset: then its first field); it is
+    // the box of one field and its class says error (has-error); or it stands beside one field (the nearest box up to
+    // three levels, never the form, that holds fields holds one: component libraries wrap a message twice). In a form of
+    // one field where a message stands says nothing, as a failure is shown there too: that field must be marked.
+    const FIELD = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=image]):not([type=reset]),select,textarea';
+    const MARK = /(^|[\s_-])(error|invalid|danger|wrong)([\s_-]|$)/i; // as markedInPage (runner.ts)
+    const classOf = (el) => String(el.getAttribute('class') ?? '');
+    /**
+     * the shown fields in a box, a radio or checkbox group as one; at most two (one, or more than one, is what counts).
+     * A styled control hides the field itself (opacity 0) and draws its label instead: a shown label counts for it.
+     */
+    const fieldsIn = (box) => {
+        const known = boxes.get(box);
+        if (known)
+            return known;
+        const out = [];
+        const names = new Set();
+        const list = box.querySelectorAll(FIELD);
+        for (let i = 0; i < list.length && i < 50 && out.length < 2; i++) {
+            const c = list[i];
+            if ((c.type === 'radio' || c.type === 'checkbox') && c.name) {
+                if (names.has(c.name))
+                    continue;
+                names.add(c.name);
+            }
+            if (shown(c) || Array.from((c.labels ?? [])).some((l) => shown(l)))
+                out.push(c);
+        }
+        boxes.set(box, out);
+        return out;
+    };
+    /** the fields of each box looked at, for one drain: many messages of one form share their boxes (the page does not change while it runs) */
+    let boxes = new Map();
+    const fieldOf = (el) => {
+        for (let x = el, i = 0; x && i < 3; x = x.parentElement, i++) {
+            if (!x.id)
+                continue;
+            try {
+                const by = document.querySelectorAll(`[aria-errormessage~="${CSS.escape(x.id)}"],[aria-describedby~="${CSS.escape(x.id)}"]`);
+                for (let j = 0; j < by.length && j < 5; j++) {
+                    if (by[j].matches(FIELD))
+                        return by[j];
+                    // a group that points to it (a date of three fields, a choice of radios): the message is about its fields
+                    if (by[j].matches('fieldset,[role=group],[role=radiogroup]')) {
+                        const f = fieldsIn(by[j]);
+                        if (f.length)
+                            return f[0];
+                    }
+                }
+            }
+            catch { /* an id no selector can name */ }
+        }
+        const own = fieldsIn(el);
+        if (own.length)
+            return own.length === 1 && MARK.test(classOf(el)) ? own[0] : undefined;
+        let box = el.parentElement;
+        for (let i = 0; i < 3 && box && box.tagName !== 'FORM' && box !== document.body; i++, box = box.parentElement) {
+            const f = fieldsIn(box);
+            if (!f.length)
+                continue;
+            if (f.length > 1)
+                return undefined;
+            const c = f[0];
+            // the form of the field (without a form element: a few boxes further up) holds more than one field
+            let scope = c.form ?? c.closest('form,[role=form]');
+            if (!scope) {
+                scope = box;
+                for (let j = 0; j < 4 && scope.parentElement && scope.parentElement !== document.body; j++)
+                    scope = scope.parentElement;
+            }
+            if (fieldsIn(scope).length > 1 || c.getAttribute('aria-invalid') === 'true')
+                return c;
+            for (let x = c; x && x !== box.parentElement; x = x.parentElement)
+                if (MARK.test(classOf(x)))
+                    return c;
+            return undefined;
+        }
+        return undefined;
+    };
+    /** the ref of the field an error message is about ('' when the field has none), or undefined when it is about none */
+    const fieldRef = (el) => { const c = fieldOf(el); return c ? c.getAttribute('data-fq') ?? '' : undefined; };
     let seq = 0;
     const ids = new WeakMap();
     const idOf = (el) => { let id = ids.get(el); if (!id) {
@@ -201,6 +286,7 @@ export function probeInit() {
         tracked.set(id, { el, text, seen: seen || !!was?.seen });
     };
     let notes = new Set(); // NOTE elements visible at the last drain
+    const lone = new WeakMap(); // DANGER elements: true when no note, in no note and in no control
     let lastState;
     const win = {
         mutations: 0, texts: [], messages: new Map(),
@@ -220,7 +306,7 @@ export function probeInit() {
             return;
         const id = idOf(el);
         if (win.messages.size < 20 || win.messages.has(id))
-            win.messages.set(id, { kind: kindOf(el), text, ...toneOf(el, text) });
+            win.messages.set(id, { el, kind: kindOf(el), text, ...toneOf(el, text) });
         track(id, el, text, rendered(el));
     };
     new MutationObserver((records) => {
@@ -370,6 +456,7 @@ export function probeInit() {
     };
     w.__fqProbe = {
         drain() {
+            boxes = new Map();
             // messages and notes visible now, compared with the last drain: catches what became visible without new nodes
             const now = new Map();
             const all = document.querySelectorAll(MSG);
@@ -383,7 +470,7 @@ export function probeInit() {
                 const before = tracked.get(id);
                 if (!before || before.text !== m.text) {
                     if (win.messages.size < 20)
-                        win.messages.set(id, { kind: kindOf(m.el), text: m.text, ...toneOf(m.el, m.text) });
+                        win.messages.set(id, { el: m.el, kind: kindOf(m.el), text: m.text, ...toneOf(m.el, m.text) });
                 }
                 track(id, m.el, m.text, true);
             }
@@ -404,14 +491,31 @@ export function probeInit() {
                 if (el.textContent?.trim() && shown(el))
                     noteEls.add(el);
             }
+            // Text the page colours as danger beside one field ("help is-danger", "text-danger" under an input) is a refusal of
+            // that field, in any language. Only there, with words, and no control: a red badge with a count, a red price or a
+            // "Delete" button has the same class and is no message.
+            const dn = document.querySelectorAll(DANGER);
+            for (let i = 0; i < dn.length && i < 100 && noteEls.size < 100; i++) {
+                const el = dn[i];
+                let alone = lone.get(el); // not a note already, in none, in no control: where it stands, judged once
+                if (alone === undefined) {
+                    alone = !el.matches(NOTE) && !el.parentElement?.closest(NOTE) && !el.closest(CONTROL);
+                    lone.set(el, alone);
+                }
+                if (!alone || !/\p{L}{2}/u.test(el.textContent || '') || !shown(el) || !fieldOf(el))
+                    continue;
+                noteEls.add(el);
+            }
             for (const el of noteEls) {
                 if (notes.has(el))
                     continue;
                 const text = clip(el.textContent || '', 60);
                 addText(text);
                 const { tone, by } = toneOf(el, text);
-                if (tone && win.toned.length < 6)
-                    win.toned.push({ tone, text, by });
+                if (!tone || win.toned.length >= 6)
+                    continue;
+                const field = tone === 'error' ? fieldRef(el) : undefined;
+                win.toned.push(field === undefined ? { tone, text, by } : { tone, text, by, field });
             }
             notes = noteEls;
             // progress indicators visible now (a spinner that never goes away is a finding only when it outlives its requests)
@@ -452,11 +556,17 @@ export function probeInit() {
             }
             const out = {
                 mutations: win.mutations, texts: win.texts, invalid: win.invalid, marked: win.marked, click: win.click, scrolled: win.scrolled, images: win.images,
-                messages: Array.from(win.messages, ([id, m]) => (m.tone ? { id, kind: m.kind, text: m.text, tone: m.tone, by: m.by } : { id, kind: m.kind, text: m.text })), gone, changed,
+                messages: Array.from(win.messages, ([id, m]) => {
+                    if (!m.tone)
+                        return { id, kind: m.kind, text: m.text };
+                    const field = m.tone === 'error' ? fieldRef(m.el) : undefined;
+                    return { id, kind: m.kind, text: m.text, tone: m.tone, by: m.by, ...(field === undefined ? {} : { field }) };
+                }), gone, changed,
                 ...(win.toned.length ? { toned: win.toned } : {}),
                 ...(busy.length ? { busy, busyWhat } : {}),
                 ...(busyShown.length ? { busyShown } : {}),
                 ...(form ? { form } : {}),
+                doc: frame,
             };
             win.mutations = 0;
             win.texts = [];
@@ -468,6 +578,7 @@ export function probeInit() {
             win.images = [];
             win.toned = [];
             groups.clear();
+            boxes = new Map();
             return out;
         },
     };

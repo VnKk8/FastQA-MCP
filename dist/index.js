@@ -223,7 +223,7 @@ server.registerTool('open', {
     const banner = b.lines.slice(1).map((l) => `\n${l}`).join(''); // what the cookies step did, when one ran
     // a check the open itself makes (the page loads, the banner is refused) is a plan item like any other; an open that
     // names none says nothing of the plan: it is how a session moves
-    const itemNote = plan_item === undefined ? '' : session.plan ? session.plan.note(plan_item, true) : noPlan(plan_item);
+    const itemNote = plan_item === undefined ? '' : session.plan ? session.plan.note(plan_item, true, true) : noPlan(plan_item);
     const planned = itemNote ? `\n${itemNote}` : '';
     // the page came on a second try (a name lookup that failed once): said, as the goto line of act says it
     const retried = /— (reached on the second try: [^(]+?) \(\d+ms\)$/.exec(b.lines[0] ?? '')?.[1];
@@ -325,7 +325,8 @@ function listing(session, snap, fold, same) {
 function textLine(f, tail) {
     if (!f)
         return '';
-    const lines = f.lines.filter((x) => !tail.includes(JSON.stringify(x)));
+    // one character in quotes is in many listings (a field's ="5"): such a value is said all the same
+    const lines = f.lines.filter((x) => x.length < 2 || !tail.includes(JSON.stringify(x)));
     const parts = [];
     let used = 0;
     const [maxLines, maxChars] = f.same ? [8, 600] : [16, 1000];
@@ -479,7 +480,7 @@ server.registerTool('act', {
     // same wait), or, once on a page seen before, what became of the elements a script was changing; nothing otherwise
     const motionFact = await reducedMotionLine(session);
     // the plan, when this batch changed what of it is still open (plan.ts): the last line, after the QA line
-    const planned = session.plan ? session.plan.note(plan_item, !stopped) : noPlan(plan_item);
+    const planned = session.plan ? session.plan.note(plan_item, !stopped, b.assertions.passed + b.assertions.failed > 0) : noPlan(plan_item);
     return text(session, `${head}${tag(lane)}\n${shown.join('\n')}${arrived}${busy}${motionFact}${said}${pics}${tail}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}${planned ? `\n${planned}` : ''}`, structured(b, q));
 }));
 server.registerTool('snapshot', {
@@ -592,7 +593,9 @@ async function scaleDown(session, buf, maxPixels) {
 }
 server.registerTool('screenshot', {
     title: 'Screenshot',
-    annotations: { readOnlyHint: true, openWorldHint: false },
+    // not read-only: with artifacts.screenshots (the default) the image is also written into .fastqa/artifacts, and the
+    // oldest such files beyond maxScreenshots are removed. Only FastQA's own files, as evidence report writes its own
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     description: 'JPEG screenshot. Only use when layout/visuals matter — text snapshots are much cheaper. To read what a page says, use the ↳ text lines of act or snapshot mode=full.',
     inputSchema: {
         target: z.string().optional().describe('element to capture (ref/text/selector)'),

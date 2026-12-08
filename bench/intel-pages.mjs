@@ -2,7 +2,7 @@
 // permissions per role, origin limits, form and visual analysis, parallel isolation and behaviour baselines.
 // Served by the demo server under /intel/<kind> and /api/intel/*.
 
-const shell = (title, body, script = '') => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title>
+const shell = (title, body, script = '', lang = 'en') => `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><title>${title}</title>
 <style>body{font-family:sans-serif;max-width:900px;margin:30px auto}.toast{position:fixed;top:10px;right:10px;background:#222;color:#fff;padding:8px}
 .spinner{width:20px;height:20px;border:3px solid #999;border-radius:50%}</style></head><body>
 ${body}
@@ -10,6 +10,16 @@ ${body}
 // url: a literal path; urlJs: a JavaScript expression for the URL (e.g. "'/api/x/' + id")
 const post = (url, body = "'{}'", headers = {}) => postJs(JSON.stringify(url), body, headers);
 const postJs = (urlJs, body = "'{}'", headers = {}) => `fetch(${urlJs}, { method: 'POST', headers: ${JSON.stringify({ 'content-type': 'application/json', ...headers })}, body: ${body} })`;
+// a form in a language without a word list (one field or two), which the server answers with 200 and the script then says something
+const bgForm = (two, after) => shell('Intel bg', `<h1>Поръчка</h1><form id="f" novalidate><div id="top"></div>
+<div class="mb"><label for="em">Имейл</label> <input id="em" value="ann@"><div id="em-note"></div></div>
+${two ? '<div class="mb"><label for="ph">Телефон</label> <input id="ph" value="0888"></div>' : ''}
+<button type="button" id="b">Изпрати</button></form>`, `
+document.getElementById('b').onclick = async () => { await ${post('/api/intel/ok', "'{\"o\":3}'")}; ${after} };`, 'bg');
+// the same, with a form of its own: the markup of a design system or component library, answered with 200
+const bgPage = (body, after) => shell('Intel bg', `<h1>Поръчка</h1><form id="f" novalidate>${body}
+<button type="button" id="b">Изпрати</button></form>`, `
+document.getElementById('b').onclick = async () => { await ${post('/api/intel/ok', "'{\"o\":3}'")}; ${after} };`, 'bg');
 const long = (verb) => `${verb} the quarterly budget report for the northern region and notify the finance team`;
 
 const pages = {
@@ -95,6 +105,42 @@ const t = document.createElement('div'); t.className = 'alert alert-danger'; t.s
   // an input the page rejects: HTTP 200 and an error message that says why. An answer to the person, not a failed operation
   rejected: () => shell('Intel rejected', `<h1>Cart</h1><button type="button" id="b">Apply code</button>`, `
 document.getElementById('b').onclick = async () => { await ${post('/api/intel/ok', "'{\"code\":\"X1\"}'")}; const t = document.createElement('div'); t.className = 'alert alert-danger'; t.setAttribute('role', 'alert'); t.textContent = 'Not a valid coupon code'; document.body.appendChild(t); };`),
+  // the same in a language without a word list: where the message stands says what it is about. Beside one field of a
+  // form of several, named by a field (aria-describedby), under the only field once the page marked it: answers about an
+  // input. The opposites: a notice at the top of the form, and an unmarked one under the only field (a failure is shown there too).
+  besidebg: () => bgForm(true, `document.getElementById('em-note').innerHTML = '<div class="invalid-feedback">Моля, проверете адреса</div>';`),
+  namedbg: () => bgForm(true, `const t = document.getElementById('top'); t.id = 'em-err'; document.getElementById('em').setAttribute('aria-describedby', 'em-err'); t.innerHTML = '<div class="text-danger" role="alert">Моля, проверете адреса</div>';`),
+  onemarkedbg: () => bgForm(false, `document.getElementById('em').className = 'is-invalid'; document.getElementById('em-note').innerHTML = '<div class="text-danger" role="alert">Моля, проверете адреса</div>';`),
+  topbg: () => bgForm(true, `document.getElementById('top').innerHTML = '<div class="alert alert-danger" role="alert">Възникна проблем, поръчката не е записана</div>';`),
+  onebg: () => bgForm(false, `document.getElementById('em-note').innerHTML = '<div class="text-danger" role="alert">Сървърът не отговори</div>';`),
+  // a group of fields points to the message (a date of three fields): it is about them
+  groupbg: () => bgPage(`<fieldset aria-describedby="dob-err"><legend>Дата на раждане</legend><p id="dob-err" class="field-error"></p>
+<label>Ден <input id="d" value="31"></label> <label>Месец <input id="m" value="02"></label> <label>Година <input id="y" value="2030"></label></fieldset>`,
+  `document.getElementById('dob-err').textContent = 'Датата трябва да е в миналото';`),
+  // a styled box hides its field and shows its label; the message stands beside it, in a form of two
+  styledbg: () => bgPage(`<div><label for="em">Имейл</label> <input id="em" value="ann@example.com"></div>
+<div class="check"><input type="checkbox" id="ok" style="opacity:0;position:absolute"><label for="ok">Съгласен съм с условията</label><div id="ok-note"></div></div>`,
+  `document.getElementById('ok-note').innerHTML = '<div class="invalid-feedback">Трябва да приемете условията</div>';`),
+  // a component library wraps the message twice under the box of its field
+  wrappedbg: () => bgPage(`<div class="item"><label for="nm">Име</label><div class="col"><div class="ctl"><input id="nm" value="А"></div>
+<div class="additional"><div class="explain" id="nm-explain"></div></div></div></div>
+<div class="item"><label for="ph">Телефон</label><div class="col"><div class="ctl"><input id="ph" value="0888"></div></div></div>`,
+  `document.getElementById('nm-explain').innerHTML = '<div class="explain-error">Името е твърде кратко</div>';`),
+  // a form sent for real, answered with 200 and then text coloured as danger beside one field, with no other class
+  dangerbg: () => shell('Intel bg', `<h1>Поръчка</h1><form id="f" novalidate>
+<div class="field"><label for="em">Имейл</label> <input id="em"><span id="em-help"></span></div>
+<div class="field"><label for="ph">Телефон</label> <input id="ph" value="0888"></div><button id="b">Изпрати</button></form>`, `
+document.getElementById('f').onsubmit = async (e) => { e.preventDefault(); await ${post('/api/intel/ok', "'{\"o\":3}'")};
+  document.getElementById('em-help').innerHTML = '<p class="help is-danger">Невалиден имейл</p>'; };`, 'bg'),
+  // …but a red count, a red word in a list and a red button, beside no field, are no message
+  redbg: () => shell('Intel bg', `<h1>Поръчка</h1><form id="f" novalidate>
+<div><label for="em">Имейл</label> <input id="em" value="ann@example.com"></div>
+<div><label for="ph">Телефон</label> <input id="ph" value="0888"></div><button type="button" id="b">Изпрати</button></form><div id="after"></div>`, `
+document.getElementById('b').onclick = async () => { await ${post('/api/intel/ok', "'{\"o\":3}'")};
+  document.getElementById('after').innerHTML = '<nav>Количка <span class="badge bg-danger">1</span></nav><ul><li>Чаша <span class="text-danger">Изчерпан</span></li><li>Чиния</li></ul><button class="btn btn-danger" type="button">Изтрий</button>'; };`, 'bg'),
+  // a save that cuts what was entered: an API key to 12 characters, an account name to its first word (privacy.mjs)
+  apikey: () => shell('Intel api key', `<h1>Settings</h1><label>API key <input id="k"></label> <label>Account name <input id="n"></label> <button type="button" id="b">Save</button>`, `
+document.getElementById('b').onclick = async () => { await ${post('/api/intel/ok', "'{\"s\":1}'")}; const k = document.getElementById('k'); k.value = k.value.slice(0, 12); const n = document.getElementById('n'); n.value = n.value.split(' ')[0]; };`),
   validation: () => shell('Intel validation', `<h1>Sign up</h1><form id="f"><label for="n">Name</label> <input id="n" required><button type="submit">Create account</button></form>`, `
 document.getElementById('f').onsubmit = (e) => { e.preventDefault(); ${post('/api/intel/ok')}; };`),
   unrelated: () => shell('Intel unrelated', `<h1>Two buttons</h1><button type="button" id="s">Save note</button> <button type="button" id="o">Show tip</button>`, `

@@ -6,6 +6,7 @@ import { SEVERITIES } from '../observation/types.js';
 import { byImportance } from '../quality/engine.js';
 import { describeConfig } from '../config.js';
 import { explainFinding } from '../quality/summary.js';
+import { pathMatches } from '../util/paths.js';
 
 export interface EvidenceQuery {
   view: 'summary' | 'findings' | 'network' | 'timeline' | 'config';
@@ -184,7 +185,7 @@ export function queryEvidence(obs: Observer, q: EvidenceQuery): string {
         (status === 'all' || f.status === status) && (!q.finding || f.id === q.finding) &&
         (!q.batch || f.batchId === q.batch) &&
         (!q.action || f.association.actionId === q.action || !!f.association.candidateActionIds?.includes(q.action)) &&
-        (!q.path || !!f.endpoint?.route.includes(q.path))).sort(byImportance);
+        (!q.path || !!f.endpoint?.route.includes(q.path) || !!f.endpoint?.path?.includes(q.path) || (!!f.endpoint && pathMatches(f.endpoint.route, q.path)))).sort(byImportance);
       if (!list.length) return q.finding ? `No finding ${q.finding} in session ${obs.sessionId}.` : `No ${status === 'all' ? '' : status + ' '}findings in session ${obs.sessionId}.`;
       const p = page('findings', list, q);
       const body = p.items.flatMap((f) => (q.details || q.finding ? findingDetail(obs, f, !!q.details) : [`${f.id} ${f.severity.toUpperCase()} ${f.ruleId} ${f.status}${f.statusReason ? ` (${f.statusReason})` : ''} ×${f.occurrences} — ${f.title} — ${obs.actions.describe(f.association)} — ${f.evidenceIds.slice(0, 3).join(',')}`]));

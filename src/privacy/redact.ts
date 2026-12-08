@@ -32,6 +32,12 @@ const asHost = (v: string) => /^(?:[a-z][a-z0-9+.-]*:\/\/)?\.?([a-z0-9-]+(?:\.[a
 const afterHost = (v: string) => /^[a-z][a-z0-9+.-]*:\/\/[^/?#\s]+([/?#]\S*)$/i.exec(v.trim())?.[1];
 /** A clipped copy of a long secret (snapshots clip values) is recognised by this many leading characters. */
 const PREFIX = 16;
+/**
+ * A secret the user supplied is recognised by its first half as well (6 characters at least): a page that cuts an API
+ * key to 12 characters shows half of it, and masking by the exact value no longer finds it. A run of letters only
+ * shorter than PREFIX is left alone: "Password" in a page is a word, even when the password is "Password123".
+ */
+const headOf = (v: string) => Math.max(MIN_SECRET_LENGTH, Math.min(PREFIX, Math.ceil(v.length / 2)));
 
 // Every pattern below is bounded (no nested or unbounded quantifiers over the same characters), so hostile page text
 // cannot make redaction slow. Patterns are narrow: ordinary UI text such as "Basic information" must survive.
@@ -110,23 +116,25 @@ export class Redactor {
     for (const v of this.learned) { const s = asHost(v); if (s && h.includes(`.${s}.`)) this.learned.delete(v); }
   }
 
-  /** Replaces a value, its JSON-escaped form and clipped copies of it. */
-  private swap(s: string, v: string, to: string): string {
+  /** Replaces a value, its JSON-escaped form and clipped or cut copies of it: its first `len` characters and more. */
+  private swap(s: string, v: string, to: string, len = PREFIX): string {
     if (s.includes(v)) s = s.split(v).join(to);
     const esc = JSON.stringify(v).slice(1, -1);
     if (esc !== v && s.includes(esc)) s = s.split(esc).join(to);
-    if (v.length > PREFIX) {
-      const head = v.slice(0, PREFIX);
+    if (v.length > len) {
+      const head = v.slice(0, len);
       if (s.includes(head)) {
-        let out = ''; let i = 0;
+        let out = ''; let i = 0; let from = 0;
         for (;;) {
-          const at = s.indexOf(head, i);
+          const at = s.indexOf(head, from);
           if (at < 0) break;
-          let n = PREFIX;
+          let n = len;
           while (n < v.length && s[at + n] === v[n]) n++;
+          // a word: no digit or sign in what matched (headOf)
+          if (n < PREFIX && !/[^\p{L}]/u.test(v.slice(0, n))) { from = at + 1; continue; }
           let end = at + n;
           if (s[end] === '…') end++;
-          out += s.slice(i, at) + to; i = end;
+          out += s.slice(i, at) + to; i = end; from = end;
         }
         s = out + s.slice(i);
       }
@@ -136,7 +144,7 @@ export class Redactor {
 
   /** Only user-supplied secrets, replaced by their {{placeholder}}. Used for files that must stay replayable (flows, exported specs). */
   knownOnly(s: string): string {
-    for (const [v, label] of [...this.bound].sort((a, b) => b[0].length - a[0].length)) s = this.swap(s, v, `{{${label}}}`);
+    for (const [v, label] of [...this.bound].sort((a, b) => b[0].length - a[0].length)) s = this.swap(s, v, `{{${label}}}`, headOf(v));
     return s;
   }
 
