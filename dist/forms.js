@@ -37,7 +37,7 @@ export function parseFields(lines) {
             required: /\[required\]/.test(rest), disabled: /\[disabled\]/.test(rest),
             type: tok('type'), min: tok('min'), max: tok('max'), step: tok('step'), minlength: num('minlength'), maxlength: num('maxlength'), pattern: tok('pattern'),
             options: opts ? opts.split('|').filter((o) => o && o !== '…') : undefined,
-            accept: tok('accept'), multiple: /\[multiple\]/.test(rest), invalid: tok('invalid'),
+            accept: tok('accept'), multiple: /\[multiple\]/.test(rest), invalid: tok('invalid'), autocomplete: tok('autocomplete'), inputmode: tok('inputmode'),
         });
     }
     return out;
@@ -52,6 +52,16 @@ function addDays(iso, days) {
     const t = Date.parse(`${iso}T00:00:00Z`);
     return Number.isNaN(t) ? undefined : new Date(t + days * 86400000).toISOString().slice(0, 10);
 }
+/**
+ * What a field is for, by the words of its name: English, and the languages whose message tones the probe knows
+ * (German, French, Spanish, Portuguese, Italian, Bulgarian). Real pages rarely declare a purpose with an autofill token
+ * (none of 42 checked did), so a field named "Телефон" or "Postleitzahl" is reached by its words or not at all. Words
+ * that name nothing else in a field's label; whole words only, so "Captcha" is no CAP and "Telephoto" no phone.
+ */
+const W = (s) => new RegExp(`(?<![\\p{L}\\p{N}])(${s})(?![\\p{L}\\p{N}])`, 'iu');
+const PHONE = W('phone|telephone|mobile?|cell ?phone|telefon\\p{L}*|t[ée]l[ée]phone|tel[ée]fono|handy|handynummer|mobilnummer|mobiltelefon|m[óo]vil|celular|cellulare|телефон\\p{L}*|мобилен|gsm');
+const EMAIL = W('e-?mail|courriel|correo|adresse [ée]lectronique|имейл|е-поща|електронна поща');
+const POSTAL = W('zip|postal|post ?code|plz|postleitzahl|code postal|c[óo]digo postal|cep|cap|codice postale|пощенски код');
 /** Ideas for one field, most useful first. Sensitive fields get length ideas only, never values. */
 function ideasFor(f) {
     const label = f.name || f.ref;
@@ -90,14 +100,18 @@ function ideasFor(f) {
     // What the field is for, where the page declares nothing that guards it: a phone number typed as plain text takes
     // letters unless the form checks it itself, and that check is what a tester tries first. Read from the field's name
     // and type; a field with a pattern of its own, a secret one and one that only sounds alike ("Photo title") get none.
+    // What the page declares comes first, being the same in every language: the type, the autofill token and the
+    // keyboard (snapshot.ts); the English words of the name come last.
     const lead = (what, values, kind) => out.push({ field: label, ref: f.ref, what, values, lead: true, ...(kind ? { kind } : {}) });
     const named = (re) => re.test(f.name);
+    const ac = (f.autocomplete ?? '').toLowerCase();
+    const mode = (f.inputmode ?? '').toLowerCase();
     if (!secret && t !== 'password' && !f.pattern) {
-        if (t === 'tel' || named(/\b(phone|telephone|mobile|cell ?phone)\b/i))
+        if (t === 'tel' || /^tel(-national|-local)?$/.test(ac) || mode === 'tel' || named(PHONE))
             lead('not a phone number: letters, which a form that checks its fields refuses', ['abc'], 'phone');
-        else if (t !== 'email' && named(/\be-?mail\b/i))
+        else if (t !== 'email' && (ac === 'email' || mode === 'email' || named(EMAIL)))
             lead('not an e-mail address: the field is plain text, so only the form itself can refuse it', ['user@'], 'email');
-        else if (named(/\b(zip|postal|post ?code)\b/i))
+        else if (ac === 'postal-code' || named(POSTAL))
             lead('not a postal code: letters only', ['abc'], 'postal');
         else if (named(/\b(coupon|promo(tion)?|voucher|discount|gift ?card) ?(code)?\b/i))
             lead('a code that does not exist: it should be refused with a message', ['FAKE123'], 'code');
@@ -195,9 +209,9 @@ const ADDRESS = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
  * made its check whatever it was: whether it exists is not known here.
  */
 const KINDS = {
-    phone: { made: (v) => !/\d/.test(v), none: (v) => !/\d/.test(v), word: /phone|mobile|\btel/ },
-    email: { made: (v) => !ADDRESS.test(v), none: (v) => !ADDRESS.test(v), word: /e-?mail/ },
-    postal: { made: (v) => !/\d/.test(v), none: (v) => !/\d/.test(v), word: /\bzip|post/ },
+    phone: { made: (v) => !/\d/.test(v), none: (v) => !/\d/.test(v), word: /phone|mobil|\bt[eé]l|handy|m[oó]vil|celular|телефон/ },
+    email: { made: (v) => !ADDRESS.test(v), none: (v) => !ADDRESS.test(v), word: /e-?mail|courriel|correo|имейл|поща/ },
+    postal: { made: (v) => !/\d/.test(v), none: (v) => !/\d/.test(v), word: /\bzip|post|\bplz\b|c[oó]digo postal|\bcep\b|\bcap\b|пощенски/ },
     code: { made: () => true },
     amount: { made: (v) => !(Number(v) > 0), none: (v) => !/\d/.test(v), is: 'not a number' },
     floor: { made: (v) => Number(v) <= 0 },
@@ -271,8 +285,11 @@ export function sentIdeas(lines, sent, came, said, tried, typed, refusal, max = 
         return [`it held ${wrong.join(', ')}: send it with good values as well, to tell a refusal from a form that never sends`];
     if (came === 'silent')
         return [];
-    if (wrong.length)
-        out.push(`sent with ${wrong.join(', ')}: see whether the answer refuses ${wrong.length > 1 ? 'them' : 'it'}`);
+    // a wrong value that was taken is no defect yet: what the site stored (kept, changed or dropped) tells, after a reload
+    if (wrong.length) {
+        const [it, is] = wrong.length > 1 ? ['them', 'they are'] : ['it', 'it is'];
+        out.push(`sent with ${wrong.join(', ')}: see whether the answer refuses ${it}; if ${is} taken, read ${it} back after a reload`);
+    }
     // the checks not made yet, and not named yet
     const key = ideaKey;
     const open = ideas.filter((i) => !said.has(key(i)) && ![...(tried.get(i.field) ?? [])].some((v) => made(i, v)));

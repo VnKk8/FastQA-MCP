@@ -6,6 +6,8 @@
 // The line is kept to what only the plan can say. Whether a batch asserted anything and whether a check failed are in
 // the result already (its head and its QA line); in test runs a line that repeated them was printed on nearly every
 // call and said "run without a check" for 15 of 17 items, because agents read the results instead of asserting.
+// So it is said once, on the line that says the plan is run: "all 5 items run" read as "all 5 verified" when two of them
+// had no check at all, and a report then gave them a verdict no step had made.
 const q = JSON.stringify;
 const clip = (s, n) => { s = s.replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
 /** 2, 3, 4, 7 → "2–4, 7" */
@@ -23,7 +25,7 @@ function ranges(ns) {
 export class Plan {
     items;
     untaggedSaid = false;
-    constructor(texts) { this.items = texts.map((t) => ({ text: clip(t, 200), run: false })); }
+    constructor(texts) { this.items = texts.map((t) => ({ text: clip(t, 200), run: false, checked: false })); }
     /** The line of the open that gave the plan. */
     noted() {
         const n = this.items.length;
@@ -36,11 +38,20 @@ export class Plan {
             return '';
         return `not yet ${open.length <= 2 ? open.map((n) => `${n} ${q(clip(this.items[n - 1].text, 60))}`).join(', ') : ranges(open)}`;
     }
+    /** All items run: and those that no batch checked, by number. */
+    done() {
+        const n = this.items.length;
+        const bare = this.items.flatMap((x, i) => (x.checked ? [] : [i + 1]));
+        if (!bare.length)
+            return `all ${n} items run`;
+        return `all ${n} items run, ${bare.length === n ? (n === 1 ? 'without a check' : 'none with a check') : `${bare.length} of them without a check (${ranges(bare)})`}`;
+    }
     /**
      * A batch ended. `item`: the plan item it named (1-based), if any; `ran`: its actions ran (a failed check is a
-     * verdict, a failed action is not a run). Returns the line to add to the result, or '' when the plan stands as it stood.
+     * verdict, a failed action is not a run); `checked`: a check of it passed or failed (an expect_ step, or the open
+     * itself). Returns the line to add to the result, or '' when the plan stands as it stood.
      */
-    note(item, ran) {
+    note(item, ran, checked = false) {
         if (item === undefined) {
             const left = this.left();
             if (!left || this.untaggedSaid)
@@ -51,10 +62,12 @@ export class Plan {
         const it = this.items[item - 1];
         if (!it)
             return `plan: no item ${item}, the plan has ${this.items.length}`;
+        if (ran && checked)
+            it.checked = true;
         if (it.run || !ran)
             return '';
         it.run = true;
-        return `plan: ${this.left() || `all ${this.items.length} items run`}`;
+        return `plan: ${this.left() || this.done()}`;
     }
 }
 /** For a session that has no plan: an item named anyway is said, a batch without one says nothing. */

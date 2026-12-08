@@ -6,6 +6,18 @@ import { sevRank } from '../observation/types.js';
 import { byImportance, topTwo, type PolicyOutcome } from './engine.js';
 import { explain, type Explanation } from './explain.js';
 import { partialSuccess } from './effects.js';
+import { shortPath } from '../util/paths.js';
+
+/**
+ * A finding's text as a result shows it: the path of its call with long ids cut ("/orders/550e…0000"), see shortPath.
+ * The finding itself, and evidence {view:"findings"} and the bug draft, keep the full path.
+ */
+export function shortIn(f: Finding, text: string): string {
+  const ep = f.endpoint;
+  if (!ep?.path) return text;
+  const short = shortPath(ep.path, ep.route);
+  return short === ep.path ? text : text.split(ep.path).join(short);
+}
 
 export interface QualityBlock {
   /** clean = nothing found within the observed scope; it is not a statement about the whole system */
@@ -74,7 +86,8 @@ const afterText = (ms: number) => (ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixe
 
 export function findingLine(obs: Observer, f: Finding, again = false): string {
   const where = `${f.late ? 'late · ' : ''}${obs.actions.describe(f.association)}`;
-  const base = f.title.length > 160 ? f.title.slice(0, 159) + '…' : f.title;
+  const t = shortIn(f, f.title);
+  const base = t.length > 160 ? t.slice(0, 159) + '…' : t;
   // a failed call the page sent again: said with what came back, since a page that got its data on a second try is
   // another lead than one that gave up
   const r = retried(obs, f);
@@ -94,14 +107,14 @@ export function explainFinding(obs: Observer, f: Finding): Explanation {
   const e = explain(f, (a) => obs.actions.describe(a));
   const mixed = f.association.actionId && f.requestIds.length ? partialSuccess({ requests: obs.requestsOf(f.association.actionId) }) : undefined;
   if (mixed && mixed.bad.some((r) => f.requestIds.includes(r.id))) {
-    e.impact += `; other calls of the same action succeeded (${mixed.ok.slice(0, 3).map((r) => `${r.method} ${r.route} ${r.status}`).join(', ')}): a partial success`;
+    e.impact += `; other calls of the same action succeeded (${mixed.ok.slice(0, 3).map((r) => `${r.method} ${r.path} ${r.status}`).join(', ')}): a partial success`;
   }
   // a parse error the page catches leaves no trace: said when nothing was logged after it, so that a clean console is
   // not read as "it worked". An error that was logged (an uncaught one is a JS-EXCEPTION) is a finding of its own.
   // a read that failed and was answered when the page sent it again: the page most likely has its data after all
   const r = retried(obs, f);
   if (r && r.status !== undefined && r.status >= 200 && r.status < 300 && f.endpoint && /^(GET|HEAD)$/.test(f.endpoint.method)) {
-    e.impact = `the server failed ${f.endpoint.method} ${f.endpoint.route} once and answered ${r.status} when the page sent it again: the page most likely has its data (not verified)`;
+    e.impact = `the server failed ${f.endpoint.method} ${f.endpoint.path ?? f.endpoint.route} once and answered ${r.status} when the page sent it again: the page most likely has its data (not verified)`;
   }
   if (f.ruleId === 'NET-UNPARSED' && !errorAfter(obs, f.firstSequence)) e.impact = `no error was logged after it (a caught parse error leaves the console clean); ${e.impact}`;
   return e;
@@ -154,14 +167,14 @@ export function summarize(obs: Observer, o: { requestsBefore?: number; final?: b
   const nNew = shown.filter((f) => !again.has(f.id)).length;
   const nAgain = shown.length - nNew;
   const describe = (a: Association) => obs.actions.describe(a);
-  const why = new Map(inline.map((f) => [f.id, explainFinding(obs, f)] as const));
+  const why = new Map(inline.map((f) => { const e = explainFinding(obs, f); return [f.id, { relation: shortIn(f, e.relation), impact: shortIn(f, e.impact), next: shortIn(f, e.next) }] as const; }));
   const block: QualityBlock = {
     status: shown.length ? 'findings' : state === 'partial' ? 'partial' : 'clean',
     policyOutcome: policy.outcome, coverage: state,
     observedRequests: observed, pendingRequests: pending, droppedEvents: live.dropped,
     newCount: nNew, recurringCount: nAgain, ...(expected.length ? { expectedCount: expected.length } : {}), highestSeverity: shown[0]?.severity, moreAvailable: shown.length > inline.length,
     infoCount: info, rulesNotEvaluated: q.notEvaluated.size,
-    findings: inline.map((f) => ({ id: f.id, ruleId: f.ruleId, severity: f.severity, confidence: f.confidence, summary: f.title, association: f.association, evidenceIds: f.evidenceIds.slice(-4), occurrences: f.occurrences, late: f.late, again: again.has(f.id) || undefined, explanation: why.get(f.id), requestIds: f.requestIds.slice(-4) })),
+    findings: inline.map((f) => ({ id: f.id, ruleId: f.ruleId, severity: f.severity, confidence: f.confidence, summary: shortIn(f, f.title), association: f.association, evidenceIds: f.evidenceIds.slice(-4), occurrences: f.occurrences, late: f.late, again: again.has(f.id) || undefined, explanation: why.get(f.id), requestIds: f.requestIds.slice(-4) })),
     ...(o.assertions ? { assertions: o.assertions } : {}),
   };
 
@@ -170,7 +183,7 @@ export function summarize(obs: Observer, o: { requestsBefore?: number; final?: b
   // a negative test that failed as asserted is a passed check, not a lead: said as such, with what failed
   if (expected.length) {
     const ep = expected[0].endpoint;
-    tail.push(`${plural(expected.length, 'expected failure')} (${ep ? `${ep.status ?? ''} ${ep.method} ${ep.route}`.trim() : expected[0].ruleId}${expected.length > 1 ? `, +${expected.length - 1} more` : ''}; asserted, not a lead)`);
+    tail.push(`${plural(expected.length, 'expected failure')} (${ep ? `${ep.status ?? ''} ${ep.method} ${ep.path ? shortPath(ep.path, ep.route) : ep.route}`.trim() : expected[0].ruleId}${expected.length > 1 ? `, +${expected.length - 1} more` : ''}; asserted, not a lead)`);
   }
   if (info) tail.push(`${info} info`);
   // checks that could not run (a body not captured in this result, a contract not loaded for the whole session): never

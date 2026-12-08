@@ -630,6 +630,75 @@ let out;
   has('kind: several of the kind and a control named so in another letter case: that one, said as a loose match', out, /^PASSED 2\/2/, '→ button "Switch" (not an exact match)');
 }
 
+// ---------------------------------------------------------------- 17. what the page said to a step that a later step left behind
+{
+  // A profile whose settings form posts to its own address and answers with an error notice, a booking form that refuses
+  // a value (its field message has no role) and goes to the new booking once it is right, a draft saved in place by a
+  // call, and a plain page. The page text of a result is read when the batch ends, so a message on a page that a later
+  // step left reached the agent only when its step carried it.
+  const doc = (title, body, script = '') => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title></head><body><nav><a href="/other">Other page</a></nav>${body}<script>${script}</script></body></html>`;
+  const form = '<form method="post" action="/settings"><label><input type="checkbox" name="mail" checked> Mail notices</label><button type="submit">Save settings</button></form>';
+  const booking = (note) => `<form method="post" action="/booking/new"><label for="who">Name</label><input id="who" name="who" value="Ann"><label for="n">Persons</label><input id="n" name="n" value="2">${note ? `<div class="invalid-feedback">${note}</div>` : ''}<button type="submit">Book</button></form>`;
+  const said = http.createServer(async (req, res) => {
+    const p = new URL(req.url, 'http://x').pathname;
+    let body = ''; for await (const c of req) body += c;
+    const send = (code, html, head = {}) => { res.writeHead(code, { 'content-type': 'text/html', ...head }); res.end(html); };
+    if (p === '/settings') return send(200, doc('Settings', `${req.method === 'POST' ? '<div class="alert alert-danger" role="alert">Could not store your preferences, please retry.</div>' : ''}<h1>Settings</h1>${form}`));
+    if (p === '/booking/new') {
+      const n = Number(new URLSearchParams(body).get('n') ?? '2');
+      if (req.method === 'POST' && n > 12) return send(422, doc('New booking', `<h1>New booking</h1>${booking('At most 12 persons per table.')}`));
+      if (req.method === 'POST') { res.writeHead(303, { location: '/booking/7' }); return res.end(); }
+      return send(200, doc('New booking', `<h1>New booking</h1>${booking('')}`));
+    }
+    if (p === '/booking/7') return send(200, doc('Booking 7', '<div role="status">Booking stored.</div><h1>Booking 7</h1>'));
+    if (p === '/api/draft') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"ok":true}'); }
+    if (p === '/draft') return send(200, doc('Draft', '<h1>Draft</h1><button type="button" id="save">Save draft</button><p id="out"></p>',
+      "document.getElementById('save').onclick = async () => { await fetch('/api/draft', { method: 'POST', body: 'x' }); const m = document.createElement('div'); m.setAttribute('role', 'status'); m.textContent = 'Draft kept for 7 days.'; document.getElementById('out').append(m); };"));
+    if (p === '/other') return send(200, doc('Other', '<h1>Other page</h1><p>Nothing here.</p>'));
+    send(404, 'not found');
+  });
+  await new Promise((r) => said.listen(0, '127.0.0.1', r));
+  said.keepAliveTimeout = 120_000;
+  const sb = `http://127.0.0.1:${said.address().port}`;
+  const m = await connect({ prefix: 'fq-said-' });
+  const mact = (steps, extra = {}) => m.call('act', { steps, ...extra });
+  const line = (label, text) => new RegExp(`✓ ${label} \\(\\d+ms\\)\\n(?:  ↳ [^\\n]*\\n)*  ↳ shown after this step, gone when the batch ended: ${text}\\n`);
+
+  await m.call('open', { url: `${sb}/settings` });
+  out = await mact([{ do: 'uncheck', target: 'Mail notices' }, { do: 'click', target: 'Save settings' }, { do: 'goto', value: `${sb}/settings` }, { do: 'expect_text', value: 'Settings' }], { snapshot: 'none' });
+  has('said: a message on the page a form post loaded is carried by its step when a later goto leaves that page', out,
+    /✓ click "Save settings" \(\d+ms\)\n  ↳ shown after this step, gone when the batch ended: alert "Could not store your preferences, please retry\."\n✓ goto/);
+  check('said: …once, and on no other step', (out.match(/gone when the batch ended/g) ?? []).length === 1, out);
+  out = await mact([{ do: 'click', target: 'Save settings' }], { snapshot: 'none' });
+  lacks('said: the same click as the last step: the message is still on the page, nothing more is said', out, 'gone when the batch ended');
+  has('said: …and the page text says it, as before', out, 'Could not store your preferences, please retry.');
+
+  // a refusal on the form's own page, then a click that posts again and goes to another page
+  await m.call('open', { url: `${sb}/booking/new` });
+  out = await mact([{ do: 'fill', target: 'Persons', value: '13' }, { do: 'click', target: 'Book' }, { do: 'fill', target: 'Persons', value: '4' }, { do: 'click', target: 'Book' }, { do: 'expect_text', value: 'Booking 7' }], { snapshot: 'none' });
+  has('said: a field message of a refused form (no role, a class) is carried by the click when a later click loads another page', out, line('click "Book"', '"At most 12 persons per table\\."'));
+  check('said: …the second click, whose message is still shown, says nothing of it', (out.match(/gone when the batch ended/g) ?? []).length === 1, out);
+  has('said: …and its message is in the page text', out, 'Booking stored.');
+
+  // a message shown in place, then back, then a link
+  await m.call('open', { url: `${sb}/other` });
+  out = await mact([{ do: 'goto', value: `${sb}/draft` }, { do: 'click', target: 'Save draft' }, { do: 'back' }, { do: 'expect_text', value: 'Other page' }], { snapshot: 'none' });
+  has('said: a message shown in place without a navigation, then back: carried by its step', out, line('click "Save draft"', 'status "Draft kept for 7 days\\."'));
+  out = await mact([{ do: 'goto', value: `${sb}/draft` }, { do: 'click', target: 'Save draft' }, { do: 'click', target: 'Other page' }, { do: 'expect_text', value: 'Nothing here' }], { snapshot: 'none' });
+  has('said: …and when the next step is a click that loads another page', out, line('click "Save draft"', 'status "Draft kept for 7 days\\."'));
+  lacks('said: the link that was clicked said nothing: no line for it', out.split('click "Other page"')[1] ?? '', 'gone when the batch ended');
+
+  // ordinary batches: nothing lost, nothing more
+  out = await mact([{ do: 'goto', value: `${sb}/draft` }, { do: 'click', target: 'Save draft' }, { do: 'expect_text', value: 'Draft kept' }], { snapshot: 'none' });
+  lacks('said: a message still on the page at the end adds no line', out, 'gone when the batch ended');
+  has('said: …it is in the page text instead', out, /↳ text now on the page: "Draft kept for 7 days\."|↳ text new on this page: [^\n]*"Draft kept for 7 days\."/);
+  out = await mact([{ do: 'click', target: 'Other page' }, { do: 'goto', value: `${sb}/draft` }, { do: 'expect_text', value: 'Draft' }], { snapshot: 'none' });
+  lacks('said: a step the page said nothing to, then a goto: no line', out, 'gone when the batch ended');
+  check('said: …and the result has no line that the batch before this fix did not have', !/↳ (shown|the page said)/.test(out), out);
+  await m.close();
+  said.close();
+}
+
 // ---------------------------------------------------------------- 8. the description says the dialog values and the new step
 {
   const { tools } = await s.c.listTools();

@@ -1,6 +1,7 @@
 // The short fact lines that follow a step in an act result ("  ↳ …") and the page line of open. Each one replaces a
 // call the agent would otherwise make (evidence, snapshot, a retry) and appears only when there is something to say.
 import type { RequestRecord } from './observation/types.js';
+import { shortPath } from './util/paths.js';
 import type { SessionEvent } from './session.js';
 import { deadClick, deadClickSent, deadSubmit, deadSubmitSeen, failed, type ActionEffects } from './quality/effects.js';
 
@@ -19,6 +20,15 @@ export function reasonOf(r: RequestRecord): string | undefined {
     if (v && typeof v === 'object' && typeof (v as any).message === 'string') return clip((v as any).message, 60);
   }
   return undefined;
+}
+
+/**
+ * Calls of one route as a result names them: "POST /items/7", the path they were all sent to, or "POST /items/{id}" when
+ * their paths differ (the caller then says how many paths). A path is never shown with numbers the page did not send.
+ */
+export function callName(g: RequestRecord[]): string {
+  const r = g[0];
+  return g.every((x) => x.path === r.path) ? `${r.method} ${shortPath(r.path, r.route)}` : `${r.method} ${r.route}`;
 }
 
 /** A dialog, download or file picker, as the agent reads it. */
@@ -41,17 +51,21 @@ export function effectLine(e: ActionEffects, own: SessionEvent[], gone: Set<stri
   // requests: identical ones grouped, failed ones first; document navigations only when they failed (the navigation
   // itself is said below)
   const shown = e.requests.filter((r) => !r.navigation || failed(r));
+  // grouped by route ("/items/{id}"), so that ten calls of one kind are one entry; each is said by the path it was sent
+  // to, and a group of different paths by its route and how many paths it holds, never as a path the page sent
   const groups = new Map<string, RequestRecord[]>();
+  const outcome = (r: RequestRecord) => String(r.status ?? (r.aborted ? 'aborted' : r.failure ? 'failed' : 'pending'));
   for (const r of shown) {
-    const k = `${r.method} ${r.route} ${r.status ?? (r.aborted ? 'aborted' : r.failure ? 'failed' : 'pending')}`;
+    const k = `${r.method} ${r.route} ${outcome(r)}`;
     groups.set(k, [...(groups.get(k) ?? []), r]);
   }
-  const list = [...groups.entries()].sort((a, b) => Number(b[1].some(failed)) - Number(a[1].some(failed)));
-  for (const [k, g] of list.slice(0, 3)) {
+  const list = [...groups.values()].sort((a, b) => Number(b.some(failed)) - Number(a.some(failed)));
+  for (const g of list.slice(0, 3)) {
     const r = g[0];
     const reason = reasonOf(r);
     const ms = r.endedMs !== undefined || r.responseMs !== undefined ? Math.round((r.responseMs ?? r.endedMs!) - r.startedMs) : undefined;
-    parts.push(g.length > 1 ? `${k} ×${g.length}` : `${k}${reason ? ` ${q(reason)}` : ''}${ms !== undefined ? ` ${ms}ms` : ''}`);
+    const paths = new Set(g.map((x) => x.path)).size;
+    parts.push(g.length > 1 ? `${callName(g)} ${outcome(r)} ×${g.length}${paths > 1 ? ` (${paths} different paths)` : ''}` : `${callName(g)} ${outcome(r)}${reason ? ` ${q(reason)}` : ''}${ms !== undefined ? ` ${ms}ms` : ''}`);
   }
   if (list.length > 3) parts.push(`+${list.length - 3} more calls`);
   if (e.navigatedTo) parts.push(`→ ${e.navigatedTo}`);

@@ -196,5 +196,19 @@ const rule = { id: 'ORDER-SUCCESS', method: 'POST', path: '/api/orders', status:
   await browser.close();
 }
 
+// ---------------------------------------------------------------- H. a secret the page cuts after a save (RD-004)
+// A secret masked by its exact value would no longer match once the page cut it, so a value line could show part of it.
+// A value filled from a {{variable}} is never read back: the line is said for the value the agent wrote, never for it.
+{
+  const KEY = 'CANARY-APIKEY-8x2m5q9w';
+  const s = await connect({ prefix: 'fq-priv-h-', env: { FASTQA_VAR_api_key: KEY } });
+  await s.call('open', { url: `${base}/intel/apikey` });
+  const out = await s.call('act', { steps: [{ do: 'fill', target: 'API key', value: '{{api_key}}' }, { do: 'fill', target: 'Account name', value: 'Main account' }, { do: 'click', target: 'Save' }] });
+  has('the page cut both values: the one the agent wrote is said', out, 'holds "Main" after click "Save", not the "Main account" entered');
+  const parts = Array.from({ length: KEY.length - 5 }, (_, i) => KEY.slice(i, i + 6));
+  check('…and no six characters of the secret it cut appear', !parts.some((p) => out.includes(p)), out);
+  await s.close();
+}
+
 srv.close();
 process.exit(done() ? 1 : 0);

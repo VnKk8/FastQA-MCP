@@ -16,7 +16,7 @@ export function relationOf(a, describe) {
 export function explain(f, describe) {
     const relation = relationOf(f.association, describe);
     const ep = f.endpoint;
-    const call = ep ? `${ep.method} ${ep.route}` : 'the call';
+    const call = ep ? `${ep.method} ${ep.path ?? ep.route}` : 'the call';
     const write = !!ep && !READ.test(ep.method);
     const noResubmit = 'without submitting it again';
     /** the existing query for this finding, with its id (the caller passes its lane too, as on every call) */
@@ -29,7 +29,7 @@ export function explain(f, describe) {
         case 'NET-4XX':
             // a page the browser went to: there are no inputs to compare, and the lead is the link that led there
             if (ep && f.actual?.endsWith(PAGE_ANSWER)) {
-                return { relation, impact: `the site has no page at ${ep.route}, or refuses it (not verified why)`, next: 'if a link or button of the site led there, that link is the defect: note the page it is on. An address that was typed or guessed is none; for an intended negative test, give it an expect_request step' };
+                return { relation, impact: `the site has no page at ${ep.path ?? ep.route}, or refuses it (not verified why)`, next: 'if a link or button of the site led there, that link is the defect: note the page it is on. An address that was typed or guessed is none; for an intended negative test, give it an expect_request step' };
             }
             return { relation, impact: `the server refused ${call}; expected only in a negative test (not verified)`, next: `compare the inputs with what the endpoint accepts; if it was an intended negative test, give that test an expect_request step${write ? ', and do not send it again now to confirm' : ''}` };
         case 'NET-FAIL':

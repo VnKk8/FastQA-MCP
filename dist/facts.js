@@ -1,3 +1,4 @@
+import { shortPath } from './util/paths.js';
 import { deadClick, deadClickSent, deadSubmit, deadSubmitSeen, failed } from './quality/effects.js';
 const q = JSON.stringify;
 const clip = (s, n) => { s = s.replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
@@ -16,6 +17,14 @@ export function reasonOf(r) {
             return clip(v.message, 60);
     }
     return undefined;
+}
+/**
+ * Calls of one route as a result names them: "POST /items/7", the path they were all sent to, or "POST /items/{id}" when
+ * their paths differ (the caller then says how many paths). A path is never shown with numbers the page did not send.
+ */
+export function callName(g) {
+    const r = g[0];
+    return g.every((x) => x.path === r.path) ? `${r.method} ${shortPath(r.path, r.route)}` : `${r.method} ${r.route}`;
 }
 /** A dialog, download or file picker, as the agent reads it. */
 export function eventText(ev) {
@@ -39,17 +48,21 @@ export function effectLine(e, own, gone) {
     // requests: identical ones grouped, failed ones first; document navigations only when they failed (the navigation
     // itself is said below)
     const shown = e.requests.filter((r) => !r.navigation || failed(r));
+    // grouped by route ("/items/{id}"), so that ten calls of one kind are one entry; each is said by the path it was sent
+    // to, and a group of different paths by its route and how many paths it holds, never as a path the page sent
     const groups = new Map();
+    const outcome = (r) => String(r.status ?? (r.aborted ? 'aborted' : r.failure ? 'failed' : 'pending'));
     for (const r of shown) {
-        const k = `${r.method} ${r.route} ${r.status ?? (r.aborted ? 'aborted' : r.failure ? 'failed' : 'pending')}`;
+        const k = `${r.method} ${r.route} ${outcome(r)}`;
         groups.set(k, [...(groups.get(k) ?? []), r]);
     }
-    const list = [...groups.entries()].sort((a, b) => Number(b[1].some(failed)) - Number(a[1].some(failed)));
-    for (const [k, g] of list.slice(0, 3)) {
+    const list = [...groups.values()].sort((a, b) => Number(b.some(failed)) - Number(a.some(failed)));
+    for (const g of list.slice(0, 3)) {
         const r = g[0];
         const reason = reasonOf(r);
         const ms = r.endedMs !== undefined || r.responseMs !== undefined ? Math.round((r.responseMs ?? r.endedMs) - r.startedMs) : undefined;
-        parts.push(g.length > 1 ? `${k} ×${g.length}` : `${k}${reason ? ` ${q(reason)}` : ''}${ms !== undefined ? ` ${ms}ms` : ''}`);
+        const paths = new Set(g.map((x) => x.path)).size;
+        parts.push(g.length > 1 ? `${callName(g)} ${outcome(r)} ×${g.length}${paths > 1 ? ` (${paths} different paths)` : ''}` : `${callName(g)} ${outcome(r)}${reason ? ` ${q(reason)}` : ''}${ms !== undefined ? ` ${ms}ms` : ''}`);
     }
     if (list.length > 3)
         parts.push(`+${list.length - 3} more calls`);

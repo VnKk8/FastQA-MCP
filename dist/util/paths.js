@@ -13,6 +13,19 @@ export function patternToRegex(pattern) {
     }).join('/');
     return new RegExp(`^${src}/?$`);
 }
+/**
+ * A path as a result line shows it: a segment its route replaced with a placeholder (an id, a UUID, a hash) and that is
+ * longer than 12 characters is cut to its first and last 4 ("/orders/550e…0000/items"), as such an id costs tokens and
+ * says nothing more in a step line. A short id stays as sent ("/bookings/3/cancel"). Display only: the record, the
+ * evidence views, grouping and matching keep the full path. A masked secret ("{{token}}") is never cut.
+ */
+export function shortPath(path, route) {
+    const p = path.split('/');
+    const r = route.split('/');
+    if (p.length !== r.length)
+        return path;
+    return p.map((seg, i) => (seg.length > 12 && seg !== r[i] && /^\{[^{}]+\}$/.test(r[i]) && !seg.includes('{') ? `${seg.slice(0, 4)}…${seg.slice(-4)}` : seg)).join('/');
+}
 const cache = new Map();
 export function pathMatches(pattern, pathname) {
     if (pathname.length > 2000)

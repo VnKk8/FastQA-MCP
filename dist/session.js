@@ -458,7 +458,13 @@ export class Session {
     }
     /** What the page probes saw since their previous drain (and starts a new window); undefined when none could be read. */
     async probeDrain() {
-        return mergeProbes(await Promise.all(this.probeFrames().map((f) => f.evaluate(() => window.__fqProbe?.drain()).catch(() => undefined))));
+        const parts = await Promise.all(this.probeFrames().map((f) => f.evaluate(() => window.__fqProbe?.drain()).catch(() => undefined)));
+        const data = mergeProbes(parts);
+        // the document of the page itself (the main frame comes first): which page a window was read on
+        const doc = parts[0]?.doc;
+        if (data && typeof doc === 'string')
+            data.doc = doc.slice(0, 20);
+        return data;
     }
     /**
      * Listeners are bound once per context, at context level, so the first request of a new page or popup is never missed

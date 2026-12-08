@@ -33,12 +33,13 @@ console.log('tools:', tools.tools.map((t) => t.name).join(', '));
 
 // Every tool says what it may change (MCP tool annotations): a client can then ask before a tool that changes a site,
 // and the Claude directory asks for a title and readOnlyHint or destructiveHint on each tool. The hints must be true:
-// act and flow run can submit forms; evidence report writes a bug draft; snapshot, screenshot and audit change nothing.
+// act and flow run can submit forms; evidence report writes a bug draft and screenshot keeps its image in .fastqa/artifacts
+// (artifacts.screenshots, the default); snapshot and audit change nothing.
 const HINTS = {
   open: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   act: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   snapshot: { readOnlyHint: true, openWorldHint: false },
-  screenshot: { readOnlyHint: true, openWorldHint: false },
+  screenshot: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   audit: { readOnlyHint: true, openWorldHint: false },
   evidence: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   flow: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },

@@ -394,6 +394,96 @@ await s.close();
   show('weight', weight + '\n' + largest);
   await w.close();
 }
+// ================================================================================================= part 3: the path a call was sent to
+{
+  // A booking list whose buttons call the API by booking number. Calls are grouped by route (/api/bookings/{id}) for
+  // counting; a result names each by the path it was sent to, and a group of different paths by its route and how many
+  // paths it holds, so that "{id}" is never read as what the page sent.
+  const list = doc('Bookings', `<h1>Bookings</h1><p role="status" id="st"></p><label>Code <input id="code"></label>
+<button type="button" onclick="call('POST', '/api/bookings/3/cancel')">Cancel 3</button>
+<button type="button" onclick="call('GET', '/api/bookings/7')">Load 7</button>
+<button type="button" onclick="call('GET', '/api/bookings/7'); call('GET', '/api/bookings/7')">Load 7 twice</button>
+<button type="button" onclick="for (const n of [1, 2, 3]) call('GET', '/api/bookings/' + n)">Load three</button>
+<button type="button" onclick="call('POST', '/api/bookings/4/cancel'); call('POST', '/api/bookings/5/cancel')">Cancel 4 and 5</button>
+<button type="button" onclick="call('GET', '/api/codes/' + document.getElementById('code').value)">Check code</button>
+<button type="button" onclick="call('GET', '/api/orders/550e8400-e29b-41d4-a716-446655440000/items')">Open order</button>
+<button type="button" onclick="call('GET', '/api/files/9f86d081884c7d659a2feaa0c55ad015')">Open file</button>
+<button type="button" onclick="call('GET', '/api/carts/550e8400-e29b-41d4-a716-446655440000'); call('GET', '/api/carts/7c9e6679-7425-40de-944b-e07fc1f90ae7')">Open two carts</button>
+<script>const call = (m, u) => fetch(u, { method: m }).then((r) => { document.getElementById('st').textContent = m + ' ' + r.status; });</script>`);
+  const bk = http.createServer((req, res) => {
+    const p = new URL(req.url, 'http://x').pathname;
+    if (p === '/list') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(list); }
+    if (/^\/api\/bookings\/\d+\/cancel$/.test(p)) { res.writeHead(500, { 'content-type': 'application/json' }); return res.end('{"error":"failed"}'); }
+    if (/^\/api\/orders\/[\w-]+\/items$/.test(p)) { res.writeHead(500, { 'content-type': 'application/json' }); return res.end('{"error":"failed"}'); }
+    if (/^\/api\/(files|carts)\/[\w-]+$/.test(p)) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"ok":true}'); }
+    if (/^\/api\/(bookings|codes)\/\w+$/.test(p)) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"ok":true}'); }
+    res.writeHead(404); res.end();
+  });
+  await new Promise((r) => bk.listen(0, '127.0.0.1', r));
+  bk.keepAliveTimeout = 120_000;
+  const bb = `http://127.0.0.1:${bk.address().port}`;
+  const b = await connect({ prefix: 'fq-net-paths-' });
+  const bact = (steps) => b.call('act', { steps, snapshot: 'none' });
+  await b.call('open', { url: `${bb}/list` });
+  let out = await bact([{ do: 'click', target: 'Cancel 3' }]);
+  has('path: a failed call is said by the path it was sent to', out, /✓ click "Cancel 3" \(\d+ms\)\n  ↳ POST \/api\/bookings\/3\/cancel 500 \d+ms/);
+  has('path: …and so is its finding', out, 'NET-5XX POST /api/bookings/3/cancel returned 500');
+  lacks('path: …no number replaced', out, '{id}');
+  out = await bact([{ do: 'click', target: 'Load 7' }]);
+  has('path: a passed call too', out, /↳ GET \/api\/bookings\/7 200 \d+ms/);
+  out = await bact([{ do: 'click', target: 'Load 7 twice' }]);
+  has('path: the same call twice is counted under its path', out, '↳ GET /api/bookings/7 200 ×2');
+  lacks('path: …which is one path', out, 'different paths', '{id}');
+  out = await bact([{ do: 'click', target: 'Load three' }]);
+  has('path: calls to different paths of one route are folded, and the line says they went to different paths', out, '↳ GET /api/bookings/{id} 200 ×3 (3 different paths)');
+  out = await bact([{ do: 'click', target: 'Cancel 4 and 5' }]);
+  has('path: …failed ones the same', out, '↳ POST /api/bookings/{id}/cancel 500 ×2 (2 different paths)');
+  const f = await b.call('evidence', { view: 'findings' });
+  has('path: a finding that holds calls to different paths names the route and how many paths', f, 'POST /api/bookings/{id}/cancel returned 500 (3 different paths)');
+  lacks('path: …and no longer the path of its first call', f, 'POST /api/bookings/3/cancel returned');
+  has('path: the findings view finds it by a path that was sent and by its route', await b.call('evidence', { view: 'findings', path: '/api/bookings/5/cancel' }), '(3 different paths)');
+  has('path: …by its route too', await b.call('evidence', { view: 'findings', path: '/api/bookings/{id}/cancel' }), '(3 different paths)');
+  // expect_request: the path that was sent, and the route a result names
+  out = await bact([{ do: 'click', target: 'Load 7' }, { do: 'expect_request', target: 'GET /api/bookings/7', value: '200' }, { do: 'expect_request', target: 'GET /api/bookings/{id}', value: '200' }, { do: 'expect_request', target: '/api/bookings/{n}', value: '2xx' }]);
+  has('path: expect_request matches the path that was sent and the route with its placeholder', out, /^PASSED 4\/4/);
+  out = await bact([{ do: 'click', target: 'Load 7' }, { do: 'expect_request', target: 'GET /api/orders/{id}', value: '200', timeout: 500 }]);
+  has('path: …and a route that no call matches still fails', out, /^FAILED at step 2\/2/, 'no GET request matching "/api/orders/{id}"');
+  // a long id (a UUID, a hash) costs tokens in every line and says nothing more there: a result cuts it to its first and
+  // last 4 characters; the evidence views keep it whole, as a bug report needs it
+  out = await bact([{ do: 'click', target: 'Open order' }]);
+  has('path: a long id is cut in the step line', out, /↳ GET \/api\/orders\/550e…0000\/items 500 \d+ms/);
+  has('path: …and in the title of its finding', out, 'NET-5XX GET /api/orders/550e…0000/items returned 500');
+  lacks('path: …whole nowhere in the result', out, '550e8400-e29b-41d4-a716-446655440000');
+  has('path: the network view keeps the whole path', await b.call('evidence', { view: 'network', path: '/api/orders/' }), '/api/orders/550e8400-e29b-41d4-a716-446655440000/items');
+  has('path: …and so does the findings view', await b.call('evidence', { view: 'findings', path: '/api/orders/550e8400-e29b-41d4-a716-446655440000/items' }), 'GET /api/orders/550e8400-e29b-41d4-a716-446655440000/items returned 500');
+  out = await bact([{ do: 'click', target: 'Open file' }, { do: 'expect_request', target: 'GET /api/files/9f86d081884c7d659a2feaa0c55ad015', value: '200' }, { do: 'expect_request', target: 'GET /api/files/{hash}', value: '200' }]);
+  has('path: a long hash is cut the same way', out, /↳ GET \/api\/files\/9f86…d015 200 \d+ms/);
+  has('path: …and expect_request with the whole path, or its route, passes', out, /^PASSED 3\/3/);
+  out = await bact([{ do: 'click', target: 'Open two carts' }]);
+  has('path: two long ids of one route read as two paths', out, '↳ GET /api/carts/{uuid} 200 ×2 (2 different paths)');
+  out = await bact([{ do: 'click', target: 'Load 7' }]);
+  has('path: a short id stays as sent', out, /↳ GET \/api\/bookings\/7 200 \d+ms/);
+  // a value the user passed as a secret is masked in the path, as it is everywhere
+  out = await bact([{ do: 'fill', target: 'Code', value: '{{password}}' }, { do: 'click', target: 'Check code' }]);
+  has('path: a secret in the path is masked as before', out, /↳ GET \/api\/codes\/\{\{password\}\} 200/);
+  lacks('path: …never shown', out, 'secret123');
+  // a route as an expect_request target is replayed and exported alike
+  await b.call('open', { url: `${bb}/list` });
+  await bact([{ do: 'click', target: 'Load 7' }, { do: 'expect_request', target: 'GET /api/bookings/{id}', value: '200' }]);
+  has('path: the flow is saved', await b.call('flow', { action: 'save', name: 'paths' }), 'Saved');
+  has('path: its replay passes', await b.call('flow', { action: 'run', name: 'paths' }), '1/1 flows passed');
+  has('path: its export keeps the route as the target', await b.call('flow', { action: 'export', name: 'paths' }), 'expectRequest("GET /api/bookings/{id}", "200")');
+  const { writeFileSync } = await import('node:fs');
+  const { exec } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const path = await import('node:path');
+  writeFileSync(path.join(b.dir, 'playwright.config.mjs'), `export default { testDir: './tests', reporter: 'line', use: { launchOptions: { executablePath: ${JSON.stringify(process.env.FASTQA_CHROME || '')} || undefined } } };`);
+  const run = await promisify(exec)(`node "${path.resolve('node_modules/@playwright/test/cli.js')}" test -c "${b.dir}/playwright.config.mjs"`, { cwd: b.dir, env: { ...process.env, NODE_PATH: path.resolve('node_modules') } })
+    .then((x) => ({ ok: true, text: x.stdout }), (e) => ({ ok: false, text: `${e.stdout}${e.stderr}` }));
+  check('path: …and the exported spec passes, matching the route there too', run.ok && /1 passed/.test(run.text), run.text);
+  await b.close();
+  bk.close();
+}
 // quality off: nothing is installed in the page and nothing is reported
 {
   const off = await connect({ prefix: 'fq-net-off-', env: { FASTQA_QUALITY: 'off' } });

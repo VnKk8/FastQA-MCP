@@ -327,14 +327,44 @@ has('a pointer-event sheet answers a touch swipe too (distance as a share of the
   has('a mouse drag does not scroll a carousel, and the result says nothing scrolled and what was checked', out,
     '↳ nothing scrolled: the scroll positions are as before the swipe (checked "Trail cards", the page); the element and its 1 parent element kept their place and size; nothing else on the page was checked');
   out = await swipe('/motion/snap', phone, 'Trail 1', 'up 200');
-  has('a vertical swipe on a horizontal carousel scrolls the page', out, /↳ scrolled: the page scrollTop 0 → [1-9]\d*\n/);
+  has('a vertical swipe on a horizontal carousel scrolls the page', out, /↳ scrolled: the page scrollTop 0 → [1-9]\d*(; [^\n]*: it went on after the finger lifted[^\n]*)?\n/);
   out = await swipe('/motion/list', phone, 'Stop 3', 'up 200');
-  has('a vertical list scrolls, and is named', out, /↳ scrolled: "Stop list" scrollTop 0 → [1-9]\d*\n/);
+  has('a vertical list scrolls, and is named', out, /↳ scrolled: "Stop list" scrollTop 0 → [1-9]\d*(; [^\n]*: it went on after the finger lifted[^\n]*)?\n/);
   out = await swipe('/motion/list', phone, 'Photo 1', 'left 150');
-  has('a strip nested in the list scrolls across', out, /↳ scrolled: "Photo strip" scrollLeft 0 → [1-9]\d*\n/);
+  has('a strip nested in the list scrolls across', out, /↳ scrolled: "Photo strip" scrollLeft 0 → [1-9]\d*(; [^\n]*: it went on after the finger lifted[^\n]*)?\n/);
   out = await swipe('/motion/list', phone, 'Photo 1', 'up 150');
-  has('…and a vertical swipe on it scrolls the list around it', out, /↳ scrolled: "Stop list" scrollTop 0 → [1-9]\d*\n/);
+  has('…and a vertical swipe on it scrolls the list around it', out, /↳ scrolled: "Stop list" scrollTop 0 → [1-9]\d*(; [^\n]*: it went on after the finger lifted[^\n]*)?\n/);
   lacks('…not the strip', out, '"Photo strip" scrollLeft');
+  // A flick coasts: a touch swipe at the default speed carries the page on after the finger lifts, as on a phone. The
+  // line says how far the page went against the finger, and once in a session how to drag without that; a slow drag,
+  // a mouse drag and a carousel that snaps get no such words. A session of its own, for the "once".
+  {
+    const c = await connect({ prefix: 'fq-coast-' });
+    const copen = (p, device) => c.call('open', { url: `${base}${p}`, device, fresh: true });
+    const cswipe = (target, value) => c.call('act', { steps: [{ do: 'swipe', target, value }], snapshot: 'none' });
+    const opened = await copen('/motion/guide', phone);
+    if (/headless shell/.test(opened)) console.log('skip  a flick that coasts: the headless shell has no touch momentum here (the wording is checked in bench/unit-facts.mjs)');
+    else {
+      out = await cswipe('css=#part1', 'up 332');
+      has('a flick that carries the page on after the finger lifts says how far against the finger, and how to drag without that', out,
+        /↳ scrolled: the page scrollTop 0 → (\d+); the page moved \1px for the finger's 332px: it went on after the finger lifted; "up 332 in 600ms" drags about as far as the finger\n/);
+      await copen('/motion/guide', phone);
+      out = await cswipe('css=#part1', 'up 332');
+      has('…a second one in the session gives the numbers, not the advice again', out, /↳ scrolled: the page scrollTop 0 → (\d+); the page moved \1px for the finger's 332px: it went on after the finger lifted\n/);
+      lacks('…once', out, 'in 600ms"');
+      await copen('/motion/guide', phone);
+      out = await cswipe('css=#part1', 'up 332 in 600ms');
+      has('a slow drag moves the page about as far as the finger, and nothing more is said', out, /↳ swiped 332px up by touch in \d+ms[^\n]*\n {2}↳ scrolled: the page scrollTop 0 → \d+\n/);
+      check('…about as far: less than half as far again', Number(/scrollTop 0 → (\d+)/.exec(out)?.[1]) < 498, out);
+      await copen('/motion/snap', phone);
+      out = await cswipe('Trail 1', 'left 150');
+      lacks('a carousel that snaps on to its next card is not said to have gone on', out, 'went on after the finger lifted');
+    }
+    await copen('/motion/guide', desk);
+    out = await cswipe('css=#part1', 'up 332');
+    lacks('a mouse drag does not fling: nothing of the kind is said', out, 'went on after the finger lifted');
+    await c.close();
+  }
   // past half a card, so that the carousel ends away from 0 whether the browser snaps it or not
   out = await swipe('/motion/rtl', phone, 'Trail 1', 'right 300 from left');
   has('right to left: scrollLeft goes negative, and the line says so', out,
@@ -383,7 +413,7 @@ has('a pointer-event sheet answers a touch swipe too (distance as a share of the
   out = await swipe('/motion/frame', phone, 'Trail 1', 'left 300');
   has('…a swipe that fits only off the middle finds its start in a frame too', out, /↳ swiped 300px left by touch in \d+ms, x 301 → 1 \(the finger went down right of the element's middle so that the 300px fit\)\n/);
   out = await swipe('/motion/frame', phone, 'Trail 1', 'up 100');
-  has('…a vertical swipe scrolls the page in the frame', out, /↳ scrolled: the page in the frame scrollTop 0 → [1-9]\d*\n/);
+  has('…a vertical swipe scrolls the page in the frame', out, /↳ scrolled: the page in the frame scrollTop 0 → [1-9]\d*(; [^\n]*: it went on after the finger lifted[^\n]*)?\n/);
   out = await swipe('/motion/frame', desk, 'Trail 1', 'up 100');
   has('…what is checked from a frame: its scrollers, its page and the page around it', out, 'nothing scrolled: the scroll positions are as before the swipe (checked "Trail cards", the page in the frame, the page)');
   out = await swipe('/motion/frame?cross', desk, 'Trail 1', 'up 100');

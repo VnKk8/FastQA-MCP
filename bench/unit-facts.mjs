@@ -95,7 +95,7 @@ test('feedback: unknown without a probe, true for any message, text, field chang
 
 test('effect line: failed calls first, at most three groups, nothing to say means no line', () => {
   assert.equal(effectLine(eff({ probe: probe({ mutations: 3 }) }), [], new Set()), undefined);
-  const many = ['a', 'b', 'c', 'd'].map((x, i) => req({ id: `R-${i}`, route: `/api/${x}`, status: x === 'd' ? 500 : 200 }));
+  const many = ['a', 'b', 'c', 'd'].map((x, i) => req({ id: `R-${i}`, route: `/api/${x}`, path: `/api/${x}`, status: x === 'd' ? 500 : 200 }));
   assert.match(effectLine(eff({ requests: many, probe: probe({ mutations: 1 }) }), [], new Set()), /^ {2}↳ POST \/api\/d 500 5ms · POST \/api\/a 200 5ms · POST \/api\/b 200 5ms · \+1 more calls$/);
   assert.match(effectLine(eff({ requests: [req(), req({ id: 'R-2' })], probe: probe({ mutations: 1 }) }), [], new Set()), /POST \/api\/x 200 ×2$/);
   const msg = { id: 'f:1', kind: 'status', text: 'Saved' };
@@ -129,4 +129,70 @@ test('dead click: "no request" only when none was sent; requests meanwhile are n
   const maybe = other('R-15', 'POST', 'fetch', { tracked: true, association: { candidateActionIds: ['A-1', 'A-0'], confidence: 'ambiguous', reason: 'A-0 still had requests in flight' } });
   assert.equal(deadClick(eff({ others: () => [maybe] })), false);
   assert.equal(effectLine(eff({ others: () => [maybe] }), [], new Set()), undefined);
+});
+
+test('effect line: a call is said by the path it was sent to; calls to different paths of one route by the route, and how many paths', () => {
+  const to = (id, path, status = 200) => req({ id, method: 'GET', route: '/api/items/{id}', path, status });
+  assert.match(effectLine(eff({ requests: [to('R-1', '/api/items/7', 500)] }), [], new Set()), /^ {2}↳ GET \/api\/items\/7 500 5ms$/);
+  assert.match(effectLine(eff({ requests: [to('R-1', '/api/items/7')] }), [], new Set()), /^ {2}↳ GET \/api\/items\/7 200 5ms$/);
+  assert.match(effectLine(eff({ requests: [to('R-1', '/api/items/7'), to('R-2', '/api/items/7')] }), [], new Set()), /^ {2}↳ GET \/api\/items\/7 200 ×2$/);
+  assert.match(effectLine(eff({ requests: [to('R-1', '/api/items/7'), to('R-2', '/api/items/8'), to('R-3', '/api/items/8')] }), [], new Set()), /^ {2}↳ GET \/api\/items\/\{id\} 200 ×3 \(2 different paths\)$/);
+  // grouped by route and outcome: a failed one of the same route is its own entry, by its own path, first
+  assert.match(effectLine(eff({ requests: [to('R-1', '/api/items/7'), to('R-2', '/api/items/9', 500)] }), [], new Set()), /^ {2}↳ GET \/api\/items\/9 500 5ms · GET \/api\/items\/7 200 5ms$/);
+});
+
+test('short path: a long id the route replaced is cut to its first and last 4 characters; a short one, a word and a masked secret are not', async () => {
+  const { shortPath } = await import('../dist/util/paths.js');
+  assert.equal(shortPath('/orders/550e8400-e29b-41d4-a716-446655440000/items', '/orders/{uuid}/items'), '/orders/550e…0000/items');
+  assert.equal(shortPath('/files/9f86d081884c7d659a2feaa0c55ad015', '/files/{hash}'), '/files/9f86…d015');
+  assert.equal(shortPath('/events/1733700000000123', '/events/{id}'), '/events/1733…0123');
+  assert.equal(shortPath('/bookings/3/cancel', '/bookings/{id}/cancel'), '/bookings/3/cancel', 'a short id stays as sent');
+  assert.equal(shortPath('/events/123456789012', '/events/{id}'), '/events/123456789012', '12 characters stay');
+  assert.equal(shortPath('/docs/getting-started-guide', '/docs/getting-started-guide'), '/docs/getting-started-guide', 'a segment the route kept is a word');
+  assert.equal(shortPath('/codes/{{access_token_value}}', '/codes/{hash}'), '/codes/{{access_token_value}}', 'a masked secret is not cut');
+  assert.equal(shortPath('/a/b/c', '/a/{rest}'), '/a/b/c', 'a route of another shape: as sent');
+  const to = (id, path) => req({ id, method: 'GET', route: '/api/items/{uuid}', path, status: 200 });
+  const U = '/api/items/550e8400-e29b-41d4-a716-446655440000';
+  assert.match(effectLine(eff({ requests: [to('R-1', U)] }), [], new Set()), /^ {2}↳ GET \/api\/items\/550e…0000 200 5ms$/);
+  assert.match(effectLine(eff({ requests: [to('R-1', U), to('R-2', U)] }), [], new Set()), /^ {2}↳ GET \/api\/items\/550e…0000 200 ×2$/);
+});
+
+test('lost line: what the page said to a step and no longer shows when the batch ends; nothing when nothing was lost', async () => {
+  const { lostLine } = await import('../dist/exec.js');
+  const w = (owner, kind, data) => ({ owner, kind, at: 0, data: probe({ click: undefined, ...data }) });
+  const alert = { id: 'B:4', kind: 'alert', text: 'Could not save', tone: 'error', by: 'class' };
+  // a form post loaded document B with an alert; a later goto loaded document C
+  const posted = [w(-1, 'gap', { doc: 'A' }), w(0, 'own', { doc: 'B', messages: [alert], toned: [{ tone: 'error', text: 'Could not save', by: 'class' }] }), w(0, 'gap', { doc: 'B' }), w(1, 'own', { doc: 'C' }), w(1, 'gap', { doc: 'C' })];
+  assert.equal(lostLine(posted, 0), '  ↳ shown after this step, gone when the batch ended: alert "Could not save"');
+  assert.equal(lostLine(posted, 1), undefined, 'the goto said nothing');
+  assert.equal(lostLine(posted.slice(0, 3), 0), undefined, 'still on the page at the end: the page text says it');
+  // in place: a status on document A, gone in a later window of the same document
+  const status = { id: 'A:9', kind: 'status', text: 'Draft kept' };
+  const inPlace = [w(-1, 'gap', { doc: 'A' }), w(0, 'own', { doc: 'A', messages: [status] }), w(0, 'gap', { doc: 'A' }), w(1, 'own', { doc: 'A', gone: ['A:9'] })];
+  assert.equal(lostLine(inPlace, 0), '  ↳ shown after this step, gone when the batch ended: status "Draft kept"');
+  // came and went in the step's own window: its effect line says that, this line does not repeat it
+  assert.equal(lostLine([w(-1, 'gap', { doc: 'A' }), w(0, 'own', { doc: 'A', messages: [status], gone: ['A:9'] }), w(1, 'own', { doc: 'C' })], 0), undefined);
+  // a new document's own status line without a tone (a header counter) is no answer to the step
+  const counter = { id: 'B:1', kind: 'status', text: 'Cart (0)' };
+  assert.equal(lostLine([w(-1, 'gap', { doc: 'A' }), w(0, 'own', { doc: 'B', messages: [counter] }), w(1, 'own', { doc: 'C' })], 0), undefined);
+  // bounded: three, then a count; page text is quoted on one line and passed through the redactor
+  const many = ['a', 'b', 'c', 'd', 'e'].map((t, i) => ({ id: `B:${i}`, kind: 'alert', text: `Error ${t}` }));
+  assert.equal(lostLine([w(-1, 'gap', { doc: 'A' }), w(0, 'own', { doc: 'B', messages: many }), w(1, 'own', { doc: 'C' })], 0, (t) => t.replace('a', '***')),
+    '  ↳ shown after this step, gone when the batch ended: alert "Error ***" · alert "Error b" · alert "Error c" (+2 more)');
+});
+
+test('coast line: a touch swipe that moved the page clearly farther than the finger says so, the slow drag once; nothing for a drag', async () => {
+  const { coastLine } = await import('../dist/gesture.js');
+  const g = { touch: true, distance: 332, dir: 'up', axis: 'y' };
+  const page = (a, b, o = {}) => [{ name: 'the page', y: [a, b], ...o }];
+  assert.equal(coastLine(g, page(0, 1155), true), 'the page moved 1155px for the finger\'s 332px: it went on after the finger lifted; "up 332 in 600ms" drags about as far as the finger');
+  assert.equal(coastLine(g, page(0, 1155), false), 'the page moved 1155px for the finger\'s 332px: it went on after the finger lifted');
+  assert.equal(coastLine(g, page(0, 378), true), undefined, 'about as far as the finger');
+  assert.equal(coastLine(g, page(0, 497), true), undefined, 'less than half as far again');
+  assert.equal(coastLine({ ...g, distance: 40 }, page(0, 85), true), undefined, 'less than 50 px more');
+  assert.equal(coastLine({ ...g, touch: false }, page(0, 1155), true), undefined, 'the mouse does not fling');
+  assert.equal(coastLine(g, page(0, 1155, { snap: true }), true), undefined, 'a scroller that snaps');
+  assert.equal(coastLine({ ...g, wantMs: 600 }, page(0, 1155), true), 'the page moved 1155px for the finger\'s 332px: it went on after the finger lifted', 'already slow: no advice');
+  assert.equal(coastLine({ ...g, dir: 'left', axis: 'x' }, [{ name: '"Photo strip"', x: [0, 900] }], true), '"Photo strip" moved 900px for the finger\'s 332px: it went on after the finger lifted; "left 332 in 600ms" drags about as far as the finger');
+  assert.equal(coastLine(g, [{ name: '"Photo strip"', x: [0, 900] }], true), undefined, 'nothing moved along the swipe');
 });

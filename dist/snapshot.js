@@ -324,6 +324,17 @@ export function snapshotInPage(opts) {
             const t = (h.type || '').toLowerCase();
             if (['email', 'tel', 'url', 'number', 'date', 'time', 'datetime-local', 'month', 'week'].includes(t))
                 parts.push('type:' + t);
+            else if (!t || t === 'text') {
+                // What a plain text field says it is for, in words that are the same in every language: its autofill token
+                // ("shipping postal-code" ends in it), else its keyboard. Only what tells a phone, an e-mail or a postal code:
+                // a field labelled "Телефон" or "Teléfono" is a phone field all the same (forms.ts). Not where the type says it.
+                const field = (el.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/).filter((w) => w && w !== 'webauthn').pop() || '';
+                const mode = (el.getAttribute('inputmode') || '').toLowerCase();
+                if (/^(tel|tel-national|tel-local|email|postal-code)$/.test(field))
+                    parts.push('autocomplete:' + field);
+                else if (mode === 'tel' || mode === 'email')
+                    parts.push('inputmode:' + mode);
+            }
             for (const a of ['maxlength', 'minlength', 'min', 'max', 'step']) {
                 const v = el.getAttribute(a);
                 if (v)
@@ -872,11 +883,40 @@ export function snapshotInPage(opts) {
     if (!opts.root) {
         const said = new Set();
         const covered = new Set(); // elements whose whole text is in a line already: their descendants add nothing
-        const say = (s) => { if (s.length >= 2 && !said.has(s) && texts.length < 400) {
+        // One character is a value when it is a letter or a digit (a count of "0", a size "M", a grade "A"): it is said. A
+        // symbol alone (×, ›, •, |, an arrow, an icon font's glyph) is decoration and is not.
+        const ONE = /^[\p{L}\p{N}]$/u;
+        const worth = (s) => s.length >= 2 || ONE.test(s);
+        const say = (s) => { if (worth(s) && !said.has(s) && texts.length < 400) {
             said.add(s);
             texts.push(s);
         } };
-        const BLOCKS = TEXT + ',h1,h2,h3,h4,h5,h6,[role=alert],[role=status]';
+        // A value of one character says little alone ("0"): said with its label when one stands right before it, as a table
+        // row is: the term of a definition, the label of an output or a field, its accessible name, or a short text just
+        // before it. Only for one character, so the lines of an ordinary page do not change.
+        const labelOf = (el) => {
+            const short = (t) => { const s = (t ?? '').replace(/\s+/g, ' ').trim(); return s.length <= 40 && /\p{L}/u.test(s) ? s : ''; };
+            if (el.tagName === 'DD') {
+                let p = el.previousElementSibling;
+                while (p && p.tagName !== 'DT')
+                    p = p.previousElementSibling;
+                if (p)
+                    return short(readText(p, 41));
+            }
+            const lab = el.labels?.[0];
+            if (lab)
+                return short(readText(lab, 41));
+            const named = short(el.getAttribute('aria-label'));
+            if (named)
+                return named;
+            const by = el.getAttribute('aria-labelledby')?.split(/\s+/)[0];
+            const byEl = by ? document.getElementById(by) : null;
+            if (byEl)
+                return short(readText(byEl, 41));
+            const prev = el.previousElementSibling;
+            return prev && !prev.matches(INTERACTIVE) && visible(prev) ? short(readText(prev, 41)) : '';
+        };
+        const BLOCKS = TEXT + ',output,h1,h2,h3,h4,h5,h6,[role=alert],[role=status]';
         let scanned = 0;
         for (const el of all) {
             if (texts.length >= 400 || scanned >= 4000)
@@ -885,7 +925,7 @@ export function snapshotInPage(opts) {
                 continue;
             // read as a person reads the line (readText): "Total: <b>$</b>46" is one piece, two blocks are never one word
             const own = readText(el, 200, true);
-            if (own.length < 2)
+            if (!worth(own.trim()))
                 continue;
             scanned++;
             let up = el.parentElement;
@@ -910,6 +950,17 @@ export function snapshotInPage(opts) {
                 continue;
             }
             const whole = readText(el, 201);
+            // a value of one character, with its label when one stands before it
+            const one = whole.trim();
+            // the label's own line, just said, is in this one: not said twice ("Persons" · "Persons 5")
+            if (ONE.test(one)) {
+                covered.add(el);
+                const label = labelOf(el);
+                if (label && texts[texts.length - 1] === label)
+                    texts.pop();
+                say(label ? `${label} ${one}` : one);
+                continue;
+            }
             // a container with a stray word of its own does not speak for everything below it
             if (whole.length <= 200) {
                 covered.add(el);

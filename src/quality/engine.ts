@@ -150,7 +150,7 @@ export class QualityEngine {
       const count = (this.calls.get(key) ?? 0) + 1; this.calls.set(key, count);
       if (count === l.max + 1) this.report({
         ruleId: 'PERF-CALLS', severity: 'low', rec, association: rec.association, signature: `${per}`,
-        title: `${rec.method} ${rec.route} called more than ${l.max}× in one ${per}`, actual: `${count} calls in ${scope}`, expected: `at most ${l.max} per ${per} (configured)`,
+        title: `${rec.method} ${l.path} called more than ${l.max}× in one ${per}`, actual: `${count} calls in ${scope}`, expected: `at most ${l.max} per ${per} (configured)`,
       });
     });
   }
@@ -162,7 +162,7 @@ export class QualityEngine {
     if (st >= 500) {
       this.report({
         ruleId: 'NET-5XX', severity: rec.tracked ? 'high' : 'medium', rec, ev, association: rec.association, signature: String(st),
-        title: `${rec.method} ${rec.route} returned ${st}`, actual: `HTTP ${st}`, expected: 'no server error',
+        title: `${rec.method} ${rec.path} returned ${st}`, actual: `HTTP ${st}`, expected: 'no server error',
       });
     } else if (st >= 400) {
       // 401/403 are routinely probed by apps (session checks), so they stay informational.
@@ -171,7 +171,7 @@ export class QualityEngine {
       const page = rec.navigation && rec.resourceType === 'document';
       this.report({
         ruleId: 'NET-4XX', severity: sev, rec, ev, association: rec.association, signature: String(st),
-        title: `${rec.method} ${rec.route} returned ${st}`, actual: page ? `HTTP ${st}${PAGE_ANSWER}` : `HTTP ${st}`,
+        title: `${rec.method} ${rec.path} returned ${st}`, actual: page ? `HTTP ${st}${PAGE_ANSWER}` : `HTTP ${st}`,
         expected: page ? 'the page exists, unless its address was a guess or this is a negative test' : 'no client error, unless this is a negative test',
       });
     }
@@ -191,14 +191,14 @@ export class QualityEngine {
     if (limit !== undefined && ms > limit) {
       this.report({
         ruleId: 'PERF-SLOW', severity: 'low', rec, ev, association: rec.association, signature: 'slow',
-        title: `${rec.method} ${rec.route} took ${ms}ms (limit ${limit}ms)`, actual: `${ms}ms`, expected: `at most ${limit}ms (configured)`,
+        title: `${rec.method} ${rec.path} took ${ms}ms (limit ${limit}ms)`, actual: `${ms}ms`, expected: `at most ${limit}ms (configured)`,
       });
     }
     const base = this.baseline?.limitFor(rec.method, rec.route);
     if (base && ms > base.limitMs) {
       this.report({
         ruleId: 'PERF-BASELINE', severity: 'low', rec, ev, association: rec.association, signature: 'baseline',
-        title: `${rec.method} ${rec.route} took ${ms}ms, baseline median ${Math.round(base.medianMs)}ms`,
+        title: `${rec.method} ${rec.path} took ${ms}ms, baseline median ${Math.round(base.medianMs)}ms`,
         actual: `${ms}ms`, expected: `at most ${Math.round(base.limitMs)}ms (baseline of ${base.samples} samples)`,
       });
     }
@@ -210,7 +210,7 @@ export class QualityEngine {
     const err = (rec.failure ?? 'failed').replace(/^net::/, '');
     this.report({
       ruleId: 'NET-FAIL', severity: rec.tracked ? 'medium' : 'low', rec, ev, association: rec.association, signature: err,
-      title: `${rec.method} ${rec.route} failed: ${err}`, actual: `no response (${err})`, expected: 'a response',
+      title: `${rec.method} ${rec.path} failed: ${err}`, actual: `no response (${err})`, expected: 'a response',
     });
   }
 
@@ -222,7 +222,7 @@ export class QualityEngine {
    */
   unparsed(rec: RequestRecord, how: Misread, ev: Observation, first?: RequestRecord) {
     if (!this.enabled || rec.status === undefined) return;
-    const name = (r: RequestRecord) => `${r.firstParty ? '' : r.origin.replace(/^https?:\/\//, '')}${r.route}`;
+    const name = (r: RequestRecord) => `${r.firstParty ? '' : r.origin.replace(/^https?:\/\//, '')}${r.path}`;
     const type = (rec.contentType ?? 'no content type').slice(0, 60);
     const call = first ? `${first.method} ${name(first)} was redirected to ${name(rec)}, which answered` : `${rec.method} ${name(rec)} answered`;
     const what = how === 'failed' ? 'the page read it as JSON and could not parse it'
@@ -267,7 +267,7 @@ export class QualityEngine {
       this.report({
         // high only when the message's classes said success; words alone are a weaker lead (medium, low confidence)
         ruleId: 'FALSE-SUCCESS', severity: fs.strong ? 'high' : 'medium', rec: r, association: r.association, signature: 'false-success', confidence: fs.strong ? 'medium' : 'low',
-        title: `${e.action.label}: the page said ${q(fs.said)} but ${r.method} ${r.route} ${outcome(r)}`,
+        title: `${e.action.label}: the page said ${q(fs.said)} but ${r.method} ${r.path} ${outcome(r)}`,
         actual: `success message ${q(fs.said)} after a failed submission`, expected: 'an error message when the submission fails',
       });
     }
@@ -276,7 +276,7 @@ export class QualityEngine {
       const r = ff.rec;
       this.report({
         ruleId: 'FALSE-FAILURE', severity: 'medium', rec: r, association: r.association, signature: 'false-failure', confidence: ff.strong ? 'medium' : 'low',
-        title: `${e.action.label}: the page said ${q(ff.said)} although ${r.method} ${r.route} returned ${r.status}`,
+        title: `${e.action.label}: the page said ${q(ff.said)} although ${r.method} ${r.path} returned ${r.status}`,
         actual: `error message ${q(ff.said)}; every call of the action returned < 400`, expected: 'no error message when the operation succeeded (HTTP 2xx alone does not prove it did)',
       });
     }
@@ -294,7 +294,7 @@ export class QualityEngine {
       const what = rec.status !== undefined && rec.status >= 400 ? `returned ${rec.status}` : `failed (${(rec.failure ?? 'failed').replace(/^net::/, '')})`;
       this.report({
         ruleId: 'SILENT-FAILURE', severity: 'medium', rec, association: rec.association, signature: 'silent',
-        title: `${rec.method} ${rec.route} ${what} and the page showed nothing`,
+        title: `${rec.method} ${rec.path} ${what} and the page showed nothing`,
         actual: `after ${e.action.label}: no message, dialog, new text, field change or new page until the batch ended`, expected: 'the person is told that it did not work',
       });
     }
@@ -302,7 +302,7 @@ export class QualityEngine {
       const rec = g[1];
       this.report({
         ruleId: 'DUPLICATE-SUBMIT', severity: 'medium', rec, association: rec.association, signature: `${g.length}`,
-        title: `${rec.method} ${rec.route} sent ${g.length}× by one ${e.action.do}`,
+        title: `${rec.method} ${rec.path} sent ${g.length}× by one ${e.action.do}`,
         actual: `${g.length} identical requests (${g.map((r) => r.id).join(', ')})`, expected: 'one submission per action',
       });
     }
@@ -310,7 +310,7 @@ export class QualityEngine {
       const rec = g[1];
       this.report({
         ruleId: 'KEYED-RETRY', severity: 'info', rec, association: rec.association, signature: `${g.length}`, confidence: 'low',
-        title: `${rec.method} ${rec.route} sent ${g.length}× with the same idempotency key by one ${e.action.do}`,
+        title: `${rec.method} ${rec.path} sent ${g.length}× with the same idempotency key by one ${e.action.do}`,
         actual: `${g.length} requests with one idempotency key (${g.map((r) => r.id).join(', ')})`, expected: 'the backend applies the operation once (not verified)',
       });
     }
@@ -362,7 +362,7 @@ export class QualityEngine {
       const why = envelopeFailure(raw);
       if (why) this.report({
         ruleId: 'ENVELOPE-ERROR', severity: 'low', confidence: 'low', rec, association: rec.association, signature: why.key,
-        title: `${rec.method} ${rec.route} → HTTP ${rec.status} but the response says ${why.text}`,
+        title: `${rec.method} ${rec.path} → HTTP ${rec.status} but the response says ${why.text}`,
         actual: `HTTP ${rec.status} with ${why.text}`, expected: 'a successful result (HTTP 2xx alone does not prove it); confirm with a businessRules entry for this endpoint',
       });
     }
@@ -382,7 +382,7 @@ export class QualityEngine {
         const actual = got.found ? `${r.jsonPointer} = ${shown.found ? show(shown.value) : '(not shown)'}` : `${r.jsonPointer} is missing`;
         this.report({
           ruleId: 'BUSINESS-ERROR', severity: r.severity ?? 'high', rec, association: rec.association, signature: r.id,
-          title: `${r.id}: ${rec.method} ${rec.route} → HTTP ${rec.status} but ${actual}`, actual, expected: `${expected} (configured rule ${r.id})`,
+          title: `${r.id}: ${rec.method} ${rec.path} → HTTP ${rec.status} but ${actual}`, actual, expected: `${expected} (configured rule ${r.id})`,
         });
       } catch { this.skip(r.id, 'the rule could not be evaluated on this response (too deep or not serializable)'); }
     }
@@ -400,7 +400,7 @@ export class QualityEngine {
       const ruleId = i.kind === 'status' ? 'CONTRACT-STATUS' : i.kind === 'media' ? 'CONTRACT-MEDIA' : 'CONTRACT-SCHEMA';
       this.report({
         ruleId, severity: i.kind === 'media' ? 'low' : 'medium', rec, ev, association: rec.association, signature: i.signature,
-        title: `${rec.method} ${rec.route}: ${i.message}`, actual: i.actual, expected: i.expected,
+        title: `${rec.method} ${rec.path}: ${i.message}`, actual: i.actual, expected: i.expected,
       });
     }
   }
@@ -408,7 +408,7 @@ export class QualityEngine {
   stateViolation(c: StateCheck, actual: string) {
     this.report({
       ruleId: 'STATE-INVARIANT', severity: c.severity, rec: c.rec, association: c.rec.association, signature: c.ruleId,
-      title: `${c.ruleId}: after ${c.rec.method} ${c.rec.route} → ${c.rec.status}, ${actual}`,
+      title: `${c.ruleId}: after ${c.rec.method} ${c.rec.path} → ${c.rec.status}, ${actual}`,
       actual, expected: c.expectText !== undefined ? `text ${JSON.stringify(c.expectText)} visible within ${c.withinMs}ms (configured rule ${c.ruleId})` : `text ${JSON.stringify(c.expectNoText)} not visible (configured rule ${c.ruleId})`,
     });
   }
@@ -466,6 +466,7 @@ export class QualityEngine {
       for (const id of evIds) if (!f.evidenceIds.includes(id)) f.evidenceIds.push(id);
       if (f.evidenceIds.length > 12) f.evidenceIds.splice(4, f.evidenceIds.length - 12); // keep the first and the latest samples
       if (rec && !f.requestIds.includes(rec.id)) { f.requestIds.push(rec.id); if (f.requestIds.length > 12) f.requestIds.splice(4, 1); }
+      if (rec) this.foldPath(f, rec);
       // a later occurrence without a clear action lowers the confidence; the action first associated stays visible
       const conf = d.confidence ?? confidenceOf(d.association);
       if (confRank[conf] < confRank[f.confidence]) f.confidence = conf;
@@ -481,15 +482,34 @@ export class QualityEngine {
         firstSequence: seq, lastSequence: seq, firstAt: at, lastAt: at,
         // late = the result of its batch had already been returned when this was observed
         late: batchId !== undefined && batchId !== this.ctx.currentBatchId() && this.ctx.isReported(batchId) ? true : undefined,
-        endpoint: rec ? { method: rec.method, route: rec.route, origin: rec.origin, status: rec.status } : undefined,
+        endpoint: rec ? { method: rec.method, route: rec.route, origin: rec.origin, status: rec.status, path: rec.path } : undefined,
       };
       this.findings.push(f); this.byFp.set(fp, f);
+      if (rec && rec.path !== rec.route) {
+        // the same words with the route in place of the path, for when a later occurrence went to another path
+        const routed = (t: string) => t.split(`${rec.method} ${rec.path}`).join(`${rec.method} ${rec.route}`);
+        this.paths.set(f, { title: routed(f.title), actual: routed(f.actual), seen: new Set([rec.path]) });
+      }
     }
     // policy applies to this occurrence only: one suppressed or expected occurrence never hides another one
     if (policy.status === 'expected') f.expectedOccurrences++;
     if (policy.status === 'suppressed') f.suppressedOccurrences++;
     this.restatus(f, policy.reason);
     return f;
+  }
+
+  /**
+   * A finding is said by the path its call was sent to ("POST /items/7 returned 500"). Occurrences are grouped by route,
+   * so one of another path (/items/8) folds into it: from then on the finding names the route and how many paths it
+   * holds ("POST /items/{id} returned 500 (2 different paths)"), and never shows a path that only one of them was sent to.
+   */
+  private readonly paths = new WeakMap<Finding, { title: string; actual: string; seen: Set<string> }>();
+  private foldPath(f: Finding, rec: RequestRecord) {
+    const p = this.paths.get(f);
+    if (!p || p.seen.has(rec.path) || p.seen.size >= 1000) return;
+    p.seen.add(rec.path);
+    f.title = oneLine(`${p.title} (${p.seen.size} different paths)`, 300); f.actual = p.actual;
+    if (f.endpoint) { delete f.endpoint.path; f.endpoint.paths = p.seen.size; }
   }
 
   private classify(d: Draft): { status: Finding['status']; reason?: string } {

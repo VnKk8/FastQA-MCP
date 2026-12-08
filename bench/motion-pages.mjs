@@ -191,6 +191,10 @@ car.addEventListener('touchend', (e) => {
 .card{flex:0 0 100%;height:160px;scroll-snap-align:start;background:#cde;box-sizing:border-box;padding:60px 20px;text-align:center}
 .tall{height:2000px}`),
 
+  // a long guide in parts of 600 px: the page itself scrolls, and a flick on a phone carries it on after the finger lifts
+  guide: () => shell('Motion guide', Array.from({ length: 12 }, (_, i) => `<section id="part${i + 1}"><h2>Part ${i + 1}</h2><p>Text of part ${i + 1}.</p></section>`).join('\n'), '',
+    'body{margin:0;max-width:none}section{height:600px;border-bottom:1px solid #ccc;padding:20px;box-sizing:border-box}'),
+
   // a vertical list that scrolls inside the page, with a horizontal photo strip nested in it
   list: () => shell('Motion list', `<h1>Stops</h1>
 <div class="list" aria-label="Stop list"><div class="strip" aria-label="Photo strip">${[1, 2, 3, 4, 5].map((i) => `<div class="photo">Photo ${i}</div>`).join('')}</div>

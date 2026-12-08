@@ -467,7 +467,12 @@ export class Session {
 
   /** What the page probes saw since their previous drain (and starts a new window); undefined when none could be read. */
   async probeDrain(): Promise<ProbeData | undefined> {
-    return mergeProbes(await Promise.all(this.probeFrames().map((f) => f.evaluate(() => (window as any).__fqProbe?.drain()).catch(() => undefined))));
+    const parts: Array<ProbeData | undefined> = await Promise.all(this.probeFrames().map((f) => f.evaluate(() => (window as any).__fqProbe?.drain()).catch(() => undefined)));
+    const data = mergeProbes(parts);
+    // the document of the page itself (the main frame comes first): which page a window was read on
+    const doc = parts[0]?.doc;
+    if (data && typeof doc === 'string') data.doc = doc.slice(0, 20);
+    return data;
   }
 
   /**
