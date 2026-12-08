@@ -37,8 +37,8 @@ jobs:
           cp -R site/. _site/
           cp plugin/logo.svg _site/logo.svg
           cp docs/benchmarks/qa-benchmark.html _site/benchmark/index.html
-          cp docs/benchmarks/qa-benchmark-light.png _site/media/
           cp docs/benchmarks/qa-benchmark-dark.png _site/media/
+          cp docs/benchmarks/qa-benchmark-sites-dark.png _site/media/
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         with:

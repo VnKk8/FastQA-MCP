@@ -22,7 +22,7 @@
 
 ---
 
-> **New in 1.0.8.** A result now says what the page says (`↳ text`), so a total or a message needs no screenshot · several checks in one call with `keep_going` · a listed page folds the lines shown before · no false leads from covered password fields, hidden images or a rejected coupon · measured on 17 test cases: [every bug caught at 28–42% lower cost than Playwright MCP](#benchmark-the-same-bugs-found-for-less). See the [changelog](CHANGELOG.md).
+> **New in 1.0.14.** A value that did not hold is told from one written another way, in any language (`06/12` held as `12/06` is a change, `2:30 PM` for `14:30` is not) · a refusal in any language is told by where it stands · a message that a later step took away is said under the step that showed it · a failed call is named by the path it was sent to · measured on 28 public sites: [the same checks with 52–62% fewer tokens than Playwright MCP](#benchmark-the-same-bugs-found-for-less) · on 17 test cases: every bug caught at 28–42% lower cost. See the [changelog](CHANGELOG.md).
 
 ## Why FastQA?
 
@@ -529,16 +529,24 @@ FastQA saves model turns by running a whole test per call, finding targets witho
 
 <p align="center">
   <a href="https://htmlpreview.github.io/?https://github.com/VnKk8/FastQA-MCP/blob/main/docs/benchmarks/qa-benchmark.html">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/benchmarks/qa-benchmark-dark.png">
-      <img src="docs/benchmarks/qa-benchmark-light.png" width="960" alt="Two dot charts, one per model, of cost per run against minutes per run for the same 17 test cases. Opus 5.5 (Medium): Playwright MCP $0.76 and 4.4 minutes, Playwright CLI $0.89 and 6.1 minutes, FastQA $0.55 and 2.3 minutes. Sonnet 5.5 (Medium): Playwright MCP $0.50 and 3.0 minutes, Playwright CLI $0.32 and 5.0 minutes, FastQA $0.29 and 2.7 minutes. Every setup found all 11 bugs.">
-    </picture>
+    <img src="docs/benchmarks/qa-benchmark-dark.png" width="960" alt="Two dot charts, one per model, of cost per run against minutes per run for the same 17 test cases. Opus 5.5 (Medium): Playwright MCP $0.76 and 4.4 minutes, Playwright CLI $0.89 and 6.1 minutes, FastQA $0.55 and 2.3 minutes. Sonnet 5.5 (Medium): Playwright MCP $0.50 and 3.0 minutes, Playwright CLI $0.32 and 5.0 minutes, FastQA $0.29 and 2.7 minutes. Every setup found all 11 bugs.">
   </a>
 </p>
 
 A test case here is a small test of its own, not a single assertion: it says where to go, what to do and what should happen, and the agent has to find its way through the shop, do the steps and judge what the shop answers (Playwright MCP needed 60 to 72 tool calls for the 17, FastQA 35 to 39). Against Playwright CLI: 9–43% lower cost, 46–67% less time, 15–48% fewer tokens, 22–39% fewer tool calls. One shop and three runs per setup: a measurement of the same fixed work, not a promise for every site, and not of open-ended exploration.
 
-**[Open the full report](https://htmlpreview.github.io/?https://github.com/VnKk8/FastQA-MCP/blob/main/docs/benchmarks/qa-benchmark.html)**: every number, the method, the prompt word for word and all 17 test cases with what the shop really does.
+**On real sites: the same lists of checks with 52–62% fewer tokens than Playwright MCP.** 120 runs on 28 public sites in English, Bulgarian, German and French, look and navigate only, every FAIL then checked by hand.
+
+<table>
+<tr>
+<td align="center" width="25%"><h3>52–62%</h3><sub>fewer tokens<br>than Playwright MCP</sub></td>
+<td align="center" width="25%"><h3>16–32%</h3><sub>less time</sub></td>
+<td align="center" width="25%"><h3>37–54%</h3><sub>fewer tool calls</sub></td>
+<td align="center" width="25%"><h3>120</h3><sub>runs on 28 public sites<br>in four languages</sub></td>
+</tr>
+</table>
+
+**[Open the full report](https://htmlpreview.github.io/?https://github.com/VnKk8/FastQA-MCP/blob/main/docs/benchmarks/qa-benchmark.html)**: every number, the method, the prompt word for word, all 17 test cases with what the shop really does, the 28 real sites with the hand check of every FAIL, and a search for planted defects.
 
 ### Parallel lanes
 
