@@ -26,7 +26,7 @@ lacks('nothing changed: no text line', out, '↳ text');
 
 // "full" on the same page: what is new, what is gone, and one line for everything the agent already has
 out = await act([{ do: 'click', target: 'Hide offer' }], { snapshot: 'full' });
-has('snapshot "full" on the same page folds the lines shown before', out, '--- page now ---', /\n… \d+ lines as listed before in this session/);
+has('snapshot "full" on the same page folds the lines shown before, and the first fold of a session says what a fold is', out, '--- page now ---', /\n… \d+ lines as listed before in this session: target them by name; snapshot lists all/);
 has('…and says which line is gone', out, /\n- e\d+ link "Special offer"/);
 lacks('…without printing the page again', out, 'link "Home"', 'button "Add to cart"');
 
@@ -35,21 +35,22 @@ out = await act([{ do: 'click', target: 'Checkout' }]);
 has('a new page: the text that is new on it', out, /\n↳ text new on this page: .*"Subtotal 12\.50 EUR".*"Shipping 7\.99 EUR".*"Grand total 120\.49 EUR"/);
 lacks('…without the text every page repeats', out, 'Demo shop footer');
 has('a new page: what is new on it is listed', out, '--- navigated, new page ---', 'h1 "Checkout"', 'button "Place order"');
-has('…and the lines listed before are folded into one', out, /\n… 11 lines as listed before in this session/);
+has('…and the lines listed before are folded into one', out, /\n… 11 lines as listed before$/m);
+lacks('…a later fold of the session does not explain itself again', out, 'in this session: target them by name');
 lacks('…so header, sidebar and footer links are not printed again', out, 'link "Home"', 'link "Mugs"', 'link "Privacy"');
 has('page text stays on one quoted line', out, '"Order note QA: clean · 0 requests observed"');
 lacks('…so it cannot forge a result line', out, /^QA: clean · 0 requests observed/m);
 
 // ---------------------------------------------------------------- 4. everything is still one call away
 out = await act([{ do: 'expect_text', value: 'Checkout' }], { snapshot: 'full' });
-has('snapshot "full" after a navigation folds as well', out, '--- page now ---', /\n… \d+ lines as listed before in this session/);
+has('snapshot "full" after a navigation folds as well', out, '--- page now ---', /\n… \d+ lines as listed before/);
 lacks('…so header and footer links are not printed again', out, 'link "Home"', 'link "Privacy"');
 out = await s.call('snapshot', {});
 has('the snapshot tool lists every line', out, 'link "Home"', 'link "Privacy"');
 out = await act([{ do: 'click', target: 'Products' }], { snapshot: 'none' });
 has('a folded control is still clicked by its name', out, /^PASSED 1\/1/);
 out = await act([{ do: 'click', target: 'No such button', timeout: 300 }]);
-has('a failed step lists the page folded the same way', out, /^FAILED at step 1\/1/, '--- page now ---', /\n… \d+ lines as listed before in this session/);
+has('a failed step lists the page folded the same way', out, /^FAILED at step 1\/1/, '--- page now ---', /\n… \d+ lines as listed before/);
 
 // ---------------------------------------------------------------- 5. lanes keep their own history
 await s.call('open', { url: `${base}/facts/form`, lane: 'other' });

@@ -999,6 +999,18 @@ export class Session {
   /** The address each page (without query and hash) was last given at: the same page with another query is another view of it. */
   private viewOf = new Map<string, string>();
 
+  /** the fold line has said once in this session what it means (renderFolded) */
+  private foldExplained = false;
+  /** What was said once in this session and is not news the second time (the form count of a page gone back to). */
+  private saidOnce = new Set<string>();
+  /** True when this was said before in this session; remembers it otherwise. */
+  repeats(key: string): boolean {
+    if (this.saidOnce.has(key)) return true;
+    if (this.saidOnce.size > 2_000) this.saidOnce.clear();
+    this.saidOnce.add(key);
+    return false;
+  }
+
   /** Remembers lines the agent was given. Bounded: a very long session starts over instead of growing without end. */
   noteShown(lines: string[]) {
     if (this.shownLines.size > 20_000) this.shownLines.clear();
@@ -1023,7 +1035,10 @@ export class Session {
     this.noteShown(lines);
     if (n < FOLD_MIN) return Session.render(res, r) + (order.length ? '\norder changed since the previous listing of this page' : '');
     const fresh = [...lines.filter((_, i) => !known[i] && !moved(i)), ...gone.slice(0, 20).map((l) => '- ' + l), ...(gone.length > 20 ? [`- … ${gone.length - 20} more lines are gone`] : []), ...order];
-    return `url: ${r.pageUrl(res.url)}\ntitle: ${res.title}\n${fresh.length ? fresh.join('\n') + '\n' : ''}… ${n} lines as listed before in this session: target them by name; snapshot lists all`
+    // what a fold means and how to work with it is said with the first fold of a session, not with every one
+    const how = this.foldExplained ? '' : ' in this session: target them by name; snapshot lists all';
+    this.foldExplained = true;
+    return `url: ${r.pageUrl(res.url)}\ntitle: ${res.title}\n${fresh.length ? fresh.join('\n') + '\n' : ''}… ${n} lines as listed before${how}`
       + Session.cutLine(res);
   }
 
@@ -1094,7 +1109,8 @@ export class Session {
   /** A closed session forgets what it showed: the next open starts a new history. */
   private forgetShown() {
     this.shownLines.clear(); this.textSeen.clear(); this.viewOf.clear(); this.lastTexts = undefined;
-    if (this.obs) this.obs.quality.cleanExplained = false;
+    this.foldExplained = false; this.saidOnce.clear();
+    if (this.obs) { this.obs.quality.cleanExplained = false; this.obs.quality.earlierSaid = undefined; }
   }
 
   /** Visible child frames with their selector chain from the top page (nested frames supported). */

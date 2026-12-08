@@ -475,7 +475,13 @@ server.registerTool('act', {
     const busy = busyLine(session);
     if (stripHash(snap.url) !== stripHash(urlBefore)) {
         const ideas = snap.page?.forms ? formIdeas(lines) : undefined;
-        arrived = pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0, ideas ? ideaExamples(ideas, session.ideasSaid) : undefined) + await layoutLine(session);
+        const nIdeas = ideas ? ideas.ideas.length + ideas.omitted : 0;
+        const examples = ideas ? ideaExamples(ideas, session.ideasSaid) : undefined;
+        // the forms of a page the batch came back to (or of another view of it) were counted when it was first given: the
+        // same count is not news; new examples of test ideas, a bot check and a captcha always are
+        const p = snap.page;
+        const told = !!p && !p.botCheck && !p.captcha && session.repeats(`forms ${stripHash(snap.url).split('?')[0]} ${p.forms}/${p.fields}/${p.required}/${nIdeas}`) && !examples;
+        arrived = (told ? '' : pageLine(p, nIdeas, examples)) + await layoutLine(session);
     }
     // with motion "reduce": how a page the batch arrived at answers the setting (after the busy line: both come from the
     // same wait), or, once on a page seen before, what became of the elements a script was changing; nothing otherwise

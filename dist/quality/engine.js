@@ -88,6 +88,8 @@ export class QualityEngine {
     thirdPartyShown = 0;
     /** a clean QA line of this session has said what clean covers (said once, see summarize) */
     cleanExplained = false;
+    /** which earlier candidates the previous quiet QA line of this session named as still open (see summarize) */
+    earlierSaid;
     /** calls that asked for JSON and got text/html (observer stats) a result already said */
     jsonGotHtmlShown = 0;
     /** applicable gaps not recorded because the bound was reached: counted and said, never silent */

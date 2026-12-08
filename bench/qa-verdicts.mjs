@@ -42,6 +42,8 @@ const LEGACY = '⚠';
   out = await s.call('act', { steps: [{ do: 'click', target: 'Check stock' }, { do: 'expect_text', value: 'In stock' }] });
   check('quiet batch: no global "clean" while an earlier lead is open', qaLine(out).startsWith('QA: no new findings · 1 earlier candidate still open (F-001 HIGH)'), qaLine(out));
   lacks('quiet batch: the earlier lead is not repeated in detail', out, 'NET-5XX', 'returned 500', 'Next:', LEGACY);
+  out = await s.call('act', { steps: [{ do: 'click', target: 'Check stock' }, { do: 'expect_text', value: 'In stock' }] });
+  check('quiet batch: the next quiet result still counts the open lead, and names it only when that changed', qaLine(out).startsWith('QA: no new findings · 1 earlier candidate still open · '), qaLine(out));
   out = await s.call('evidence', { view: 'findings', finding: 'F-001' });
   has('quiet batch: the earlier lead is still queryable, with its own safe next check', out, 'F-001', 'safe next check: check the resulting state');
   await s.close();
