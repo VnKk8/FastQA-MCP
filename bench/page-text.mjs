@@ -171,5 +171,50 @@ await s.close();
   await c.close();
 }
 
+// ---------------------------------------------------------------- 7. another view of a page: the same address, another query
+// A list sorted, filtered or turned to its next page by the server says rows the session saw before, in another order
+// or on another page of the list. They are what the view was asked for, so they are said again; what other pages of
+// the site say as well (the header) is not, and coming back to the same view says nothing twice.
+{
+  const http = await import('node:http');
+  const rows = ['Order 1001 Paid 12.50', 'Order 1002 Open 7.99', 'Order 1003 Paid 120.49', 'Order 1004 Open 3.25'];
+  const page = (title, body) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title></head><body><header><p>Corner Books Ltd</p><a href="/orders">Orders</a> <a href="/about">About</a></header><main>${body}</main></body></html>`;
+  const table = (list, note) => `<h1>Orders</h1><p>${note}</p><table><tbody>${list.map((r) => `<tr>${r.split(' ').map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+  const v = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://x');
+    let body;
+    if (u.pathname === '/about') body = page('About', '<h1>About</h1><p>We sell books.</p>');
+    else if (u.pathname === '/orders') {
+      const list = u.searchParams.get('sort') === 'desc' ? [...rows].reverse() : u.searchParams.get('page') === '2' ? rows.slice(1, 3) : u.searchParams.get('status') === 'open' ? rows : rows.slice(0, 3);
+      body = page('Orders', table(list, u.searchParams.get('status') ? '4 orders, filter: open' : `${list.length} orders`));
+    }
+    res.writeHead(body ? 200 : 404, { 'content-type': 'text/html' }); res.end(body ?? '');
+  });
+  await new Promise((r) => v.listen(0, '127.0.0.1', r));
+  v.keepAliveTimeout = 120_000;
+  const vb = `http://127.0.0.1:${v.address().port}`;
+  const o = await connect({ prefix: 'fq-text-view-' });
+  await o.call('open', { url: `${vb}/orders` });
+  out = await o.call('act', { steps: [{ do: 'goto', value: `${vb}/orders?sort=desc` }], snapshot: 'none' });
+  has('another view: a sorted list says its rows again, in the order they now stand in', out,
+    /\n↳ text on this page: [^\n]*"Order 1004 Open 3\.25"[^\n]*"Order 1003 Paid 120\.49"[^\n]*"Order 1002 Open 7\.99"[^\n]*"Order 1001 Paid 12\.50"/);
+  out = await o.call('act', { steps: [{ do: 'goto', value: `${vb}/about` }], snapshot: 'none' });
+  has('another view: a page with another address says only what is new, as before', out, '\n↳ text new on this page: ', '"We sell books."');
+  lacks('another view: …and not the header it shares', out, '"Corner Books Ltd"');
+  out = await o.call('act', { steps: [{ do: 'goto', value: `${vb}/orders?page=2` }], snapshot: 'none' });
+  has('another view: the next page of a list says every row it holds, also one a page before it held', out,
+    /\n↳ text on this page: [^\n]*"Order 1002 Open 7\.99"[^\n]*"Order 1003 Paid 120\.49"/);
+  lacks('another view: …and not what other pages of the site say as well', out, '"Corner Books Ltd"');
+  out = await o.call('act', { steps: [{ do: 'goto', value: `${vb}/orders?status=open` }], snapshot: 'full' });
+  has('another view: a filter that left rows it should have taken out shows them', out, /\n↳ text on this page: [^\n]*"4 orders, filter: open"[^\n]*"Order 1001 Paid 12\.50"[^\n]*"Order 1003 Paid 120\.49"/);
+  await o.call('act', { steps: [{ do: 'goto', value: `${vb}/about` }], snapshot: 'none' });
+  out = await o.call('act', { steps: [{ do: 'goto', value: `${vb}/orders?status=open` }], snapshot: 'none' });
+  lacks('another view: coming back to the same view is not another view: nothing is said twice', out, '↳ text');
+  out = await o.call('act', { steps: [{ do: 'goto', value: `${vb}/orders?status=open#top` }], snapshot: 'none' });
+  lacks('another view: …nor is a place on the same page', out, '↳ text');
+  await o.close();
+  v.close();
+}
+
 srv.close();
 process.exit(done() ? 1 : 0);

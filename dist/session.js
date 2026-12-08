@@ -1192,8 +1192,13 @@ export class Session {
     shownLines = new Set();
     /** What the page said at the end of the previous result. */
     lastTexts;
-    /** Every text line a page of this session has said: what a new page repeats (header, sidebar, footer) is not news. */
-    textSeen = new Set();
+    /**
+     * Every text line a page of this session has said, with the page that said it (its address without query and hash;
+     * '*' once two pages did): what a new page repeats (header, sidebar, footer) is not news.
+     */
+    textSeen = new Map();
+    /** The address each page (without query and hash) was last given at: the same page with another query is another view of it. */
+    viewOf = new Map();
     /** Remembers lines the agent was given. Bounded: a very long session starts over instead of growing without end. */
     noteShown(lines) {
         if (this.shownLines.size > 20_000)
@@ -1263,23 +1268,41 @@ export class Session {
      * (so a value that returns to an earlier state is still news), and with every page of the session after a navigation
      * (so the header, sidebar and footer text is not). The first page of a session has nothing to be compared with: all
      * of its text is new to the agent (`first`), and an agent that cannot read a price there takes a screenshot for it.
+     * Another view of a page given before (`view`: the same address with another query, as a sort, a filter, a search
+     * or the next page of a list makes it) is asked for to read what it lists now: its rows were mostly said before, in
+     * another order or on another page of the list, so there only what other pages of the site say as well is left out.
      */
     textFacts(url, texts) {
         const page = url.split('#')[0];
+        const path = page.split('?')[0];
         const prev = this.lastTexts;
         const same = !!prev && prev.url === page;
-        const fresh = !prev ? texts : texts.filter((t) => (same ? !prev.lines.has(t) : !this.textSeen.has(t)));
+        const was = this.viewOf.get(path);
+        const view = !same && was !== undefined && was !== page;
+        const fresh = !prev ? texts : texts.filter((t) => {
+            if (same)
+                return !prev.lines.has(t);
+            const at = this.textSeen.get(t);
+            return at === undefined || (view && at === path);
+        });
         this.lastTexts = { url: page, lines: new Set(texts) };
         if (this.textSeen.size > 20_000)
             this.textSeen.clear();
-        for (const t of texts)
-            this.textSeen.add(t);
-        return fresh.length ? { same, ...(prev ? {} : { first: true }), lines: fresh } : undefined;
+        for (const t of texts) {
+            const at = this.textSeen.get(t);
+            if (at !== path)
+                this.textSeen.set(t, at === undefined ? path : '*');
+        }
+        if (this.viewOf.size > 2_000)
+            this.viewOf.clear();
+        this.viewOf.set(path, page);
+        return fresh.length ? { same, ...(prev ? {} : { first: true }), ...(view ? { view } : {}), lines: fresh } : undefined;
     }
     /** A closed session forgets what it showed: the next open starts a new history. */
     forgetShown() {
         this.shownLines.clear();
         this.textSeen.clear();
+        this.viewOf.clear();
         this.lastTexts = undefined;
         if (this.obs)
             this.obs.quality.cleanExplained = false;

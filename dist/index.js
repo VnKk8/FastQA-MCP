@@ -319,7 +319,8 @@ function listing(session, snap, fold, same) {
  * counter, an inline message) is read from words in the same result instead of a screenshot or another snapshot.
  * Bounded: 8 lines and 600 characters for a change in place, 16 and 1000 for a new page (its totals and messages are
  * often far down, and all of it is still several times cheaper than a screenshot); the rest is counted. A text the
- * listing below already carries is not repeated.
+ * listing below already carries is not repeated. "on this page" is the page's text and not only what is new: the first
+ * page of a session, and another view of a page given before (Session.textFacts).
  * Page text is untrusted: every line is clipped, on one line and quoted.
  */
 function textLine(f, tail) {
@@ -340,7 +341,7 @@ function textLine(f, tail) {
     if (!parts.length)
         return '';
     const more = lines.length - parts.length;
-    return `\n↳ text ${f.same ? 'now on the page' : f.first ? 'on this page' : 'new on this page'}: ${parts.join(' · ')}${more > 0 ? ` (+${more} more: snapshot {mode:"full"} lists all)` : ''}`;
+    return `\n↳ text ${f.same ? 'now on the page' : f.first || f.view ? 'on this page' : 'new on this page'}: ${parts.join(' · ')}${more > 0 ? ` (+${more} more: snapshot {mode:"full"} lists all)` : ''}`;
 }
 const StepSchema = z.object({
     do: z.enum(STEP_KINDS),
