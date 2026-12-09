@@ -2,7 +2,26 @@
 
 All notable changes to `fastqa-mcp`. Versions follow [semantic versioning](https://semver.org/).
 
-## 1.0.14 (unreleased)
+## 1.0.15 (unreleased)
+
+No new tool, argument, setting or dependency. What FastQA already sees is said so that an agent can use it, and pages with frames cost less time.
+
+### Fixed
+
+- **A list that the server sorted, filtered or paged says its rows again.** After a sort, a filter, a search or the next page of a list (the same page address with another query), a result gave only the text that was new in the session. Rows seen before were left out and the listing folded their lines, so the new order, the rows a filter kept, or a row that stands on two pages could not be read from the result. In six recorded runs the agents asked for the page again with `snapshot` after 18–27% of their calls. Now a page reached at another address of the same path says its own text again, as `↳ text on this page`, in the page's order. Text that other pages share (a header, a footer) is still said once, and coming back to the same view or to a `#` place says nothing twice. In a scripted run of one list through sort, filter, search and pages, 15 of 19 facts a tester needs were in the results, where 1.0.14 gave 6; the results of this release are 11% longer there.
+- **A form the server refused is explained as a refused call.** A form answered with a 4xx page (a `422` with the form and its messages) got the lead of a page that does not exist: `the site has no page at …; if a link or button of the site led there, that link is the defect`. It now gets the lead of a refused call: compare the inputs with what the endpoint accepts, and do not send it again to confirm.
+
+### Changed
+
+- **Three lines that repeated are said once.** The fold line explains itself with the first fold of a session only (afterwards `… 11 lines as listed before`). The form count of a page (`↳ page: 3 forms, …`) is said when the page is first given and when it changed, not each time a batch comes back to the page; new test ideas, a bot check and a captcha are always said. The ids of earlier candidates still open are named when they changed; their count is said every time (`2 earlier candidates still open`). Nothing observed is left out. The standard test journey's action result is 616 characters, where it was 673.
+- **The frames of a page are looked at together.** Every step that names its target, and every listing, asks which frames are shown. Each frame's element was asked three things one after the other, a nested frame asked its ancestors again, and the handles were kept until the page went. Now all frames are asked at once, each once per listing, and the handles are released. On a page with eight frames a click takes 202 ms where it took 232 and a full listing 49 ms where it took 62; with four frames 163 ms for 179 and 29 ms for 34. A page without frames is as fast as before: the standard journey takes 1375 ms, as in 1.0.14.
+
+### Measured
+
+- **Speed and size**, against 1.0.14 on the same machine, the two builds run in turn: the standard journey takes 1375 ms (1.0.14: 1377 ms; 30 samples, two rounds each), a batch of 50 steps 132 ms a step with both, four lanes 3.66 times one lane with both. The tool descriptions are unchanged (12,247 bytes).
+- **Defects nobody tuned on**, as a smoke check and no more: three practice applications built for this check, with 22 planted defects (16 of them with no failed call and no console error) and 12 controls, an open search with a budget of 1.5 million tokens, Claude Opus 5.5 and Sonnet 5.5 at medium effort, one run each with 1.0.14 and with this release, scored without the run's name. Opus found 14 of 22 with both, Sonnet 10 of 22 with both, and no run reported a control as a defect. With this release Opus asked for the page again right after an action 0 times, where it had 10 times with 1.0.14, and Sonnet 2 times for 4. One run per setup cannot show a difference in the defects found, and it showed none.
+
+## 1.0.14 (2026-12-08)
 
 ### Fixed
 
