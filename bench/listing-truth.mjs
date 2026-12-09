@@ -31,6 +31,10 @@ document.querySelectorAll('.basket .btn').forEach((a) => a.addEventListener('cli
 document.querySelector('.chip').addEventListener('click', () => say('gift wrap on'));
 document.getElementById('outer').addEventListener('click', () => say('outer'));`,
   '.pg,.btn,.chip{cursor:pointer;padding:4px}'),
+  // a table of counts: some cells hold one digit or one letter, one holds a dash, one stands empty
+  '/counts': () => html('Counts', `<table><thead><tr><th>State</th><th>Hives</th><th>Grade</th></tr></thead><tbody>
+<tr><td>Active</td><td>23</td><td>A</td></tr><tr><td>Wintering</td><td>7</td><td>B</td></tr><tr><td>Closed</td><td>4</td><td>–</td></tr><tr><td>Total</td><td>34</td><td></td></tr></tbody></table>
+<p>Pages: <span>1</span> <span>|</span> <span>2</span></p>`),
   // three products at one price, a long legal line in the header and the footer, a heading twice
   '/prices': () => html('Prices', `<header><p>All prices include taxes and are shown in euro for every country we ship to.</p></header>
 <h2>Offers</h2>${['Mug', 'Plate', 'Bowl'].map((p) => `<div class="item"><span class="name">${p}</span> <span class="price">12.00 EUR</span></div>`).join('')}<h2>Offers</h2>
@@ -159,6 +163,13 @@ let out;
   check('full text: a long line repeated in the header and the footer is listed once', (out.match(/All prices include taxes/g) ?? []).length === 1, out);
   // listed once until a second card under the same title read as part of the first (repeated-value.mjs)
   check('full text: a heading that stands twice is listed where it stands, both times', (out.match(/h2 "Offers"/g) ?? []).length === 2, out);
+  // a cell of one digit was no line: "Wintering | 7" read as a row with an empty cell, and a column could not be added up
+  await s.call('open', { url: `${base}/counts` });
+  out = await s.call('snapshot', { mode: 'full' });
+  has('full text: a cell of one digit is listed in its row', out, /· "Wintering"\n· "7"\n· "B"\n· "Closed"\n· "4"\n/);
+  has('full text: …and a cell of one letter', out, /· "23"\n· "A"\n/);
+  lacks('full text: a dash or a bar alone is still no line', out, '· "–"', '· "|"');
+  lacks('full text: one digit outside of a table is no line, as before', out, '· "1"', '· "2"');
 }
 
 // ---------------------------------------------------------------- 3. order, and the lines that came back

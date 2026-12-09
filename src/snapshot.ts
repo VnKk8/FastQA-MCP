@@ -519,7 +519,10 @@ export function snapshotInPage(opts: SnapOptions): { items: SnapItem[]; truncate
     }
     // full mode: leaf-ish text blocks only (own text, no block children with text)
     const own = Array.from(el.childNodes).filter((n) => n.nodeType === 3).map((n) => n.textContent || '').join(' ').trim();
-    if (own.length < 2) return null;
+    // One digit or one letter in a cell of a table, or as the value of a definition, is a value (a count of 7, a
+    // grade "B"): the row that lost it read as a row with an empty cell, and a column could not be added up. Elsewhere
+    // one character says little (a letter of an index, the number of a line) and is no line, as a dash or a bar alone.
+    if (own.length < 2 && !(/^[\p{L}\p{N}]$/u.test(own) && el.matches('td,th,dd'))) return null;
     if (ctlAround(el) || el.closest(INFO)) return null;
     const txt = clip((el as HTMLElement).innerText || own, 100);
     // a short value is listed every time it occurs: three products at one price are three prices, and a sort by price
