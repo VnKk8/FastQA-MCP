@@ -423,6 +423,8 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
   const facts: string[] = [];
   let after: StepResult['after'];
   let entered: StepResult['entered'];
+  /** select: the exact label of an option found by a name it is not written as; the recorded step carries it */
+  let exact: string | undefined;
   let submitted: StepResult['submitted'];
   let listed: StepResult['listed'];
   let target: Locator | undefined; // the element the step acted on, to explain a failure
@@ -753,6 +755,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
           const cut = (l: string) => (l.length > 80 ? l.slice(0, 79) + '…' : l);
           let opts: Awaited<ReturnType<typeof optionsOf>>;
           let pick: Opt | undefined;
+          let near: 'cut' | 'case' | undefined; // the option was found by a name it is not written as (chooseOption)
           for (;;) {
             if (session.signal?.aborted) throw new CancelledError();
             opts = await optionsOf(r.loc);
@@ -763,6 +766,14 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
             const loading = opts.disabled || opts.list.length < 2;
             if (pick || Date.now() >= (loading ? Math.max(until, t0 + timeout) : until)) break;
             await sleep(100);
+          }
+          // No option is written so, and the wait for one is over: the name as fastqa shortened it, or in other case, is
+          // the one enabled option it can mean. Not in a strict batch, a replay or for a value from a variable: those
+          // stay exact. The recorded step then carries the option's exact label, so a replay needs none of this.
+          if (opts && !pick && !opts.disabled && !isRe(value) && !o.replay && !(session.strictNow ?? session.cfg?.strictLocators ?? false) && !(tmpl?.value && /\{\{\w+\}\}/.test(tmpl.value))) {
+            const by = chooseOption(opts.list, value, true);
+            if (by.several) throw new Error(`${q(value)} matches ${by.several.length} options: ${by.several.slice(0, 8).map((x) => q(cut(x.label))).join(' | ')}. Use the whole name of one; nothing was chosen`);
+            pick = by.one; near = by.near;
           }
           if (opts && !pick) {
             if (opts.disabled) throw new Error(`the list stayed disabled for ${timeout}ms: nothing was chosen`);
@@ -778,6 +789,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
             // its place when two options carry that label
             const list = opts!.list;
             if (isRe(value) || (value !== pick.raw && value !== pick.value)) picked = list.filter((o) => o.raw === pick!.raw).length === 1 ? `{ label: ${q(pick.raw)} }` : `{ index: ${pick.i} }`;
+            if (near) { facts.push(`chose ${q(cut(pick.label))} (${near === 'cut' ? 'the one option shortened to that name' : 'the one option that differs only by upper and lower case'})`); exact = pick.label; }
           } else await r.loc.selectOption(value, { timeout });
         }
         if (reach) facts.push(reachLine(reach, s.do === 'select' ? 'The option was chosen' : 'The value was set'));
@@ -787,7 +799,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
           if (was) entered = tracked(r.loc, was);
         }
         const method =s.do === 'select' ? 'selectOption' : s.do === 'type' ? 'pressSequentially' : 'fill';
-        recorded = { ...s, target: r.record, frame: r.frame, ...keep(r), code: `await ${inner?.code ?? r.code}.${method}(${picked ?? V(value)});` };
+        recorded = { ...s, target: r.record, frame: r.frame, ...keep(r), code: `await ${inner?.code ?? r.code}.${method}(${picked ?? V(value)});`, ...(exact !== undefined ? { value: exact } : {}) };
         break;
       }
       case 'press': {
@@ -1284,7 +1296,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
         throw new Error(`Unknown step "${s.do}". Valid: ${STEP_KINDS.join(', ')}`);
     }
     // a value read from the target (expect_text with no value) is kept as recorded above
-    if (recorded && tmpl?.value !== undefined && tmpl.value !== '' && s.do !== 'dialog') recorded.value = tmpl.value;
+    if (recorded && exact === undefined && tmpl?.value !== undefined && tmpl.value !== '' && s.do !== 'dialog') recorded.value = tmpl.value;
     return { ok: true, ms: Date.now() - t0, line: `✓ ${label}${tookPart(took)}${taken}${nth ?? ''}${whole}${note ? ' — ' + note : ''} (${Date.now() - t0}ms)`, recorded, facts, after, ...(entered ? { entered } : {}), ...(submitted ? { submitted } : {}), ...(listed ? { listed } : {}) };
   } catch (e: any) {
     const full = String(e?.message || e);
@@ -1385,8 +1397,11 @@ async function checkHeld(loc: Locator, kind: 'check' | 'uncheck', timeout: numbe
 
 /** How long a select step waits for an option that a list with options does not have, unless the step has a timeout of its own. */
 const OPTION_WAIT_MS = 1000;
-/** label: as a person reads it (spaces of any kind made one); raw: the label as the browser gives it, which Playwright matches */
-type Opt = { i: number; label: string; value: string; raw: string };
+/**
+ * label: as a person reads it (spaces of any kind made one); raw: the label as the browser gives it, which Playwright
+ * matches; off: the option is disabled or hidden, itself or by its group
+ */
+type Opt = { i: number; label: string; value: string; raw: string; off?: true };
 /** The options of a <select> (or of the select a label is for), as the person reads them; undefined for anything else. */
 async function optionsOf(loc: Locator): Promise<{ list: Opt[]; disabled: boolean } | undefined> {
   return await loc.evaluate((el: any) => {
@@ -1395,17 +1410,33 @@ async function optionsOf(loc: Locator): Promise<{ list: Opt[]; disabled: boolean
     const clean = (t: string) => String(t ?? '').replace(/\s+/g, ' ').trim();
     // disabled as Playwright waits for it: the list's own attribute, a disabled fieldset around it, aria-disabled
     const disabled = sel.matches(':disabled') || !!sel.closest('[aria-disabled="true"]');
-    return { disabled, list: Array.from(sel.options as ArrayLike<any>).map((o, i) => ({ i, label: clean(o.label || o.text), value: String(o.value ?? ''), raw: String(o.label ?? '') })) };
+    return { disabled, list: Array.from(sel.options as ArrayLike<any>).map((o, i) => { const g = o.parentElement?.tagName === 'OPTGROUP' ? o.parentElement : null; return { i, label: clean(o.label || o.text), value: String(o.value ?? ''), raw: String(o.label ?? ''), ...(o.disabled || o.hidden || g?.disabled || g?.hidden ? { off: true as const } : {}) }; }) };
   }, undefined, { timeout: 1000 }).catch(() => undefined);
 }
 /**
  * The option a select step means: the one with that label, else with that value, else (a /pattern/) the one whose label
  * matches. `several`: the labels a pattern matches when they are more than one, which is never chosen between.
+ *
+ * `loose` (asked only once no option is written so): the name may also be one fastqa itself shortened, or the label
+ * in other upper and lower case. Shortened: the first 19, 39 or 79 characters and an ellipsis, as a listing writes a
+ * long option, the option a list holds, and a failed select its options; no other beginning counts, nor a part of a
+ * name or a near spelling. Case: as toLowerCase folds it, so ß is not ss and a dotted İ is not i. Only options that are
+ * enabled and shown, only when the whole list has exactly one (`several` otherwise), and only when that option's label
+ * is the first of its kind in the list, so that the exact label names the same option afterwards. `near` says by which.
  */
-function chooseOption(list: Opt[], value: string): { one?: Opt; several?: Opt[] } {
+const OPTION_CUTS = [20, 40, 80];
+function chooseOption(list: Opt[], value: string, loose = false): { one?: Opt; several?: Opt[]; near?: 'cut' | 'case' } {
   const want = oneSpace(value).trim();
   const one = list.find((o) => o.label === want) ?? list.find((o) => o.value === value);
   if (one) return { one };
+  if (loose && want && !isRe(value)) {
+    const low = want.toLowerCase();
+    const n = want.endsWith('…') && OPTION_CUTS.includes(want.length) ? want.length : 0;
+    const hits = list.filter((o) => !o.off && (o.label.toLowerCase() === low || (n > 0 && o.label.length > n && o.label.slice(0, n - 1) + '…' === want)));
+    if (hits.length > 1) return { several: hits };
+    if (hits.length === 1 && list.find((o) => o.label === hits[0].label) === hits[0]) return { one: hits[0], near: hits[0].label.toLowerCase() === low ? 'case' : 'cut' };
+    return {};
+  }
   if (!isRe(value)) return {};
   const m = /^\/(.+)\/([dgimsuy]*)$/.exec(value)!;
   const re = new RegExp(m[1], m[2].replace(/[gy]/g, ''));
