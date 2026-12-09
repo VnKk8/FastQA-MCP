@@ -94,7 +94,10 @@ export function effectLine(e: ActionEffects, own: SessionEvent[], gone: Set<stri
  * ('' on a page just loaded) and the id the next listing gives back on the field's line (SnapItem.tie).
  */
 /** `described`: not a recognized error message but what aria-describedby names on a field the page marks invalid (it may be help text). */
-export interface Tied { text: string; ref: string; id: string; described?: true }
+/** `label`: the field's label as the probe read it with the message, when the field had no ref then (ProbeMessage.label). */
+export interface Tied { text: string; ref: string; id: string; described?: true; label?: string }
+/** a label the probe sent, as data from the page: text only, on one line, cut as the listing cuts a name */
+const labelled = (l: unknown): { label?: string } => { const s = typeof l === 'string' ? clip(l, 60) : ''; return s ? { label: s } : {}; };
 
 /**
  * The error messages an action brought that the page ties to one field: from its own window and the gap after it, each
@@ -110,7 +113,7 @@ export function tiedOf(e: ActionEffects): Tied[] {
       const text = clip(String(m.text ?? ''), 80);
       const key = `${m.fieldId}|${text}`;
       if (!text || seen.has(key) || out.length >= 12) continue;
-      seen.add(key); out.push({ text, ref: m.field, id: m.fieldId });
+      seen.add(key); out.push({ text, ref: m.field, id: m.fieldId, ...labelled(m.label) });
     }
     // what a field marked invalid points to (ProbeData.described): aria-errormessage is its error message, aria-describedby a description
     for (const d of Array.isArray(p.described) ? p.described : []) {
@@ -118,7 +121,7 @@ export function tiedOf(e: ActionEffects): Tied[] {
       const text = clip(String(d.text ?? ''), 80);
       const key = `${d.fieldId}|${text}`;
       if (!text || seen.has(key) || out.length >= 12) continue;
-      seen.add(key); out.push({ text, ref: d.field, id: d.fieldId, ...(d.by === 'errormessage' ? {} : { described: true as const }) });
+      seen.add(key); out.push({ text, ref: d.field, id: d.fieldId, ...(d.by === 'errormessage' ? {} : { described: true as const }), ...labelled(d.label) });
     }
   }
   // a field that has its error message does not get its help text beside it

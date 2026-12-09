@@ -278,6 +278,59 @@ export function probeInit() {
     /** the fields an error message was told about, by the id given for each (see ProbeMessage.fieldId) */
     const fieldIds = new WeakMap();
     /**
+     * The text of an element on one line, without the text of lists and text areas inside it, cut at 60. The walk stops
+     * once that much is read: a label a page made huge costs no more than a short one.
+     */
+    const wordsOf = (el) => {
+        if (!el)
+            return '';
+        let s = '';
+        const w = document.createTreeWalker(el, 4);
+        for (let n = w.nextNode(), k = 0; n && k < 200 && s.length < 600; n = w.nextNode(), k++) {
+            const p = n.parentElement;
+            if (p && p !== el && p.closest('select,textarea,script,style'))
+                continue;
+            s += n.nodeValue ?? '';
+        }
+        return clip(s, 60);
+    };
+    /**
+     * The label of a field, from the sources the listing names a field by and in its order: aria-label, what
+     * aria-labelledby names, its label (for=, then one around it), a placeholder, a title. '' when it has none: a name or
+     * an id is not a label. Read only for a field a message is tied to that has no ref yet.
+     */
+    const labelOf = (c) => {
+        try {
+            const aria = c.getAttribute('aria-label');
+            if (aria?.trim())
+                return clip(aria, 60);
+            const rn = c.getRootNode();
+            const by = c.getAttribute('aria-labelledby');
+            if (by) {
+                const t = clip(by.split(/\s+/).slice(0, 4).map((id) => wordsOf(rn.getElementById?.(id) ?? document.getElementById(id))).join(' '), 60);
+                if (t)
+                    return t;
+            }
+            const id = c.getAttribute('id');
+            if (id) {
+                const t = wordsOf(rn.querySelector?.(`label[for="${CSS.escape(id)}"]`));
+                if (t)
+                    return t;
+            }
+            const t = wordsOf(c.closest('label'));
+            if (t)
+                return t;
+            const ph = c.getAttribute('placeholder');
+            if (ph?.trim())
+                return clip(ph, 60);
+            const title = c.getAttribute('title');
+            if (title?.trim())
+                return clip(title, 60);
+        }
+        catch { /* a page that broke what this reads: no label */ }
+        return '';
+    };
+    /**
      * The field an error message is about, or undefined when it is about none: its ref ('' when it has none), and an id
      * for it when it is one field. Not for a group (a fieldset that names the message, radios or checkboxes of one name):
      * the message is then about all of them, and the first one's name would say otherwise.
@@ -297,7 +350,8 @@ export function probeInit() {
             id = `${frame}:f${++seq}`;
             fieldIds.set(c, id);
         }
-        return { field, fieldId: id };
+        const label = field ? '' : labelOf(c);
+        return label ? { field, fieldId: id, label } : { field, fieldId: id };
     };
     /**
      * What an action brought since the last drain: `came` the elements that were added, revealed or got new text, `held`
@@ -390,9 +444,11 @@ export function probeInit() {
                 id = `${frame}:f${++seq}`;
                 fieldIds.set(c, id);
             }
+            const ref = c.getAttribute('data-fq') ?? '';
+            const label = ref ? '' : labelOf(c);
             for (const m of say)
                 if (out.length < 12)
-                    out.push({ text: m.text, by: m.by, field: c.getAttribute('data-fq') ?? '', fieldId: id });
+                    out.push({ text: m.text, by: m.by, field: ref, fieldId: id, ...(label ? { label } : {}) });
         }
         describedBefore = now;
         return out;

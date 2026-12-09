@@ -411,7 +411,9 @@ server.registerTool('act', {
     }
     // The error messages a step brought that the page ties to one field: each said with that field, under its step. The
     // field is named as this listing names it, found by the id the probe told it by; a field of a page the batch has left
-    // by the name its ref was listed with. One that cannot be named is not said: nothing is guessed, nothing more is read.
+    // by the name its ref was listed with, and one no listing gives (a refused form the server rendered again and the
+    // batch then left, a form drawn again and then changed) by the label the probe read with the message. One that cannot
+    // be named is not said: nothing is guessed, nothing more is read.
     if (b.ties?.length) {
         const byTie = new Map();
         const named = new Map();
@@ -426,7 +428,10 @@ server.registerTool('act', {
         const nameOf = (t) => {
             const here = byTie.get(t.id);
             const id = here ?? (t.ref ? session.hints.get(t.ref)?.id : undefined);
-            if (!id?.name || id.role === 'radio')
+            // text of the page, like the message: through the lane's redactor before it is quoted
+            if (!id)
+                return t.label ? JSON.stringify(session.redactor.text(t.label)) : undefined;
+            if (!id.name || id.role === 'radio')
                 return undefined;
             // two controls of this name on the page: the ref says which one
             return JSON.stringify(id.name) + (here && (named.get(id.name) ?? 0) > 1 ? ` (${here.ref})` : '');

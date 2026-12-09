@@ -22,6 +22,13 @@ export interface ProbeMessage {
    * page just loaded) or is a new element (a form drawn again). Nothing more is read from the page for it.
    */
   fieldId?: string;
+  /**
+   * With `fieldId`, when the field had no ref as the message was read (a page just loaded, a form drawn again): the
+   * field's label, from the sources the listing names a field by (labelOf), cut at 60; never sent empty. It names the
+   * field when no listing gives it: a page the batch leaves before it is listed, a form drawn again and then changed.
+   * Read in the same pass as the message, nothing more.
+   */
+  label?: string;
 }
 export interface ProbeData {
   /** DOM mutations in the window */
@@ -50,14 +57,14 @@ export interface ProbeData {
   /** images that failed to load or decode in the window (absolute URLs); a shown image without a source is EMPTY_SRC + its alt text */
   images: string[];
   /** notices that became visible in the window (error / alert / flash areas) with a tone, from class or text; at most 6 */
-  toned?: Array<{ tone: Tone; text: string; by?: 'class' | 'words'; field?: string; fieldId?: string }>;
+  toned?: Array<{ tone: Tone; text: string; by?: 'class' | 'words'; field?: string; fieldId?: string; label?: string }>;
   /**
    * What a field the page marks invalid (aria-invalid="true") points to, when that text is shown and no recognized
    * message of the field said it: `errormessage` is the element aria-errormessage names (the field's error message by
    * the page's own word), `describedby` one aria-describedby names (it may be help text: a description, not an error).
    * One field only: not a group, not a text several fields share. Said once, as it appears. At most 12. No rule reads it.
    */
-  described?: Array<{ text: string; by: 'errormessage' | 'describedby'; field: string; fieldId: string }>;
+  described?: Array<{ text: string; by: 'errormessage' | 'describedby'; field: string; fieldId: string; label?: string }>;
   /** ids of the progress indicators (spinner, progressbar, aria-busy) shown on the screen at the drain; at most 10 */
   busy?: string[];
   /** what each of them is, by its id: its tag with id, class and role, and its text when it has some */
@@ -283,11 +290,49 @@ export function probeInit() {
   /** the fields an error message was told about, by the id given for each (see ProbeMessage.fieldId) */
   const fieldIds = new WeakMap<Element, string>();
   /**
+   * The text of an element on one line, without the text of lists and text areas inside it, cut at 60. The walk stops
+   * once that much is read: a label a page made huge costs no more than a short one.
+   */
+  const wordsOf = (el: Element | null | undefined): string => {
+    if (!el) return '';
+    let s = '';
+    const w = document.createTreeWalker(el, 4);
+    for (let n = w.nextNode(), k = 0; n && k < 200 && s.length < 600; n = w.nextNode(), k++) {
+      const p = (n as any).parentElement as Element | null;
+      if (p && p !== el && p.closest('select,textarea,script,style')) continue;
+      s += n.nodeValue ?? '';
+    }
+    return clip(s, 60);
+  };
+  /**
+   * The label of a field, from the sources the listing names a field by and in its order: aria-label, what
+   * aria-labelledby names, its label (for=, then one around it), a placeholder, a title. '' when it has none: a name or
+   * an id is not a label. Read only for a field a message is tied to that has no ref yet.
+   */
+  const labelOf = (c: Element): string => {
+    try {
+      const aria = c.getAttribute('aria-label');
+      if (aria?.trim()) return clip(aria, 60);
+      const rn = c.getRootNode() as any;
+      const by = c.getAttribute('aria-labelledby');
+      if (by) { const t = clip(by.split(/\s+/).slice(0, 4).map((id) => wordsOf(rn.getElementById?.(id) ?? document.getElementById(id))).join(' '), 60); if (t) return t; }
+      const id = c.getAttribute('id');
+      if (id) { const t = wordsOf(rn.querySelector?.(`label[for="${CSS.escape(id)}"]`)); if (t) return t; }
+      const t = wordsOf(c.closest('label'));
+      if (t) return t;
+      const ph = c.getAttribute('placeholder');
+      if (ph?.trim()) return clip(ph, 60);
+      const title = c.getAttribute('title');
+      if (title?.trim()) return clip(title, 60);
+    } catch { /* a page that broke what this reads: no label */ }
+    return '';
+  };
+  /**
    * The field an error message is about, or undefined when it is about none: its ref ('' when it has none), and an id
    * for it when it is one field. Not for a group (a fieldset that names the message, radios or checkboxes of one name):
    * the message is then about all of them, and the first one's name would say otherwise.
    */
-  const fieldAt = (el: Element, got?: { el?: Element }): { field: string; fieldId?: string } | undefined => {
+  const fieldAt = (el: Element, got?: { el?: Element }): { field: string; fieldId?: string; label?: string } | undefined => {
     const why: { group?: boolean } = {};
     const c = fieldOf(el, why);
     if (!c) return undefined;
@@ -296,7 +341,8 @@ export function probeInit() {
     if (why.group || several.has(c) || (c as any).type === 'radio') return { field };
     let id = fieldIds.get(c);
     if (!id) { id = `${frame}:f${++seq}`; fieldIds.set(c, id); }
-    return { field, fieldId: id };
+    const label = field ? '' : labelOf(c);
+    return label ? { field, fieldId: id, label } : { field, fieldId: id };
   };
 
   /**
@@ -362,7 +408,8 @@ export function probeInit() {
       const say = (arrived.length && arrived.length < mine.length ? arrived : mine).slice(0, 2);
       let id = fieldIds.get(c);
       if (!id) { id = `${frame}:f${++seq}`; fieldIds.set(c, id); }
-      for (const m of say) if (out.length < 12) out.push({ text: m.text, by: m.by, field: c.getAttribute('data-fq') ?? '', fieldId: id });
+      const ref = c.getAttribute('data-fq') ?? ''; const label = ref ? '' : labelOf(c);
+      for (const m of say) if (out.length < 12) out.push({ text: m.text, by: m.by, field: ref, fieldId: id, ...(label ? { label } : {}) });
     }
     describedBefore = now;
     return out;

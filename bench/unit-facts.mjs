@@ -229,6 +229,16 @@ test('described: more fields than the line holds are counted, and the words go t
   assert.match(line, / · "F3" invalid, described by "••• value 3\." \(\+2 more\)$/);
 });
 
+test('tiedOf: the label read with a message is kept for a field that had no ref, cut at 60, and only when it is text', () => {
+  const m = (label, n = 1) => ({ id: n, kind: 'status', text: `Bad value ${n}.`, tone: 'error', by: 'class', field: '', fieldId: `0:f${n}`, label });
+  const said = tiedOf(fx({ messages: [m('Postcode', 1), m('', 2), m(7, 3), m({ toString: () => 'x' }, 4), m('  A   label\n with breaks ', 5), m('L'.repeat(200), 6)] }));
+  assert.deepEqual(said.map((x) => x.label), ['Postcode', undefined, undefined, undefined, 'A label with breaks', 'L'.repeat(59) + '…']);
+  const d = tiedOf(fx({ described: [{ text: 'Hint.', by: 'describedby', field: '', fieldId: '0:f1', label: 'E-mail' }, { text: 'Short.', by: 'errormessage', field: '', fieldId: '0:f2', label: ['Phone'] }] }));
+  assert.deepEqual(d.map((x) => [x.label, !!x.described]), [['E-mail', true], [undefined, false]]);
+  const toned = tiedOf(fx({ toned: [{ tone: 'error', text: 'Required.', by: 'class', field: '', fieldId: '0:f1', label: 'Name' }] }));
+  assert.equal(toned[0].label, 'Name');
+});
+
 test('described: a record the page tampered with says nothing and breaks nothing', () => {
   for (const described of [null, 'x', 7, {}, [null, 3, 'x', {}, { text: 'A', by: 'describedby', field: 'e1' }, { text: 'A', by: 'describedby', field: 3, fieldId: '0:f1' }, { text: 'A', by: 'describedby', field: 'e1', fieldId: 9 }, { text: '', by: 'describedby', field: 'e1', fieldId: '0:f1' }]]) {
     assert.deepEqual(tiedOf(fx({ described })), [], JSON.stringify(described));

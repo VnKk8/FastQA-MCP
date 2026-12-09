@@ -124,7 +124,8 @@ out = await act([{ do: 'click', target: 'Register' }]);
 has('a checkbox that is not drawn is named by its label', under(out, 'click "Register"'), '↳ the page gives "You must accept the terms." for "I accept the terms"');
 await open('/terms-tiny');
 out = await act([{ do: 'click', target: 'Register' }]);
-lacks('a field the listing does not give is not named, and no other field in its place', out, TIE);
+has('a field the listing does not give is named by the label read with its message, and no other field in its place (field-continuity)', under(out, 'click "Register"'), '↳ the page gives "You must accept the terms." for "I accept the terms"');
+lacks('…no other field is named for it', out, 'for "Name"');
 has('…its message is still text of the page', out, 'You must accept the terms.');
 await open('/aria');
 out = await act([{ do: 'click', target: 'Save contact' }]);
@@ -137,7 +138,7 @@ has('a field the page drew again is named as it is listed now', under(out, 'clic
 await open('/signup');
 out = await act([{ do: 'fill', target: 'E-mail', value: 'x' }, { do: 'fill', target: 'Age', value: '30' }, { do: 'click', target: 'Sign up' }, { do: 'goto', value: `${base}/other` }]);
 has('a message on a page the batch left is said as before', out, /shown after this step, gone when the batch ended: "Enter a valid e-mail address\."/);
-lacks('…with no field: the page that held it was never listed', out, TIE);
+has('…and with its field, by the label read with it: the page that held it was never listed (field-continuity)', under(out, 'click "Sign up"'), '↳ the page gives "Enter a valid e-mail address." for "Full name"');
 await open('/framed');
 out = await act([{ do: 'fill', target: 'Имейл', value: 'ана' }, { do: 'click', target: 'Запази' }]);
 has('a message in a frame is tied to the field of that frame', under(out, 'click "Запази"'), '↳ the page gives "Невалиден имейл адрес" for "Имейл"');

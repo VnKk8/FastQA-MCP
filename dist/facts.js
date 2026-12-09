@@ -95,6 +95,8 @@ export function effectLine(e, own, gone) {
     }
     return parts.length ? FACT + parts.join(' · ') : undefined;
 }
+/** a label the probe sent, as data from the page: text only, on one line, cut as the listing cuts a name */
+const labelled = (l) => { const s = typeof l === 'string' ? clip(l, 60) : ''; return s ? { label: s } : {}; };
 /**
  * The error messages an action brought that the page ties to one field: from its own window and the gap after it, each
  * pair once. Only what the probe already told (ProbeMessage.field, fieldId): a message about a group of fields, about
@@ -114,7 +116,7 @@ export function tiedOf(e) {
             if (!text || seen.has(key) || out.length >= 12)
                 continue;
             seen.add(key);
-            out.push({ text, ref: m.field, id: m.fieldId });
+            out.push({ text, ref: m.field, id: m.fieldId, ...labelled(m.label) });
         }
         // what a field marked invalid points to (ProbeData.described): aria-errormessage is its error message, aria-describedby a description
         for (const d of Array.isArray(p.described) ? p.described : []) {
@@ -125,7 +127,7 @@ export function tiedOf(e) {
             if (!text || seen.has(key) || out.length >= 12)
                 continue;
             seen.add(key);
-            out.push({ text, ref: d.field, id: d.fieldId, ...(d.by === 'errormessage' ? {} : { described: true }) });
+            out.push({ text, ref: d.field, id: d.fieldId, ...(d.by === 'errormessage' ? {} : { described: true }), ...labelled(d.label) });
         }
     }
     // a field that has its error message does not get its help text beside it
