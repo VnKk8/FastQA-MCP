@@ -329,7 +329,8 @@ export async function runBatch(session, steps, o) {
                 at += mine.length;
                 if (e && !NAVIGATES.test(e.action.do))
                     try {
-                        const said = tiedOf(e);
+                        const ctl = sub ? controlOf(sub.lines) : undefined;
+                        const said = tiedOf(e, ctl ? (label, t) => ctl(label) && (session.hintSaid(label, t), true) : undefined);
                         if (said.length)
                             ties.push({ after: at - 1, said });
                     }
@@ -339,6 +340,37 @@ export async function runBatch(session, steps, o) {
         ];
     }
     return { ok, lines, text, events: [earlier, ...events], failedAt, ms: Date.now() - t0, batchId: batch.batchId, steps: steps.length, assertions, requestsBefore, ...(cancelled ? { cancelled } : {}), ...(softFailed ? { softFailed } : {}), ...(ties.length ? { ties } : {}) };
+}
+/**
+ * Whether a label the probe read is the name of a control in a listing (the page a form was sent from). The listing
+ * cuts a long name, the probe cuts a long label: one that is the beginning of the other counts.
+ */
+function controlOf(lines) {
+    const norm = (s) => s.replace(/\s+/g, ' ').trim();
+    const names = new Set();
+    for (const l of lines) {
+        const m = /^\s*e\d+ \S+ "((?:[^"\\]|\\.)*)"/.exec(l);
+        if (m)
+            try {
+                names.add(norm(JSON.parse(`"${m[1]}"`)));
+            }
+            catch { /* not a name */ }
+    }
+    const cut = (s) => (s.endsWith('…') ? s.slice(0, -1) : undefined);
+    return (label) => {
+        const want = norm(label);
+        if (!want)
+            return false;
+        if (names.has(want))
+            return true;
+        const w = cut(want);
+        for (const n of names) {
+            const c = cut(n);
+            if ((c !== undefined && c.length >= 12 && want.startsWith(c)) || (w !== undefined && w.length >= 12 && n.startsWith(w)))
+                return true;
+        }
+        return false;
+    };
 }
 /** Nothing a person would notice happened in the window: no DOM change, new text, message, validation, form state or scroll. */
 const quiet = (p) => !p.mutations && !p.texts.length && !p.messages.length && !p.invalid.length && !p.marked && !p.changed && !p.scrolled;

@@ -464,8 +464,61 @@ export class Session {
         const doc = parts[0]?.doc;
         if (data && typeof doc === 'string')
             data.doc = doc.slice(0, 20);
+        if (data)
+            try {
+                this.noteHinted(data);
+            }
+            catch {
+                delete data.hinted; /* probe data the page tampered with: nothing is said */
+            }
         return data;
     }
+    /** The document the last drain was read on, and what it described its fields with then (label|text); undefined: not known. */
+    hintDoc;
+    hintKeys;
+    /** pairs that were seen to come (not there at one look, there at the next): one of them on a page that comes back is said again */
+    hintCame = new Set();
+    /**
+     * ProbeData.hinted, as the callers get it: what came on the document that was read, and, at the first drain of a new
+     * document of the page itself, the pairs it has that the document before it did not have (`back`). The rest of a first
+     * drain is what the document is like, help text included, and is only kept to compare the next document with. Nothing
+     * is known, and nothing is said, when the document before was not read or had more pairs than are kept. Frames are
+     * not compared: only what comes in them while they stand is said.
+     */
+    noteHinted(data) {
+        const list = Array.isArray(data.hinted) ? data.hinted.filter((h) => h && typeof h.text === 'string' && typeof h.fieldId === 'string') : [];
+        const key = (h) => `${typeof h.label === 'string' ? h.label : ''}|${h.text}`;
+        const doc = data.doc;
+        const keep = list.filter((h) => !h.first);
+        if (doc && doc !== this.hintDoc) {
+            const before = this.hintKeys;
+            const firsts = list.filter((h) => h.first && h.fieldId.startsWith(`${doc}:`));
+            if (before && !data.hintedCut)
+                for (const h of firsts) {
+                    const k = key(h);
+                    if (h.label && (!before.has(k) || this.hintCame.has(k)))
+                        keep.push({ ...h, back: true });
+                }
+            this.hintDoc = doc;
+            this.hintKeys = data.hintedCut ? undefined : new Set(firsts.map(key));
+        }
+        else if (data.hintedCut)
+            this.hintKeys = undefined;
+        if (this.hintCame.size > 300)
+            this.hintCame.clear();
+        for (const h of keep) {
+            const k = key(h);
+            this.hintKeys?.add(k);
+            if (!h.back)
+                this.hintCame.add(k);
+        }
+        if (keep.length)
+            data.hinted = keep;
+        else
+            delete data.hinted;
+    }
+    /** A pair of a page that came back was said (facts.ts, tiedOf): it is one that comes and goes, not help text. */
+    hintSaid(label, text) { this.hintCame.add(`${label}|${text}`); }
     /**
      * Listeners are bound once per context, at context level, so the first request of a new page or popup is never missed
      * and nothing is registered twice. Each handler feeds the 0.3 buffers (explicit assertions, legacy evidence) and the observer.
@@ -1350,6 +1403,9 @@ export class Session {
         this.viewOf.clear();
         this.ctlOf.clear();
         this.lastTexts = undefined;
+        this.hintDoc = undefined;
+        this.hintKeys = undefined;
+        this.hintCame.clear();
         this.foldExplained = false;
         this.saidOnce.clear();
         if (this.obs) {

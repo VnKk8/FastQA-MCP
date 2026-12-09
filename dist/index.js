@@ -20,7 +20,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { VERSION } from './version.js';
 import { COOKIE_CHOICES } from './cookies.js';
-import { closest, pageLine, eventText, tieLine, describedLine, FACT } from './facts.js';
+import { closest, pageLine, eventText, tieLine, describedLine, nowLine, FACT } from './facts.js';
 import { AGENT_GUIDE } from './guide.js';
 import { Plan, noPlan } from './plan.js';
 import { formIdeas, renderFormIdeas, ideaExamples } from './forms.js';
@@ -444,6 +444,10 @@ server.registerTool('act', {
             return JSON.stringify(id.name) + (here && (named.get(id.name) ?? 0) > 1 ? ` (${here.ref})` : '');
         };
         for (const g of [...b.ties].reverse()) {
+            // what a field that is not marked is described by since this step, under what the page marks itself
+            const came = nowLine(g.said, nameOf, (t) => session.redactor.text(t));
+            if (came)
+                shown.splice(g.after + 1, 0, came);
             // what a field marked invalid is described by (aria-describedby), under the messages that are known as errors
             const more = describedLine(g.said, nameOf, (t) => session.redactor.text(t));
             if (more)

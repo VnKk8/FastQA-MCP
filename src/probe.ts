@@ -65,6 +65,18 @@ export interface ProbeData {
    * One field only: not a group, not a text several fields share. Said once, as it appears. At most 12. No rule reads it.
    */
   described?: Array<{ text: string; by: 'errormessage' | 'describedby'; field: string; fieldId: string; label?: string }>;
+  /**
+   * What a field the page does not mark invalid is described by (aria-describedby), when that came since the last
+   * drain of this document: the text was written, shown or changed, or the field was tied to it. A description, not an
+   * error: the page says no more than that the text belongs to the field. One field only (not a group), a text only it
+   * points to, shown, with the field's label. Help text that stood at the last drain is not among them.
+   * `first`: read at the first drain of a document, where what came is not known: every such pair the document has, for
+   * the caller to compare with the document before (Session.probeDrain keeps only those that are new against it, as
+   * `back`). At most 12, at a first drain 24. No rule reads it.
+   */
+  hinted?: Array<{ text: string; field: string; fieldId: string; label?: string; first?: true; back?: true }>;
+  /** a first drain found more such pairs than are kept, or the page has more pointing elements than are read: what it has is not known */
+  hintedCut?: true;
   /** ids of the progress indicators (spinner, progressbar, aria-busy) shown on the screen at the drain; at most 10 */
   busy?: string[];
   /** what each of them is, by its id: its tag with id, class and role, and its text when it has some */
@@ -415,6 +427,61 @@ export function probeInit() {
     return out;
   };
 
+  /** the descriptions of fields not marked invalid that were shown at the last look, each as field|id|text; undefined: not looked yet, or not known */
+  let hintBefore: Set<string> | undefined;
+  /**
+   * See ProbeData.hinted. What is shown now is compared with what was shown at the last look, by the field (its id or
+   * name), the id it points to and the text: a page that draws its form again with the same help text brings nothing,
+   * a message hidden and shown again does. Looked at when the window had mutations, and at the first drain: a drain of
+   * a page that did nothing reads nothing for it. `tied`, `tiedFields`: as for describedNow.
+   */
+  const hintedNow = (tied: Element[], tiedFields: Set<Element>, mutated: boolean): { list: NonNullable<ProbeData['hinted']>; cut?: true } => {
+    const first = hintBefore === undefined;
+    if (!first && !mutated) return { list: [] };
+    const all = document.querySelectorAll('[aria-describedby],[aria-errormessage]');
+    if (!all.length) { hintBefore = new Set(); return { list: [] }; }
+    if (all.length > 300) { hintBefore = undefined; return { list: [], cut: true }; }
+    const refs = new Map<string, number>();
+    for (let i = 0; i < all.length; i++) {
+      const own = new Set(`${all[i].getAttribute('aria-describedby') ?? ''} ${all[i].getAttribute('aria-errormessage') ?? ''}`.split(/\s+/));
+      for (const id of own) if (id) refs.set(id, (refs.get(id) ?? 0) + 1);
+    }
+    const now = new Set<string>(); const list: NonNullable<ProbeData['hinted']> = []; let over = false;
+    for (let i = 0; i < all.length; i++) {
+      const c = all[i] as any;
+      const idrefs = String(c.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean).slice(0, 4);
+      // a field the page marks invalid is describedNow's; a group is not one field
+      if (!idrefs.length || !c.matches(FIELD) || c.type === 'radio' || c.getAttribute('aria-invalid') === 'true') continue;
+      if (c.type === 'checkbox' && c.name && document.getElementsByName(c.name).length > 1) continue;
+      let fieldShown: boolean | undefined;
+      const who = c.getAttribute('id') || c.getAttribute('name') || '';
+      for (const id of idrefs) {
+        // a text more than one element points to, no such element, or an id two elements share: whose it is, is not known
+        if (refs.get(id) !== 1) continue;
+        let d: Element;
+        try { const same = document.querySelectorAll(`#${CSS.escape(id)}`); if (same.length !== 1) continue; d = same[0]; } catch { continue; /* an id no selector can name */ }
+        if (d === c || d.contains(c) || d.querySelector(FIELD) || !shown(d)) continue;
+        const text = textOf(d);
+        if (!/\p{L}{2}/u.test(text)) continue;
+        fieldShown ??= shown(c) || Array.from((c.labels ?? []) as ArrayLike<Element>).some((l) => shown(l));
+        if (!fieldShown) break;
+        const key = `${who}|${id}|${text}`;
+        now.add(key);
+        if (!first && hintBefore!.has(key)) continue;
+        // a recognized error message of the field says it already, and a field with its message does not get its hint too
+        if (tiedFields.has(c) || tied.some((x) => x === d || x.contains(d) || d.contains(x))) continue;
+        if (list.length >= (first ? 24 : 12)) { over = true; continue; }
+        let fid = fieldIds.get(c);
+        if (!fid) { fid = `${frame}:f${++seq}`; fieldIds.set(c, fid); }
+        const label = labelOf(c);
+        list.push({ text, field: c.getAttribute('data-fq') ?? '', fieldId: fid, ...(label ? { label } : {}), ...(first ? { first: true as const } : {}) });
+      }
+    }
+    hintBefore = now;
+    // a first look that could not keep every pair: what the document has is not known, and nothing can be compared with it
+    return first && over ? { list: [], cut: true } : { list };
+  };
+
   const ids = new WeakMap<Element, string>();
   const idOf = (el: Element) => { let id = ids.get(el); if (!id) { id = `${frame}:${++seq}`; ids.set(el, id); } return id; };
   /** a laxer test for a message just inserted: rendered at all (a toast fading in from opacity 0 counts) */
@@ -643,12 +710,16 @@ export function probeInit() {
       });
       let described: ProbeData['described'];
       try { described = describedNow(tied, tiedFields); } catch { /* a page that broke what this reads: nothing is said */ }
+      let hinted: ReturnType<typeof hintedNow> | undefined;
+      try { hinted = hintedNow(tied, tiedFields, win.mutations > 0); } catch { hintBefore = undefined; /* a page that broke what this reads: nothing is said, nothing is known */ }
       came = new WeakSet(); held = new WeakSet();
       const out: ProbeData = {
         mutations: win.mutations, texts: win.texts, invalid: win.invalid, marked: win.marked, click: win.click, scrolled: win.scrolled, images: win.images,
         messages, gone, changed,
         ...(win.toned.length ? { toned: win.toned as ProbeData['toned'] } : {}),
         ...(described?.length ? { described } : {}),
+        ...(hinted?.list.length ? { hinted: hinted.list } : {}),
+        ...(hinted?.cut ? { hintedCut: true as const } : {}),
         ...(busy.length ? { busy, busyWhat } : {}),
         ...(busyShown.length ? { busyShown } : {}),
         ...(form ? { form } : {}),
@@ -678,6 +749,8 @@ export function mergeProbes(parts: Array<ProbeData | undefined>): ProbeData | un
     images: got.flatMap((p) => p.images),
     ...(got.some((p) => p.toned?.length) ? { toned: got.flatMap((p) => p.toned ?? []).slice(0, 6) } : {}),
     ...(got.some((p) => p.described?.length) ? { described: got.flatMap((p) => p.described ?? []).slice(0, 12) } : {}),
+    ...(got.some((p) => p.hinted?.length) ? { hinted: got.flatMap((p) => p.hinted ?? []).slice(0, 36) } : {}),
+    ...(got.some((p) => p.hintedCut) ? { hintedCut: true as const } : {}),
     ...(got.some((p) => p.busy?.length) ? { busy: [...new Set(got.flatMap((p) => p.busy ?? []))].slice(0, 20), busyWhat: Object.assign({}, ...got.map((p) => p.busyWhat ?? {})) } : {}),
     ...(got.some((p) => p.busyShown?.length) ? { busyShown: [...new Set(got.flatMap((p) => p.busyShown ?? []))].slice(0, 300) } : {}),
     // the latest look at a submitted form is the one that counts
