@@ -1,6 +1,6 @@
 {
   "name": "fastqa-mcp",
-  "version": "1.0.14",
+  "version": "1.0.15",
   "mcpName": "io.github.VnKk8/fastqa-mcp",
   "description": "Give your AI agent a QA mindset, not just browser control: an MCP server that runs whole browser tests in one call, reports the failures a passing page hides (silent failures, double submits, dead clicks, misleading messages) with evidence and a safe next check, lets parallel subagents test in isolated lanes, and replays verified journeys in CI without a model.",
   "repository": {
