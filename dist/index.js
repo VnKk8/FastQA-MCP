@@ -218,7 +218,7 @@ server.registerTool('open', {
     noteSnapshot(session.obs, snap.url, session.lastLines);
     session.pictureLine(snap.url, snap.pics, false); // a page's first listing says nothing of its pictures, it remembers them
     const page = listing(session, snap, false);
-    const said = textLine(session.textFacts(snap.url, snap.texts), page);
+    const said = textLine(session.textFacts(snap.url, snap.texts, snap), page);
     const q = qualityOf(session.obs, b.requestsBefore);
     const banner = b.lines.slice(1).map((l) => `\n${l}`).join(''); // what the cookies step did, when one ran
     // a check the open itself makes (the page loads, the banner is refused) is a plan item like any other; an open that
@@ -323,6 +323,9 @@ function listing(session, snap, fold, same) {
  * what was said before them); the rest is counted. A text the listing below already carries is not repeated. "on this page" is the page's text and not only what is new: the first
  * page of a session, and another view of a page given before (Session.textFacts).
  * Page text is untrusted: every line is clipped, on one line and quoted.
+ * A text that was the name of a link or a button in the last listing of this page, and is no control in this one, says
+ * so after its quotes (`"Next" (a link before, text now)`, Session.textFacts): at most four in a line. The note is
+ * fastqa's own words and the role it listed; nothing of the page is in it.
  */
 function textLine(f, tail) {
     if (!f)
@@ -331,9 +334,13 @@ function textLine(f, tail) {
     const lines = f.lines.filter((x) => x.length < 2 || !tail.includes(JSON.stringify(x)));
     const parts = [];
     let used = 0;
+    let noted = 0;
     const [maxLines, maxChars] = f.same ? [8, 600] : f.view ? [24, 1000] : [16, 1000];
     for (const x of lines) {
-        const quoted = JSON.stringify(x);
+        const role = noted < 4 ? f.was?.get(x) : undefined;
+        if (role)
+            noted++;
+        const quoted = JSON.stringify(x) + (role ? ` (a ${role} before, text now)` : '');
         if (parts.length >= maxLines || used + quoted.length > maxChars)
             break;
         parts.push(quoted);
@@ -505,7 +512,7 @@ server.registerTool('act', {
             ? `FAILED ${b.softFailed} of ${b.assertions.passed + b.assertions.failed} checks (${steps.length}/${steps.length} steps ran) after ${Date.now() - t0}ms`
             : `PASSED ${steps.length}/${steps.length} steps in ${Date.now() - t0}ms`;
     const q = qualityOf(session.obs, b.requestsBefore, b.assertions, sessionClock(session), failed);
-    const said = textLine(session.textFacts(snap.url, snap.texts), tail);
+    const said = textLine(session.textFacts(snap.url, snap.texts, snap), tail);
     // a large picture on the screen that shows something else than before the batch (a gallery moved on): one line
     const pics = session.pictureLine(snap.url, snap.pics, true);
     // a page the batch arrived at: its facts as open gives them (forms and test ideas, a bot check) and its layout leads

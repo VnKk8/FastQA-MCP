@@ -1196,6 +1196,8 @@ export class Session {
     textSeen = new Map();
     /** The address each page (without query and hash) was last given at: the same page with another query is another view of it. */
     viewOf = new Map();
+    /** Per path: the name of every link and button its last listing gave, with that role (textFacts). */
+    ctlOf = new Map();
     /** the fold line has said once in this session what it means (renderFolded) */
     foldExplained = false;
     /** What was said once in this session and is not news the second time (the form count of a page gone back to). */
@@ -1285,7 +1287,7 @@ export class Session {
      * or the next page of a list makes it) is asked for to read what it lists now: its rows were mostly said before, in
      * another order or on another page of the list, so there only what other pages of the site say as well is left out.
      */
-    textFacts(url, texts) {
+    textFacts(url, texts, listed) {
         const page = url.split('#')[0];
         const path = page.split('?')[0];
         const prev = this.lastTexts;
@@ -1309,13 +1311,44 @@ export class Session {
         if (this.viewOf.size > 2_000)
             this.viewOf.clear();
         this.viewOf.set(path, page);
-        return fresh.length ? { same, ...(prev ? {} : { first: true }), ...(view ? { view } : {}), lines: fresh } : undefined;
+        // `was` of the answer: a text that is exactly the name the last listing of this path gave a link or a button, while this
+        // listing gives no control of that name: the "next page" of a list on its last page, written as a plain word.
+        // Two facts fastqa holds, and no verdict on the page. Only when this listing is whole: past a cut, what is a
+        // control now is not known. Nothing is read from the word itself, its language or a class name.
+        let once;
+        if (listed) {
+            const before = this.ctlOf.get(path);
+            const all = new Set();
+            const now = new Map();
+            for (const it of listed.items) {
+                const id = identityOf(it.line);
+                if (!id?.name)
+                    continue;
+                all.add(id.name);
+                if ((id.role === 'link' || id.role === 'button') && now.size < 400 && !now.has(id.name))
+                    now.set(id.name, id.role);
+            }
+            if (before && !listed.truncated)
+                for (const t of fresh) {
+                    const role = before.get(t);
+                    if (role && !all.has(t))
+                        (once ??= new Map()).set(t, role);
+                }
+            if (this.ctlOf.size > 2_000)
+                this.ctlOf.clear();
+            if (listed.truncated)
+                this.ctlOf.delete(path);
+            else
+                this.ctlOf.set(path, now);
+        }
+        return fresh.length ? { same, ...(prev ? {} : { first: true }), ...(view ? { view } : {}), lines: fresh, ...(once ? { was: once } : {}) } : undefined;
     }
     /** A closed session forgets what it showed: the next open starts a new history. */
     forgetShown() {
         this.shownLines.clear();
         this.textSeen.clear();
         this.viewOf.clear();
+        this.ctlOf.clear();
         this.lastTexts = undefined;
         this.foldExplained = false;
         this.saidOnce.clear();
