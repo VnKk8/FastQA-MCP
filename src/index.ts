@@ -3,7 +3,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import type { Browser } from 'playwright';
-import { Session, CLOSE_MAX_MS, launch, closeBrowser, within, playwright, shellReason, browserKind, fallbackReason, wantsFull, SeekError, type Diff, type Outside } from './session.js';
+import { Session, CLOSE_MAX_MS, launch, closeBrowser, within, playwright, shellReason, browserKind, fallbackReason, wantsFull, SeekError, identityOf, type Diff, type Outside, type Identity } from './session.js';
 import { install, fallbackLine, exePath } from './browsers.js';
 import type { SnapItem } from './snapshot.js';
 import { inArrivalOrder, LANE_NAME, DEFAULT_LANE, type Gate } from './ordering.js';
@@ -24,7 +24,7 @@ import path from 'node:path';
 
 import { VERSION } from './version.js';
 import { COOKIE_CHOICES, type CookieChoice } from './cookies.js';
-import { closest, pageLine, eventText, FACT } from './facts.js';
+import { closest, pageLine, eventText, tieLine, describedLine, nowLine, FACT, type Tied } from './facts.js';
 import { AGENT_GUIDE } from './guide.js';
 import { Plan, noPlan } from './plan.js';
 import { formIdeas, renderFormIdeas, ideaExamples } from './forms.js';
@@ -219,7 +219,7 @@ server.registerTool('open', {
   noteSnapshot(session.obs, snap.url, session.lastLines);
   session.pictureLine(snap.url, snap.pics, false); // a page's first listing says nothing of its pictures, it remembers them
   const page = listing(session, snap, false);
-  const said = textLine(session.textFacts(snap.url, snap.texts), page);
+  const said = textLine(session.textFacts(snap.url, snap.texts, snap), page);
   const q = qualityOf(session.obs, b.requestsBefore);
   const banner = b.lines.slice(1).map((l) => `\n${l}`).join(''); // what the cookies step did, when one ran
   // a check the open itself makes (the page loads, the banner is refused) is a plan item like any other; an open that
@@ -320,25 +320,33 @@ function listing(session: Session, snap: Parameters<typeof Session.render>[0] & 
  * "↳ text now on the page: …": what the page says after the batch that it did not say before, so an outcome (a total, a
  * counter, an inline message) is read from words in the same result instead of a screenshot or another snapshot.
  * Bounded: 8 lines and 600 characters for a change in place, 16 and 1000 for a new page (its totals and messages are
- * often far down, and all of it is still several times cheaper than a screenshot); the rest is counted. A text the
- * listing below already carries is not repeated. "on this page" is the page's text and not only what is new: the first
+ * often far down, and all of it is still several times cheaper than a screenshot), 24 and the same 1000 for another view
+ * of a page given before (a list read again: the titles of its cards are said there, snapshot.ts, and do not push out
+ * what was said before them); the rest is counted. A text the listing below already carries is not repeated. "on this page" is the page's text and not only what is new: the first
  * page of a session, and another view of a page given before (Session.textFacts).
  * Page text is untrusted: every line is clipped, on one line and quoted.
+ * A text that was the name of a link or a button in the last listing of this page, and is no control in this one, says
+ * so after its quotes (`"Next" (a link before, text now)`, Session.textFacts): at most four in a line. The note is
+ * fastqa's own words and the role it listed; nothing of the page is in it.
  */
-function textLine(f: { same: boolean; first?: boolean; view?: boolean; lines: string[] } | undefined, tail: string): string {
+function textLine(f: { same: boolean; first?: boolean; view?: boolean; lines: string[]; was?: Map<string, string>; times?: Map<string, string>; order?: true } | undefined, tail: string): string {
   if (!f) return '';
   // one character in quotes is in many listings (a field's ="5"): such a value is said all the same
   const lines = f.lines.filter((x) => x.length < 2 || !tail.includes(JSON.stringify(x)));
-  const parts: string[] = []; let used = 0;
-  const [maxLines, maxChars] = f.same ? [8, 600] : [16, 1000];
+  const parts: string[] = []; let used = 0; let noted = 0;
+  const [maxLines, maxChars] = f.same ? [8, 600] : f.view ? [24, 1000] : [16, 1000];
   for (const x of lines) {
-    const quoted = JSON.stringify(x);
+    const role = noted < 4 ? f.was?.get(x) : undefined;
+    if (role) noted++;
+    // how often the text stands, when more than once or when that changed (Session.textFacts): fastqa's own count
+    const times = f.times?.get(x);
+    const quoted = JSON.stringify(x) + (times ? ` (${times})` : '') + (role ? ` (a ${role} before, text now)` : '');
     if (parts.length >= maxLines || used + quoted.length > maxChars) break;
     parts.push(quoted); used += quoted.length;
   }
   if (!parts.length) return '';
   const more = lines.length - parts.length;
-  return `\n↳ text ${f.same ? 'now on the page' : f.first || f.view ? 'on this page' : 'new on this page'}: ${parts.join(' · ')}${more > 0 ? ` (+${more} more: snapshot {mode:"full"} lists all)` : ''}`;
+  return `\n↳ text ${f.order ? 'in another order now' : f.same ? 'now on the page' : f.first || f.view ? 'on this page' : 'new on this page'}: ${parts.join(' · ')}${more > 0 ? ` (+${more} more: snapshot {mode:"full"} lists all)` : ''}`;
 }
 
 const StepSchema = z.object({
@@ -404,6 +412,39 @@ server.registerTool('act', {
     const near = miss ? closest(miss[1], lines) : [];
     if (near.length) shown.push(`${FACT}closest: ${near.join(', ')}`);
   }
+  // The error messages a step brought that the page ties to one field: each said with that field, under its step. The
+  // field is named as this listing names it, found by the id the probe told it by; a field of a page the batch has left
+  // by the name its ref was listed with, and one no listing gives (a refused form the server rendered again and the
+  // batch then left, a form drawn again and then changed) by the label the probe read with the message. One that cannot
+  // be named is not said: nothing is guessed, nothing more is read.
+  if (b.ties?.length) {
+    const byTie = new Map<string, Identity & { ref: string }>(); const named = new Map<string, number>();
+    for (const it of snap.items) {
+      const id = it.ref ? identityOf(it.line) : undefined;
+      if (!id) continue;
+      named.set(id.name, (named.get(id.name) ?? 0) + 1);
+      if (it.tie) byTie.set(it.tie, { ...id, ref: it.ref! });
+    }
+    const nameOf = (t: Tied) => {
+      const here = byTie.get(t.id);
+      const id = here ?? (t.ref ? session.hints.get(t.ref)?.id : undefined);
+      // text of the page, like the message: through the lane's redactor before it is quoted
+      if (!id) return t.label ? JSON.stringify(session.redactor.text(t.label)) : undefined;
+      if (!id.name || id.role === 'radio') return undefined;
+      // two controls of this name on the page: the ref says which one
+      return JSON.stringify(id.name) + (here && (named.get(id.name) ?? 0) > 1 ? ` (${here.ref})` : '');
+    };
+    for (const g of [...b.ties].reverse()) {
+      // what a field that is not marked is described by since this step, under what the page marks itself
+      const came = nowLine(g.said, nameOf, (t) => session.redactor.text(t));
+      if (came) shown.splice(g.after + 1, 0, came);
+      // what a field marked invalid is described by (aria-describedby), under the messages that are known as errors
+      const more = describedLine(g.said, nameOf, (t) => session.redactor.text(t));
+      if (more) shown.splice(g.after + 1, 0, more);
+      const line = tieLine(g.said, nameOf, (t) => session.redactor.text(t));
+      if (line) shown.splice(g.after + 1, 0, line);
+    }
+  }
   // on the same page, the listing compared with its previous one: what is gone ("- e12 button …"), what was not there
   // before and what stands in a new order
   const same = stripHash(snap.url) === stripHash(urlBefore) ? session.diff(snap.items, { before: session.lastCut, now: snap.truncated, fate: snap.fate }) : undefined;
@@ -458,7 +499,7 @@ server.registerTool('act', {
         ? `FAILED ${b.softFailed} of ${b.assertions.passed + b.assertions.failed} checks (${steps.length}/${steps.length} steps ran) after ${Date.now() - t0}ms`
         : `PASSED ${steps.length}/${steps.length} steps in ${Date.now() - t0}ms`;
   const q = qualityOf(session.obs, b.requestsBefore, b.assertions, sessionClock(session), failed);
-  const said = textLine(session.textFacts(snap.url, snap.texts), tail);
+  const said = textLine(session.textFacts(snap.url, snap.texts, snap), tail);
   // a large picture on the screen that shows something else than before the batch (a gallery moved on): one line
   const pics = session.pictureLine(snap.url, snap.pics, true);
   // a page the batch arrived at: its facts as open gives them (forms and test ideas, a bot check) and its layout leads

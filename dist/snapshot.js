@@ -9,6 +9,8 @@ export function snapshotInPage(opts) {
         '[role=option],[role=switch],[role=combobox],[role=textbox],[role=slider],' +
         '[contenteditable=""],[contenteditable=true]';
     const INFO = 'h1,h2,h3,[role=alert],[role=status],[aria-live=assertive],[aria-live=polite],[role=dialog],dialog[open]';
+    // One record of a list of records: what it says belongs to it, also when another record says the same.
+    const RECORD = 'tr,[role=row],li,[role=listitem],article,[role=article],dd';
     const TEXT = 'p,li,td,th,dt,dd,span,div,strong,em,small,b,i,code,pre,blockquote,figcaption,caption';
     const clip = (s, n = 60) => {
         s = (s || '').replace(/\s+/g, ' ').trim();
@@ -577,25 +579,49 @@ export function snapshotInPage(opts) {
             const tag = el.tagName.toLowerCase();
             const label = /^h[1-3]$/.test(tag) ? tag : role === 'dialog' ? 'dialog' : role === 'alert' ? 'alert' : 'status';
             const key = label + txt;
-            if (p.seen.has(key))
-                return null;
-            p.seen.add(key);
+            // A heading says what stands under it: two cards, two rows or two parts of a page under one title are two
+            // headings, and the second read as part of the first when its heading was left out. A status line or an alert
+            // is listed once in each record that holds it (a badge in every row), and once on the page outside of records
+            // (a toast and the live region that repeats it).
+            if (!/^h[1-3]$/.test(label)) {
+                const rec = el.closest(RECORD);
+                let seen = p.seen;
+                if (rec) {
+                    seen = p.rec.get(rec) ?? new Set();
+                    p.rec.set(rec, seen);
+                }
+                if (seen.has(key))
+                    return null;
+                seen.add(key);
+            }
             p.seen.add(txt);
             return { el, ctl: false, body: `${label} ${q(txt)}`, label, txt, ...(p.hay ? { hay: readText(el, 1000) } : {}) };
         }
         // full mode: leaf-ish text blocks only (own text, no block children with text)
         const own = Array.from(el.childNodes).filter((n) => n.nodeType === 3).map((n) => n.textContent || '').join(' ').trim();
-        if (own.length < 2)
+        // One digit or one letter in a cell of a table, or as the value of a definition, is a value (a count of 7, a
+        // grade "B"): the row that lost it read as a row with an empty cell, and a column could not be added up. Elsewhere
+        // one character says little (a letter of an index, the number of a line) and is no line, as a dash or a bar alone.
+        if (own.length < 2 && !(/^[\p{L}\p{N}]$/u.test(own) && el.matches('td,th,dd')))
             return null;
         if (ctlAround(el) || el.closest(INFO))
             return null;
         const txt = clip(el.innerText || own, 100);
         // a short value is listed every time it occurs: three products at one price are three prices, and a sort by price
         // is read from them. A longer text that repeats (a legal line in the header and the footer) is listed once.
+        // Inside a record (a row of a table or a grid, a list item, an article, a definition) it is listed once in each
+        // record that holds it: the same service in two rows is a value of each row, and the row that lost it read as a
+        // row with an empty cell.
         if (txt.length > 40) {
-            if (p.seen.has(txt))
+            const rec = el.closest(RECORD);
+            let seen = p.seen;
+            if (rec) {
+                seen = p.rec.get(rec) ?? new Set();
+                p.rec.set(rec, seen);
+            }
+            if (seen.has(txt))
                 return null;
-            p.seen.add(txt);
+            seen.add(txt);
         }
         return { el, ctl: false, body: `· ${q(txt)}`, label: '·', txt, ...(p.hay ? { hay: readText(el, 1000) } : {}) };
     };
@@ -650,7 +676,13 @@ export function snapshotInPage(opts) {
             c.el.setAttribute('data-fq', ref);
         }
         const { hint, code } = hintOf(c.el, c.role, c.name, c.plain);
-        return { ref, line: `${ref} ${c.body}`, hint, code, ...(c.plain ? { plain: true } : {}) };
+        // a field that an error message was told about since the page loaded: the id it was told by (probe.ts)
+        let tie;
+        try {
+            tie = w.__fqProbe?.fieldId?.(c.el);
+        }
+        catch { /* a page that put its own object there */ }
+        return { ref, line: `${ref} ${c.body}`, hint, code, ...(c.plain ? { plain: true } : {}), ...(typeof tie === 'string' && tie.length < 40 ? { tie } : {}) };
     };
     // seek: every line the page would list in full mode, only those that match; refs only for the lines given.
     // A line matches by its text (a control: its name and shown value) or as the listing shows it (role, heading level).
@@ -669,7 +701,7 @@ export function snapshotInPage(opts) {
             return at < 0 ? undefined : [at, (sk.text ?? '').length];
         };
         const norm = (s) => s.replace(/\s+/g, ' ').trim();
-        const p = { seen: new Set(), files: 0, mode: 'full', build: true, hay: true };
+        const p = { seen: new Set(), rec: new WeakMap(), files: 0, mode: 'full', build: true, hay: true };
         const hits = [];
         const lines = new Set();
         let searched = 0;
@@ -775,7 +807,7 @@ export function snapshotInPage(opts) {
         it.seen = s; return it; };
     const els = []; // the element of each line of `items`
     let cutAt = -1; // where in `all` the cut fell
-    const main = { seen: new Set(), files: 0, mode: opts.mode, build: true, hay: false };
+    const main = { seen: new Set(), rec: new WeakMap(), files: 0, mode: opts.mode, build: true, hay: false };
     for (let i = 0; i < all.length; i++) {
         const el = all[i];
         if (items.length >= opts.max) {
@@ -826,7 +858,7 @@ export function snapshotInPage(opts) {
     if (opts.screen && (truncated || items.length > cap)) {
         const W = innerWidth;
         const H = innerHeight;
-        const p = { seen: new Set(), files: 0, mode: opts.mode, build: false, hay: false };
+        const p = { seen: new Set(), rec: new WeakMap(), files: 0, mode: opts.mode, build: false, hay: false };
         const shown = [];
         let outside = 0;
         let cut = 0;
@@ -880,6 +912,9 @@ export function snapshotInPage(opts) {
     // caller compares it with what the page said before (Session.textFacts). Text content only, no layout work per
     // element beyond the visibility check. Bounded: 400 lines from at most 4000 elements that hold text of their own.
     const texts = [];
+    // A text that stands more than once is one line of `texts`: how often it stands is kept beside it, so that two rows
+    // that say the same are not read as one, and a step that adds one more of them is not read as doing nothing.
+    const again = new Map();
     if (!opts.root) {
         const said = new Set();
         const covered = new Set(); // elements whose whole text is in a line already: their descendants add nothing
@@ -887,10 +922,19 @@ export function snapshotInPage(opts) {
         // symbol alone (×, ›, •, |, an arrow, an icon font's glyph) is decoration and is not.
         const ONE = /^[\p{L}\p{N}]$/u;
         const worth = (s) => s.length >= 2 || ONE.test(s);
-        const say = (s) => { if (worth(s) && !said.has(s) && texts.length < 400) {
-            said.add(s);
-            texts.push(s);
-        } };
+        const say = (s) => {
+            if (!worth(s))
+                return;
+            if (said.has(s)) {
+                if (again.has(s) || again.size < 100)
+                    again.set(s, (again.get(s) ?? 1) + 1);
+                return;
+            }
+            if (texts.length < 400) {
+                said.add(s);
+                texts.push(s);
+            }
+        };
         // A value of one character says little alone ("0"): said with its label when one stands right before it, as a table
         // row is: the term of a definition, the label of an output or a field, its accessible name, or a short text just
         // before it. Only for one character, so the lines of an ordinary page do not change.
@@ -925,13 +969,34 @@ export function snapshotInPage(opts) {
                 continue;
             // read as a person reads the line (readText): "Total: <b>$</b>46" is one piece, two blocks are never one word
             const own = readText(el, 200, true);
-            if (!worth(own.trim()))
+            // A heading with no words of its own may be the title of a card or a row: all of its words are one control's (a
+            // link). Its listing line carries them, but another view of the list folds that line and a result without a
+            // listing has none, and the card's own lines then stand with no word on which card they belong to. So the title
+            // is text too, in its place before them; the caller leaves out what the listing it gives does carry.
+            const title = !worth(own.trim()) && /^H[1-6]$/.test(el.tagName);
+            if (!worth(own.trim()) && !title)
                 continue;
             scanned++;
             let up = el.parentElement;
             let inside = false;
             for (; up && !inside; up = up.parentElement)
                 inside = covered.has(up);
+            if (title) {
+                if (inside || ctlAround(el) || el.closest('tr') || !visible(el))
+                    continue;
+                const first = el.firstElementChild;
+                const ctl = first && interactive.has(first) ? first : Array.from(el.querySelectorAll('*')).find((d) => interactive.has(d));
+                // all of the heading's words are that one control's: only then do its line and the control's carry the same name
+                if (!ctl || (el.textContent ?? '').trim() !== (ctl.textContent ?? '').trim())
+                    continue;
+                // in the words of its listing line (lineOf), so that the caller finds there what it must not say twice
+                const whole = clip(el.innerText || el.textContent || '', 100);
+                if (worth(whole)) {
+                    covered.add(el);
+                    say(whole);
+                }
+                continue;
+            }
             // a control's own text is its name, which its line already carries
             if (inside || (interactive.has(el) && !shells.has(el)) || ctlAround(el) || !visible(el))
                 continue;
@@ -1046,7 +1111,7 @@ export function snapshotInPage(opts) {
             pics.push({ alt: clip(img.alt || '', 60), file: clip(file, 60), src: src.slice(0, 300), x: Math.round(r.left + scrollX), y: Math.round(r.top + scrollY), w: Math.round(r.width), h: Math.round(r.height) });
         }
     }
-    return { items, truncated, url: location.href, title: document.title, maxRef: w.__fq.n, page, texts, ...(onTop ? { onTop } : {}), ...(screen ? { screen } : {}), ...(pics ? { pics } : {}), ...(fate ? { fate } : {}) };
+    return { items, truncated, url: location.href, title: document.title, maxRef: w.__fq.n, page, texts, ...(again.size ? { repeats: [...again] } : {}), ...(onTop ? { onTop } : {}), ...(screen ? { screen } : {}), ...(pics ? { pics } : {}), ...(fate ? { fate } : {}) };
 }
 // Resolves when the DOM has been quiet for `quietMs`, or after `maxMs`.
 /**

@@ -474,8 +474,40 @@ export class Session {
     // the document of the page itself (the main frame comes first): which page a window was read on
     const doc = parts[0]?.doc;
     if (data && typeof doc === 'string') data.doc = doc.slice(0, 20);
+    if (data) try { this.noteHinted(data); } catch { delete data.hinted; /* probe data the page tampered with: nothing is said */ }
     return data;
   }
+
+  /** The document the last drain was read on, and what it described its fields with then (label|text); undefined: not known. */
+  private hintDoc?: string;
+  private hintKeys?: Set<string>;
+  /** pairs that were seen to come (not there at one look, there at the next): one of them on a page that comes back is said again */
+  private hintCame = new Set<string>();
+  /**
+   * ProbeData.hinted, as the callers get it: what came on the document that was read, and, at the first drain of a new
+   * document of the page itself, the pairs it has that the document before it did not have (`back`). The rest of a first
+   * drain is what the document is like, help text included, and is only kept to compare the next document with. Nothing
+   * is known, and nothing is said, when the document before was not read or had more pairs than are kept. Frames are
+   * not compared: only what comes in them while they stand is said.
+   */
+  private noteHinted(data: ProbeData): void {
+    const list = Array.isArray(data.hinted) ? data.hinted.filter((h) => h && typeof h.text === 'string' && typeof h.fieldId === 'string') : [];
+    const key = (h: { label?: string; text: string }) => `${typeof h.label === 'string' ? h.label : ''}|${h.text}`;
+    const doc = data.doc;
+    const keep = list.filter((h) => !h.first);
+    if (doc && doc !== this.hintDoc) {
+      const before = this.hintKeys;
+      const firsts = list.filter((h) => h.first && h.fieldId.startsWith(`${doc}:`));
+      if (before && !data.hintedCut) for (const h of firsts) { const k = key(h); if (h.label && (!before.has(k) || this.hintCame.has(k))) keep.push({ ...h, back: true }); }
+      this.hintDoc = doc;
+      this.hintKeys = data.hintedCut ? undefined : new Set(firsts.map(key));
+    } else if (data.hintedCut) this.hintKeys = undefined;
+    if (this.hintCame.size > 300) this.hintCame.clear();
+    for (const h of keep) { const k = key(h); this.hintKeys?.add(k); if (!h.back) this.hintCame.add(k); }
+    if (keep.length) data.hinted = keep; else delete data.hinted;
+  }
+  /** A pair of a page that came back was said (facts.ts, tiedOf): it is one that comes and goes, not help text. */
+  hintSaid(label: string, text: string): void { this.hintCame.add(`${label}|${text}`); }
 
   /**
    * Listeners are bound once per context, at context level, so the first request of a new page or popup is never missed
@@ -887,7 +919,7 @@ export class Session {
     }
     // a control without a role of its own has no role a replay could check it by: its identity is not recorded
     for (const it of [...items, ...(screen?.items ?? [])]) if (it.ref && it.hint) this.hints.set(it.ref, { hint: it.hint, code: it.code, frame: it.frame, gen: this.docGen, id: it.plain ? undefined : identityOf(it.line), ...(it.dup ? { dup: it.dup } : {}) });
-    return { items, truncated, url: res.url, title: res.title, page: res.page, texts, top, screen, pics: res.pics, fate: res.fate, main: res.items.length, rootProblem: undefined as 'missing' | 'invalid' | undefined };
+    return { items, truncated, url: res.url, title: res.title, page: res.page, texts, repeats: res.repeats, top, screen, pics: res.pics, fate: res.fate, main: res.items.length, rootProblem: undefined as 'missing' | 'invalid' | undefined };
   }
 
   /** Whether a frame's element was in the page at the previous marked listing (1) or not (0); undefined: not known. */
@@ -989,7 +1021,7 @@ export class Session {
   /** Lines given to the agent in this session, without their refs. A new page folds them (renderFolded). */
   private shownLines = new Set<string>();
   /** What the page said at the end of the previous result. */
-  private lastTexts?: { url: string; lines: Set<string> };
+  private lastTexts?: { url: string; lines: Set<string>; order: string[]; counts?: Map<string, number> };
   /**
    * Every text line a page of this session has said, with the page that said it (its address without query and hash;
    * '*' once two pages did): what a new page repeats (header, sidebar, footer) is not news.
@@ -997,6 +1029,8 @@ export class Session {
   private textSeen = new Map<string, string>();
   /** The address each page (without query and hash) was last given at: the same page with another query is another view of it. */
   private viewOf = new Map<string, string>();
+  /** Per path: the name of every link and button its last listing gave, with that role (textFacts). */
+  private ctlOf = new Map<string, Map<string, string>>();
 
   /** the fold line has said once in this session what it means (renderFolded) */
   private foldExplained = false;
@@ -1085,7 +1119,7 @@ export class Session {
    * or the next page of a list makes it) is asked for to read what it lists now: its rows were mostly said before, in
    * another order or on another page of the list, so there only what other pages of the site say as well is left out.
    */
-  textFacts(url: string, texts: string[]): { same: boolean; first?: boolean; view?: boolean; lines: string[] } | undefined {
+  textFacts(url: string, texts: string[], listed?: { items: SnapItem[]; truncated: boolean; repeats?: Array<[string, number]> }): { same: boolean; first?: boolean; view?: boolean; lines: string[]; was?: Map<string, string>; times?: Map<string, string>; order?: true } | undefined {
     const page = url.split('#')[0];
     const path = page.split('?')[0];
     const prev = this.lastTexts;
@@ -1097,17 +1131,57 @@ export class Session {
       const at = this.textSeen.get(t);
       return at === undefined || (view && at === path);
     });
-    this.lastTexts = { url: page, lines: new Set(texts) };
+    // How often a text stands (snapshot.ts, repeats), and in which order the texts stand. A text is one line however
+    // often the page says it, so two rows that say the same read as one: a line that stands more than once says how
+    // often ("…" (×2)). While the page is the same, a text that stood before and stands more or less often now is said
+    // with both counts, and when nothing else changed but the order of the texts, the part that moved is given in its
+    // new order (`order`). Counted facts of two listings: whether equal rows are a duplicate, or the order is the
+    // right one, is for the reader. Only with a listing to count from (`listed`).
+    const counts = listed ? new Map((listed.repeats ?? []).filter((r) => Array.isArray(r) && typeof r[0] === 'string' && Number.isFinite(r[1]))) : undefined;
+    let lines = fresh; let times: Map<string, string> | undefined; let moved = false;
+    if (counts) {
+      for (const t of fresh) { const n = counts.get(t); if (n) (times ??= new Map()).set(t, `×${n}`); }
+      if (same && prev?.counts) {
+        const changed = texts.filter((t) => prev.lines.has(t) && (counts.get(t) ?? 1) !== (prev.counts!.get(t) ?? 1));
+        for (const t of changed) (times ??= new Map()).set(t, `×${counts.get(t) ?? 1}, was ×${prev.counts.get(t) ?? 1}`);
+        if (changed.length) lines = [...fresh, ...changed];
+        else if (!fresh.length && texts.length === prev.order.length) {
+          let i = 0; while (i < texts.length && texts[i] === prev.order[i]) i++;
+          let j = texts.length - 1; while (j > i && texts[j] === prev.order[j]) j--;
+          if (i < texts.length) { lines = texts.slice(i, j + 1); moved = true; }
+        }
+      }
+    }
+    this.lastTexts = { url: page, lines: new Set(texts), order: texts, ...(counts ? { counts } : {}) };
     if (this.textSeen.size > 20_000) this.textSeen.clear();
     for (const t of texts) { const at = this.textSeen.get(t); if (at !== path) this.textSeen.set(t, at === undefined ? path : '*'); }
     if (this.viewOf.size > 2_000) this.viewOf.clear();
     this.viewOf.set(path, page);
-    return fresh.length ? { same, ...(prev ? {} : { first: true }), ...(view ? { view } : {}), lines: fresh } : undefined;
+    // `was` of the answer: a text that is exactly the name the last listing of this path gave a link or a button, while this
+    // listing gives no control of that name: the "next page" of a list on its last page, written as a plain word.
+    // Two facts fastqa holds, and no verdict on the page. Only when this listing is whole: past a cut, what is a
+    // control now is not known. Nothing is read from the word itself, its language or a class name.
+    let once: Map<string, string> | undefined;
+    if (listed) {
+      const before = this.ctlOf.get(path);
+      const all = new Set<string>(); const now = new Map<string, string>();
+      for (const it of listed.items) {
+        const id = identityOf(it.line);
+        if (!id?.name) continue;
+        all.add(id.name);
+        if ((id.role === 'link' || id.role === 'button') && now.size < 400 && !now.has(id.name)) now.set(id.name, id.role);
+      }
+      if (before && !listed.truncated) for (const t of fresh) { const role = before.get(t); if (role && !all.has(t)) (once ??= new Map()).set(t, role); }
+      if (this.ctlOf.size > 2_000) this.ctlOf.clear();
+      if (listed.truncated) this.ctlOf.delete(path); else this.ctlOf.set(path, now);
+    }
+    return lines.length ? { same, ...(prev ? {} : { first: true }), ...(view ? { view } : {}), lines, ...(once ? { was: once } : {}), ...(times ? { times } : {}), ...(moved ? { order: true as const } : {}) } : undefined;
   }
 
   /** A closed session forgets what it showed: the next open starts a new history. */
   private forgetShown() {
-    this.shownLines.clear(); this.textSeen.clear(); this.viewOf.clear(); this.lastTexts = undefined;
+    this.shownLines.clear(); this.textSeen.clear(); this.viewOf.clear(); this.ctlOf.clear(); this.lastTexts = undefined;
+    this.hintDoc = undefined; this.hintKeys = undefined; this.hintCame.clear();
     this.foldExplained = false; this.saidOnce.clear();
     if (this.obs) { this.obs.quality.cleanExplained = false; this.obs.quality.earlierSaid = undefined; }
   }

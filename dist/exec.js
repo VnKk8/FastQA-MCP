@@ -7,7 +7,7 @@ import { INTERACTIVE, NAVIGATES } from './correlation/actions.js';
 import { framesStart, framesRead, framesLine } from './frames.js';
 import { PROBED, failed, deadClick, deadSubmit, formSent, silentFailures, stuckLoading, toldOf } from './quality/effects.js';
 import { mergeProbes, EMPTY_SRC } from './probe.js';
-import { effectLine, eventText, FACT } from './facts.js';
+import { effectLine, eventText, tiedOf, FACT } from './facts.js';
 import { keptLine, emptied } from './kept.js';
 import { sentIdeas } from './forms.js';
 /** How long after its action a suspected silent failure or dead click is watched before it is judged (only then). */
@@ -284,6 +284,7 @@ export async function runBatch(session, steps, o) {
         obs.actions.endBatch(batch, ok);
     }
     let text = lines;
+    const ties = [];
     if (o.facts) {
         // FQA-19: the effects judged above are reused when nothing new was observed since (no new window, event or request);
         // otherwise judged again, so a late request or message still shows in the facts
@@ -299,6 +300,8 @@ export async function runBatch(session, steps, o) {
             const beside = ps.flatMap((p) => [...p.messages, ...(p.toned ?? [])].map((m) => m.field).filter((f) => !!f));
             return { said: ps.flatMap((p) => [...p.messages.map((m) => m.text), ...p.texts, ...(p.toned ?? []).map((t) => t.text), ...p.invalid.map((x) => x.message)]), invalid: ps.flatMap((p) => p.invalid.map((x) => x.name)), marked: beside.length ? new Set([...marked, ...beside]) : marked };
         };
+        // where the next step's lines begin in the text: its ties are named by its last line
+        let at = earlier.length ? 1 : 0;
         text = [
             ...(earlier.length ? [`${FACT}before this batch: ${earlier.map(eventText).join(' · ')}`] : []),
             ...lines.flatMap((l, i) => {
@@ -322,11 +325,52 @@ export async function runBatch(session, steps, o) {
                         lost = lostLine(windows, i, (t) => session.redactor.text(t));
                     }
                     catch { /* probe data the page tampered with */ }
-                return [l, ...(facts[i] ?? []), ...(eff ? [eff] : []), ...(own ? [own] : []), ...(lost ? [lost] : [])];
+                const mine = [l, ...(facts[i] ?? []), ...(eff ? [eff] : []), ...(own ? [own] : []), ...(lost ? [lost] : [])];
+                at += mine.length;
+                if (e && !NAVIGATES.test(e.action.do))
+                    try {
+                        const ctl = sub ? controlOf(sub.lines) : undefined;
+                        const said = tiedOf(e, ctl ? (label, t) => ctl(label) && (session.hintSaid(label, t), true) : undefined);
+                        if (said.length)
+                            ties.push({ after: at - 1, said });
+                    }
+                    catch { /* probe data the page tampered with: no ties */ }
+                return mine;
             }),
         ];
     }
-    return { ok, lines, text, events: [earlier, ...events], failedAt, ms: Date.now() - t0, batchId: batch.batchId, steps: steps.length, assertions, requestsBefore, ...(cancelled ? { cancelled } : {}), ...(softFailed ? { softFailed } : {}) };
+    return { ok, lines, text, events: [earlier, ...events], failedAt, ms: Date.now() - t0, batchId: batch.batchId, steps: steps.length, assertions, requestsBefore, ...(cancelled ? { cancelled } : {}), ...(softFailed ? { softFailed } : {}), ...(ties.length ? { ties } : {}) };
+}
+/**
+ * Whether a label the probe read is the name of a control in a listing (the page a form was sent from). The listing
+ * cuts a long name, the probe cuts a long label: one that is the beginning of the other counts.
+ */
+function controlOf(lines) {
+    const norm = (s) => s.replace(/\s+/g, ' ').trim();
+    const names = new Set();
+    for (const l of lines) {
+        const m = /^\s*e\d+ \S+ "((?:[^"\\]|\\.)*)"/.exec(l);
+        if (m)
+            try {
+                names.add(norm(JSON.parse(`"${m[1]}"`)));
+            }
+            catch { /* not a name */ }
+    }
+    const cut = (s) => (s.endsWith('…') ? s.slice(0, -1) : undefined);
+    return (label) => {
+        const want = norm(label);
+        if (!want)
+            return false;
+        if (names.has(want))
+            return true;
+        const w = cut(want);
+        for (const n of names) {
+            const c = cut(n);
+            if ((c !== undefined && c.length >= 12 && want.startsWith(c)) || (w !== undefined && w.length >= 12 && n.startsWith(w)))
+                return true;
+        }
+        return false;
+    };
 }
 /** Nothing a person would notice happened in the window: no DOM change, new text, message, validation, form state or scroll. */
 const quiet = (p) => !p.mutations && !p.texts.length && !p.messages.length && !p.invalid.length && !p.marked && !p.changed && !p.scrolled;
