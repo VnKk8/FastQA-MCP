@@ -93,7 +93,8 @@ export function effectLine(e: ActionEffects, own: SessionEvent[], gone: Set<stri
  * An error message that the page ties to one field: its words, the field's ref when it had one as the message was read
  * ('' on a page just loaded) and the id the next listing gives back on the field's line (SnapItem.tie).
  */
-export interface Tied { text: string; ref: string; id: string }
+/** `described`: not a recognized error message but what aria-describedby names on a field the page marks invalid (it may be help text). */
+export interface Tied { text: string; ref: string; id: string; described?: true }
 
 /**
  * The error messages an action brought that the page ties to one field: from its own window and the gap after it, each
@@ -111,8 +112,18 @@ export function tiedOf(e: ActionEffects): Tied[] {
       if (!text || seen.has(key) || out.length >= 12) continue;
       seen.add(key); out.push({ text, ref: m.field, id: m.fieldId });
     }
+    // what a field marked invalid points to (ProbeData.described): aria-errormessage is its error message, aria-describedby a description
+    for (const d of Array.isArray(p.described) ? p.described : []) {
+      if (!d || typeof d.fieldId !== 'string' || !d.fieldId || typeof d.field !== 'string') continue;
+      const text = clip(String(d.text ?? ''), 80);
+      const key = `${d.fieldId}|${text}`;
+      if (!text || seen.has(key) || out.length >= 12) continue;
+      seen.add(key); out.push({ text, ref: d.field, id: d.fieldId, ...(d.by === 'errormessage' ? {} : { described: true as const }) });
+    }
   }
-  return out;
+  // a field that has its error message does not get its help text beside it
+  const firm = new Set(out.filter((x) => !x.described).map((x) => x.id));
+  return out.filter((x) => !x.described || !firm.has(x.id));
 }
 
 /**
@@ -124,6 +135,7 @@ export function tiedOf(e: ActionEffects): Tied[] {
 export function tieLine(said: Tied[], name: (t: Tied) => string | undefined, redact: (t: string) => string = (t) => t, max = 4): string | undefined {
   const by = new Map<string, string[]>();
   for (const t of said) {
+    if (t.described) continue;
     const n = name(t);
     if (!n) continue;
     const fields = by.get(t.text) ?? [];
@@ -133,6 +145,26 @@ export function tieLine(said: Tied[], name: (t: Tied) => string | undefined, red
   if (!by.size) return undefined;
   const parts = [...by].slice(0, max).map(([text, fields]) => `${q(redact(text))} for ${fields.join(', ')}`);
   return `${FACT}the page gives ${parts.join(' · ')}${by.size > max ? ` (+${by.size - max} more)` : ''}`;
+}
+
+/**
+ * One line for what fields the page marks invalid point to with aria-describedby: 'the page marks "E-mail" invalid,
+ * described by "Enter a valid address."'. The page's words for that field: the reason it was refused or the field's help
+ * text, and the line does not say which. A field that cannot be named is left out, as in tieLine.
+ */
+export function describedLine(said: Tied[], name: (t: Tied) => string | undefined, redact: (t: string) => string = (t) => t, max = 4): string | undefined {
+  const by = new Map<string, string[]>();
+  for (const t of said) {
+    if (!t.described) continue;
+    const n = name(t);
+    if (!n) continue;
+    const texts = by.get(n) ?? []; const said1 = q(redact(t.text));
+    if (!texts.includes(said1)) texts.push(said1);
+    by.set(n, texts);
+  }
+  if (!by.size) return undefined;
+  const parts = [...by].slice(0, max).map(([n, texts]) => `${n} invalid, described by ${texts.join(' and ')}`);
+  return `${FACT}the page marks ${parts.join(' · ')}${by.size > max ? ` (+${by.size - max} more)` : ''}`;
 }
 
 /** Snapshot elements whose name is close to a target that matched nothing: "button \"Login\" e12". */

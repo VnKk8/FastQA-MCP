@@ -2,7 +2,7 @@
 // Run with: node --test bench/unit-facts.mjs   (after npm run build)
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { closest, pageLine, reasonOf, effectLine, eventText } from '../dist/facts.js';
+import { closest, pageLine, reasonOf, effectLine, eventText, tiedOf, tieLine, describedLine, FACT } from '../dist/facts.js';
 import { deadClick, deadClickSent, duplicates, feedback, silentFailures } from '../dist/quality/effects.js';
 
 const snap = ['url: x', 'h1 "Welcome"', 'e12 button "Login"', 'e13 link "Sign in with email"', 'e14 button "Help"', 'e15 textbox "Email" [required] type:email', '  e16 button "Log out"'];
@@ -195,4 +195,45 @@ test('coast line: a touch swipe that moved the page clearly farther than the fin
   assert.equal(coastLine({ ...g, wantMs: 600 }, page(0, 1155), true), 'the page moved 1155px for the finger\'s 332px: it went on after the finger lifted', 'already slow: no advice');
   assert.equal(coastLine({ ...g, dir: 'left', axis: 'x' }, [{ name: '"Photo strip"', x: [0, 900] }], true), '"Photo strip" moved 900px for the finger\'s 332px: it went on after the finger lifted; "left 332 in 600ms" drags about as far as the finger');
   assert.equal(coastLine(g, [{ name: '"Photo strip"', x: [0, 900] }], true), undefined, 'nothing moved along the swipe');
+});
+
+// What a field marked invalid points to (ProbeData.described). The record comes from the page: untrusted data.
+const fx = (probe, gap) => ({ probe: { messages: [], texts: [], invalid: [], ...probe }, ...(gap ? { gap: { messages: [], texts: [], invalid: [], ...gap } } : {}) });
+const named = (names) => (t) => (names[t.id] ? `"${names[t.id]}"` : undefined);
+
+test('described: what aria-errormessage names is the field\'s error message, what aria-describedby names a description', () => {
+  const said = tiedOf(fx({ described: [{ text: 'Wrong check digit.', by: 'errormessage', field: 'e3', fieldId: '0:f1' }, { text: 'Digits only.', by: 'describedby', field: 'e4', fieldId: '0:f2' }] }));
+  assert.deepEqual(said, [{ text: 'Wrong check digit.', ref: 'e3', id: '0:f1' }, { text: 'Digits only.', ref: 'e4', id: '0:f2', described: true }]);
+  const name = named({ '0:f1': 'Account', '0:f2': 'Phone' });
+  assert.equal(tieLine(said, name), `${FACT}the page gives "Wrong check digit." for "Account"`);
+  assert.equal(describedLine(said, name), `${FACT}the page marks "Phone" invalid, described by "Digits only."`);
+});
+
+test('described: a field that has its error message does not get its description beside it, in either window', () => {
+  const said = tiedOf(fx({ described: [{ text: 'At least 8 characters.', by: 'describedby', field: 'e3', fieldId: '0:f1' }] }, { messages: [{ id: 1, kind: 'alert', text: 'Too short.', tone: 'error', by: 'class', field: 'e3', fieldId: '0:f1' }] }));
+  assert.deepEqual(said, [{ text: 'Too short.', ref: 'e3', id: '0:f1' }]);
+  assert.equal(describedLine(said, named({ '0:f1': 'Passphrase' })), undefined);
+});
+
+test('described: two texts of one field are said together, the same text once, a field without a name not at all', () => {
+  const d = (text, n) => ({ text, by: 'describedby', field: `e${n}`, fieldId: `0:f${n}` });
+  const said = tiedOf(fx({ described: [d('Hint.', 1), d('Too long.', 1), d('Hint.', 1), d('Lost.', 9)] }, { described: [d('Too long.', 1)] }));
+  assert.equal(describedLine(said, named({ '0:f1': 'Name' })), `${FACT}the page marks "Name" invalid, described by "Hint." and "Too long."`);
+  assert.equal(describedLine(said, () => undefined), undefined);
+});
+
+test('described: more fields than the line holds are counted, and the words go through the redactor', () => {
+  const said = tiedOf(fx({ described: Array.from({ length: 6 }, (_, i) => ({ text: `Bad value ${i}.`, by: 'describedby', field: `e${i}`, fieldId: `0:f${i}` })) }));
+  const line = describedLine(said, (t) => `"F${t.id.slice(3)}"`, (t) => t.replace('Bad', '•••'));
+  assert.match(line, /^\s*↳ the page marks "F0" invalid, described by "••• value 0\." · "F1" invalid/);
+  assert.match(line, / · "F3" invalid, described by "••• value 3\." \(\+2 more\)$/);
+});
+
+test('described: a record the page tampered with says nothing and breaks nothing', () => {
+  for (const described of [null, 'x', 7, {}, [null, 3, 'x', {}, { text: 'A', by: 'describedby', field: 'e1' }, { text: 'A', by: 'describedby', field: 3, fieldId: '0:f1' }, { text: 'A', by: 'describedby', field: 'e1', fieldId: 9 }, { text: '', by: 'describedby', field: 'e1', fieldId: '0:f1' }]]) {
+    assert.deepEqual(tiedOf(fx({ described })), [], JSON.stringify(described));
+  }
+  const long = tiedOf(fx({ described: [{ text: 'x'.repeat(500), by: 'describedby', field: 'e1', fieldId: '0:f1' }] }));
+  assert.ok(long[0].text.length <= 81, String(long[0].text.length));
+  assert.equal(tiedOf(fx({ described: Array.from({ length: 40 }, (_, i) => ({ text: `T${i}`, by: 'describedby', field: 'e1', fieldId: `0:f${i}` })) })).length, 12);
 });

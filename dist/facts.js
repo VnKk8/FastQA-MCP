@@ -116,8 +116,21 @@ export function tiedOf(e) {
             seen.add(key);
             out.push({ text, ref: m.field, id: m.fieldId });
         }
+        // what a field marked invalid points to (ProbeData.described): aria-errormessage is its error message, aria-describedby a description
+        for (const d of Array.isArray(p.described) ? p.described : []) {
+            if (!d || typeof d.fieldId !== 'string' || !d.fieldId || typeof d.field !== 'string')
+                continue;
+            const text = clip(String(d.text ?? ''), 80);
+            const key = `${d.fieldId}|${text}`;
+            if (!text || seen.has(key) || out.length >= 12)
+                continue;
+            seen.add(key);
+            out.push({ text, ref: d.field, id: d.fieldId, ...(d.by === 'errormessage' ? {} : { described: true }) });
+        }
     }
-    return out;
+    // a field that has its error message does not get its help text beside it
+    const firm = new Set(out.filter((x) => !x.described).map((x) => x.id));
+    return out.filter((x) => !x.described || !firm.has(x.id));
 }
 /**
  * One line for them: 'the page gives "Enter a valid e-mail address." for "Full name"'. What the page showed and where,
@@ -128,6 +141,8 @@ export function tiedOf(e) {
 export function tieLine(said, name, redact = (t) => t, max = 4) {
     const by = new Map();
     for (const t of said) {
+        if (t.described)
+            continue;
         const n = name(t);
         if (!n)
             continue;
@@ -140,6 +155,30 @@ export function tieLine(said, name, redact = (t) => t, max = 4) {
         return undefined;
     const parts = [...by].slice(0, max).map(([text, fields]) => `${q(redact(text))} for ${fields.join(', ')}`);
     return `${FACT}the page gives ${parts.join(' · ')}${by.size > max ? ` (+${by.size - max} more)` : ''}`;
+}
+/**
+ * One line for what fields the page marks invalid point to with aria-describedby: 'the page marks "E-mail" invalid,
+ * described by "Enter a valid address."'. The page's words for that field: the reason it was refused or the field's help
+ * text, and the line does not say which. A field that cannot be named is left out, as in tieLine.
+ */
+export function describedLine(said, name, redact = (t) => t, max = 4) {
+    const by = new Map();
+    for (const t of said) {
+        if (!t.described)
+            continue;
+        const n = name(t);
+        if (!n)
+            continue;
+        const texts = by.get(n) ?? [];
+        const said1 = q(redact(t.text));
+        if (!texts.includes(said1))
+            texts.push(said1);
+        by.set(n, texts);
+    }
+    if (!by.size)
+        return undefined;
+    const parts = [...by].slice(0, max).map(([n, texts]) => `${n} invalid, described by ${texts.join(' and ')}`);
+    return `${FACT}the page marks ${parts.join(' · ')}${by.size > max ? ` (+${by.size - max} more)` : ''}`;
 }
 /** Snapshot elements whose name is close to a target that matched nothing: "button \"Login\" e12". */
 export function closest(target, lines, max = 3) {

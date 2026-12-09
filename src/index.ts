@@ -24,7 +24,7 @@ import path from 'node:path';
 
 import { VERSION } from './version.js';
 import { COOKIE_CHOICES, type CookieChoice } from './cookies.js';
-import { closest, pageLine, eventText, tieLine, FACT, type Tied } from './facts.js';
+import { closest, pageLine, eventText, tieLine, describedLine, FACT, type Tied } from './facts.js';
 import { AGENT_GUIDE } from './guide.js';
 import { Plan, noPlan } from './plan.js';
 import { formIdeas, renderFormIdeas, ideaExamples } from './forms.js';
@@ -423,6 +423,9 @@ server.registerTool('act', {
       return JSON.stringify(id.name) + (here && (named.get(id.name) ?? 0) > 1 ? ` (${here.ref})` : '');
     };
     for (const g of [...b.ties].reverse()) {
+      // what a field marked invalid is described by (aria-describedby), under the messages that are known as errors
+      const more = describedLine(g.said, nameOf, (t) => session.redactor.text(t));
+      if (more) shown.splice(g.after + 1, 0, more);
       const line = tieLine(g.said, nameOf, (t) => session.redactor.text(t));
       if (line) shown.splice(g.after + 1, 0, line);
     }

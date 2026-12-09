@@ -282,11 +282,13 @@ export function probeInit() {
      * for it when it is one field. Not for a group (a fieldset that names the message, radios or checkboxes of one name):
      * the message is then about all of them, and the first one's name would say otherwise.
      */
-    const fieldAt = (el) => {
+    const fieldAt = (el, got) => {
         const why = {};
         const c = fieldOf(el, why);
         if (!c)
             return undefined;
+        if (got)
+            got.el = c;
         const field = c.getAttribute('data-fq') ?? '';
         if (why.group || several.has(c) || c.type === 'radio')
             return { field };
@@ -296,6 +298,104 @@ export function probeInit() {
             fieldIds.set(c, id);
         }
         return { field, fieldId: id };
+    };
+    /**
+     * What an action brought since the last drain: `came` the elements that were added, revealed or got new text, `held`
+     * the parent of each (a message whose inner element changed). An element is fresh when it or a box around it came,
+     * or when it holds what came: not when a neighbour in the same box did.
+     */
+    let came = new WeakSet();
+    let held = new WeakSet();
+    const freshen = (el) => { if (!el)
+        return; came.add(el); if (el.parentElement)
+        held.add(el.parentElement); };
+    const isFresh = (el) => { if (held.has(el))
+        return true; for (let x = el, i = 0; x && i < 3; x = x.parentElement, i++)
+        if (came.has(x))
+            return true; return false; };
+    /** the descriptions said for fields marked invalid, as they stood at the last drain: each is said once */
+    let describedBefore = new Map();
+    /**
+     * See ProbeData.described. `tied`: the elements a recognized error message was told with a field for in this drain,
+     * `tiedFields` those fields: what they said is not said again, and a field with its message does not get its hint too.
+     * Where some of a field's descriptions came with this window and others stood before it, only the new ones are said.
+     */
+    const describedNow = (tied, tiedFields) => {
+        const out = [];
+        const now = new Map();
+        const inv = document.querySelectorAll('[aria-invalid="true"]');
+        // how many elements point to each id, counted once a drain and only when a field marked invalid points somewhere;
+        // null on a page with more pointing elements than are counted: nothing is said there, as sharing cannot be ruled out
+        let refs;
+        const pointers = () => {
+            if (refs !== undefined)
+                return refs;
+            const all = document.querySelectorAll('[aria-describedby],[aria-errormessage]');
+            if (all.length > 600)
+                return (refs = null);
+            const m = new Map();
+            for (let i = 0; i < all.length; i++) {
+                const own = new Set(`${all[i].getAttribute('aria-describedby') ?? ''} ${all[i].getAttribute('aria-errormessage') ?? ''}`.split(/\s+/));
+                for (const id of own)
+                    if (id)
+                        m.set(id, (m.get(id) ?? 0) + 1);
+            }
+            return (refs = m);
+        };
+        for (let i = 0; i < inv.length && i < 30; i++) {
+            const c = inv[i];
+            if (!c.matches(FIELD) || c.type === 'radio' || (c.type === 'checkbox' && c.name && document.getElementsByName(c.name).length > 1))
+                continue;
+            if (!shown(c) && !Array.from((c.labels ?? [])).some((l) => shown(l)))
+                continue;
+            const mine = [];
+            for (const by of ['errormessage', 'describedby']) {
+                const idrefs = String(c.getAttribute(`aria-${by}`) ?? '').split(/\s+/).filter(Boolean).slice(0, 4);
+                for (const id of idrefs) {
+                    let d;
+                    const p = pointers();
+                    if (!p) {
+                        describedBefore = new Map();
+                        return [];
+                    }
+                    // a text more than one element points to, no such element, or an id two elements share: whose it is, is not known
+                    if (p.get(id) !== 1)
+                        continue;
+                    try {
+                        const same = document.querySelectorAll(`#${CSS.escape(id)}`);
+                        if (same.length !== 1)
+                            continue;
+                        d = same[0];
+                    }
+                    catch {
+                        continue; /* an id no selector can name */
+                    }
+                    if (d === c || d.contains(c) || d.querySelector(FIELD) || !shown(d) || mine.some((m) => m.el === d))
+                        continue;
+                    const text = textOf(d);
+                    if (!/\p{L}{2}/u.test(text))
+                        continue;
+                    now.set(d, text);
+                    if (describedBefore.get(d) === text || tied.some((x) => x === d || x.contains(d) || d.contains(x)))
+                        continue;
+                    mine.push({ el: d, text, by });
+                }
+            }
+            if (!mine.length || tiedFields.has(c))
+                continue;
+            const arrived = mine.filter((m) => isFresh(m.el));
+            const say = (arrived.length && arrived.length < mine.length ? arrived : mine).slice(0, 2);
+            let id = fieldIds.get(c);
+            if (!id) {
+                id = `${frame}:f${++seq}`;
+                fieldIds.set(c, id);
+            }
+            for (const m of say)
+                if (out.length < 12)
+                    out.push({ text: m.text, by: m.by, field: c.getAttribute('data-fq') ?? '', fieldId: id });
+        }
+        describedBefore = now;
+        return out;
     };
     const ids = new WeakMap();
     const idOf = (el) => { let id = ids.get(el); if (!id) {
@@ -352,6 +452,7 @@ export function probeInit() {
                 if (/^(class|style|hidden|open|aria-hidden)$/.test(r.attributeName || '') && el.textContent?.trim()) {
                     budget--;
                     if (shown(el)) {
+                        freshen(el);
                         addText(clip(el.textContent, 60));
                         if (el.matches?.(MSG))
                             noteMessage(el);
@@ -365,6 +466,7 @@ export function probeInit() {
                 const el = (n.nodeType === 1 ? n : n.parentElement);
                 if (!el || SKIP.test(el.tagName))
                     continue;
+                freshen(el);
                 // inserted text counts even before it is visible: a toast that fades in from opacity 0 is still shown
                 addText(clip(n.textContent || '', 60));
                 const msg = el.closest?.(MSG);
@@ -514,6 +616,13 @@ export function probeInit() {
                     gone.push(id);
             }
             const noteEls = new Set();
+            const tied = [];
+            const tiedFields = new Set();
+            const tie = (el) => { const got = {}; const at = fieldAt(el, got); if (at?.fieldId) {
+                tied.push(el);
+                if (got.el)
+                    tiedFields.add(got.el);
+            } return at; };
             const n = document.querySelectorAll(NOTE);
             for (let i = 0; i < n.length && noteEls.size < 100; i++) {
                 const el = n[i];
@@ -543,7 +652,7 @@ export function probeInit() {
                 const { tone, by } = toneOf(el, text);
                 if (!tone || win.toned.length >= 6)
                     continue;
-                const at = tone === 'error' ? fieldAt(el) : undefined;
+                const at = tone === 'error' ? tie(el) : undefined;
                 win.toned.push(at ? { tone, text, by, ...at } : { tone, text, by });
             }
             notes = noteEls;
@@ -583,15 +692,24 @@ export function probeInit() {
                 if (++sent.reads >= 3)
                     sent = undefined; // its own window, the gap after it and one late look: then it is history
             }
+            const messages = Array.from(win.messages, ([id, m]) => {
+                if (!m.tone)
+                    return { id, kind: m.kind, text: m.text };
+                const at = m.tone === 'error' ? tie(m.el) : undefined;
+                return { id, kind: m.kind, text: m.text, tone: m.tone, by: m.by, ...(at ?? {}) };
+            });
+            let described;
+            try {
+                described = describedNow(tied, tiedFields);
+            }
+            catch { /* a page that broke what this reads: nothing is said */ }
+            came = new WeakSet();
+            held = new WeakSet();
             const out = {
                 mutations: win.mutations, texts: win.texts, invalid: win.invalid, marked: win.marked, click: win.click, scrolled: win.scrolled, images: win.images,
-                messages: Array.from(win.messages, ([id, m]) => {
-                    if (!m.tone)
-                        return { id, kind: m.kind, text: m.text };
-                    const at = m.tone === 'error' ? fieldAt(m.el) : undefined;
-                    return { id, kind: m.kind, text: m.text, tone: m.tone, by: m.by, ...(at ?? {}) };
-                }), gone, changed,
+                messages, gone, changed,
                 ...(win.toned.length ? { toned: win.toned } : {}),
+                ...(described?.length ? { described } : {}),
                 ...(busy.length ? { busy, busyWhat } : {}),
                 ...(busyShown.length ? { busyShown } : {}),
                 ...(form ? { form } : {}),
@@ -629,6 +747,7 @@ export function mergeProbes(parts) {
         scrolled: got.some((p) => p.scrolled),
         images: got.flatMap((p) => p.images),
         ...(got.some((p) => p.toned?.length) ? { toned: got.flatMap((p) => p.toned ?? []).slice(0, 6) } : {}),
+        ...(got.some((p) => p.described?.length) ? { described: got.flatMap((p) => p.described ?? []).slice(0, 12) } : {}),
         ...(got.some((p) => p.busy?.length) ? { busy: [...new Set(got.flatMap((p) => p.busy ?? []))].slice(0, 20), busyWhat: Object.assign({}, ...got.map((p) => p.busyWhat ?? {})) } : {}),
         ...(got.some((p) => p.busyShown?.length) ? { busyShown: [...new Set(got.flatMap((p) => p.busyShown ?? []))].slice(0, 300) } : {}),
         // the latest look at a submitted form is the one that counts
