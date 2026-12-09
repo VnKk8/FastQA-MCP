@@ -321,10 +321,11 @@ function listing(session: Session, snap: Parameters<typeof Session.render>[0] & 
  * counter, an inline message) is read from words in the same result instead of a screenshot or another snapshot.
  * Bounded: 8 lines and 600 characters for a change in place, 16 and 1000 for a new page (its totals and messages are
  * often far down, and all of it is still several times cheaper than a screenshot); the rest is counted. A text the
- * listing below already carries is not repeated.
+ * listing below already carries is not repeated. "on this page" is the page's text and not only what is new: the first
+ * page of a session, and another view of a page given before (Session.textFacts).
  * Page text is untrusted: every line is clipped, on one line and quoted.
  */
-function textLine(f: { same: boolean; first?: boolean; lines: string[] } | undefined, tail: string): string {
+function textLine(f: { same: boolean; first?: boolean; view?: boolean; lines: string[] } | undefined, tail: string): string {
   if (!f) return '';
   // one character in quotes is in many listings (a field's ="5"): such a value is said all the same
   const lines = f.lines.filter((x) => x.length < 2 || !tail.includes(JSON.stringify(x)));
@@ -337,7 +338,7 @@ function textLine(f: { same: boolean; first?: boolean; lines: string[] } | undef
   }
   if (!parts.length) return '';
   const more = lines.length - parts.length;
-  return `\n↳ text ${f.same ? 'now on the page' : f.first ? 'on this page' : 'new on this page'}: ${parts.join(' · ')}${more > 0 ? ` (+${more} more: snapshot {mode:"full"} lists all)` : ''}`;
+  return `\n↳ text ${f.same ? 'now on the page' : f.first || f.view ? 'on this page' : 'new on this page'}: ${parts.join(' · ')}${more > 0 ? ` (+${more} more: snapshot {mode:"full"} lists all)` : ''}`;
 }
 
 const StepSchema = z.object({
@@ -465,7 +466,13 @@ server.registerTool('act', {
   const busy = busyLine(session);
   if (stripHash(snap.url) !== stripHash(urlBefore)) {
     const ideas = snap.page?.forms ? formIdeas(lines) : undefined;
-    arrived = pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0, ideas ? ideaExamples(ideas, session.ideasSaid) : undefined) + await layoutLine(session);
+    const nIdeas = ideas ? ideas.ideas.length + ideas.omitted : 0;
+    const examples = ideas ? ideaExamples(ideas, session.ideasSaid) : undefined;
+    // the forms of a page the batch came back to (or of another view of it) were counted when it was first given: the
+    // same count is not news; new examples of test ideas, a bot check and a captcha always are
+    const p = snap.page;
+    const told = !!p && !p.botCheck && !p.captcha && session.repeats(`forms ${stripHash(snap.url).split('?')[0]} ${p.forms}/${p.fields}/${p.required}/${nIdeas}`) && !examples;
+    arrived = (told ? '' : pageLine(p, nIdeas, examples)) + await layoutLine(session);
   }
   // with motion "reduce": how a page the batch arrived at answers the setting (after the busy line: both come from the
   // same wait), or, once on a page seen before, what became of the elements a script was changing; nothing otherwise

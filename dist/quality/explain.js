@@ -27,8 +27,9 @@ export function explain(f, describe) {
                 ? { relation, impact: `the server failed ${call}; what it should have saved or sent may be missing (not verified)`, next: `check the resulting state (the record, message or email it should create) ${noResubmit}` }
                 : { relation, impact: `the server failed to deliver ${call}; the page may show incomplete or stale data (not verified)`, next: 'check in a snapshot whether the page shows complete data (a snapshot reads the page, not the server)' };
         case 'NET-4XX':
-            // a page the browser went to: there are no inputs to compare, and the lead is the link that led there
-            if (ep && f.actual?.endsWith(PAGE_ANSWER)) {
+            // a page the browser went to: there are no inputs to compare, and the lead is the link that led there. A form
+            // that was sent and refused is a page answer too, but one with inputs: it is explained as the refused call it is
+            if (ep && !write && f.actual?.endsWith(PAGE_ANSWER)) {
                 return { relation, impact: `the site has no page at ${ep.path ?? ep.route}, or refuses it (not verified why)`, next: 'if a link or button of the site led there, that link is the defect: note the page it is on. An address that was typed or guessed is none; for an intended negative test, give it an expect_request step' };
             }
             return { relation, impact: `the server refused ${call}; expected only in a negative test (not verified)`, next: `compare the inputs with what the endpoint accepts; if it was an intended negative test, give that test an expect_request step${write ? ', and do not send it again now to confirm' : ''}` };

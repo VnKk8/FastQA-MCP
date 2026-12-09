@@ -93,6 +93,8 @@ export class AmbiguousTargetError extends Error {}
 
 /** The match that was taken in place of the first one: its place among the matches, how many are in view, and the names. */
 /** i: -1 when none is in view. off: none is, and the first lies outside the page's edges: `i` is the first a person reaches by scrolling. */
+/** where a frame's element lies in the viewport, as Playwright measures it */
+export interface FrameBox { x: number; y: number; width: number; height: number }
 export interface InView { i: number; inView: number; name: string; first: string; off?: true; /** the first lies outside because it is fixed above or left of the screen */ offFixed?: true }
 
 /** The line a step gets when its target matched several elements and the one in view was taken, not the first. */
@@ -807,11 +809,11 @@ export class Session {
         into.push({ line: `${'  '.repeat(fr.chain.length - 1)}frame ${JSON.stringify(fr.label)} [${fr.chain[fr.chain.length - 1]}]`, ...t });
         for (const it of r.items) into.push({ ...it, line: indent + it.line, frame: fr.chain, ...t });
       };
-      for (const fr of await this.listFrames()) {
+      for (const fr of await this.listFrames({ box: !!screen })) {
         // the screen's listing: a frame on the screen, while there is room; one outside it is counted
         let mine = -1; let onScreen = false;
         if (screen) {
-          onScreen = await this.frameOnScreen(fr.frame);
+          onScreen = this.boxOnScreen(fr.box);
           if (onScreen) mine = cap - screen.items.length - 1;
           else screen.frames++;
         }
@@ -898,11 +900,8 @@ export class Session {
     } catch { return undefined; } finally { await el.dispose().catch(() => {}); }
   }
 
-  /** Whether a frame's element lies on the screen, at least in part. */
-  private async frameOnScreen(frame: Frame): Promise<boolean> {
-    const el = await frame.frameElement().catch(() => undefined);
-    const b = el ? await el.boundingBox().catch(() => null) : null;
-    await el?.dispose().catch(() => {});
+  /** Whether a frame's element lies on the screen, at least in part (its box as listFrames read it). */
+  private boxOnScreen(b?: FrameBox | null): boolean {
     const v = this.page?.viewportSize();
     return !!b && !!v && b.x + b.width > 0 && b.y + b.height > 0 && b.x < v.width && b.y < v.height;
   }
@@ -991,8 +990,25 @@ export class Session {
   private shownLines = new Set<string>();
   /** What the page said at the end of the previous result. */
   private lastTexts?: { url: string; lines: Set<string> };
-  /** Every text line a page of this session has said: what a new page repeats (header, sidebar, footer) is not news. */
-  private textSeen = new Set<string>();
+  /**
+   * Every text line a page of this session has said, with the page that said it (its address without query and hash;
+   * '*' once two pages did): what a new page repeats (header, sidebar, footer) is not news.
+   */
+  private textSeen = new Map<string, string>();
+  /** The address each page (without query and hash) was last given at: the same page with another query is another view of it. */
+  private viewOf = new Map<string, string>();
+
+  /** the fold line has said once in this session what it means (renderFolded) */
+  private foldExplained = false;
+  /** What was said once in this session and is not news the second time (the form count of a page gone back to). */
+  private saidOnce = new Set<string>();
+  /** True when this was said before in this session; remembers it otherwise. */
+  repeats(key: string): boolean {
+    if (this.saidOnce.has(key)) return true;
+    if (this.saidOnce.size > 2_000) this.saidOnce.clear();
+    this.saidOnce.add(key);
+    return false;
+  }
 
   /** Remembers lines the agent was given. Bounded: a very long session starts over instead of growing without end. */
   noteShown(lines: string[]) {
@@ -1018,7 +1034,10 @@ export class Session {
     this.noteShown(lines);
     if (n < FOLD_MIN) return Session.render(res, r) + (order.length ? '\norder changed since the previous listing of this page' : '');
     const fresh = [...lines.filter((_, i) => !known[i] && !moved(i)), ...gone.slice(0, 20).map((l) => '- ' + l), ...(gone.length > 20 ? [`- … ${gone.length - 20} more lines are gone`] : []), ...order];
-    return `url: ${r.pageUrl(res.url)}\ntitle: ${res.title}\n${fresh.length ? fresh.join('\n') + '\n' : ''}… ${n} lines as listed before in this session: target them by name; snapshot lists all`
+    // what a fold means and how to work with it is said with the first fold of a session, not with every one
+    const how = this.foldExplained ? '' : ' in this session: target them by name; snapshot lists all';
+    this.foldExplained = true;
+    return `url: ${r.pageUrl(res.url)}\ntitle: ${res.title}\n${fresh.length ? fresh.join('\n') + '\n' : ''}… ${n} lines as listed before${how}`
       + Session.cutLine(res);
   }
 
@@ -1062,43 +1081,77 @@ export class Session {
    * (so a value that returns to an earlier state is still news), and with every page of the session after a navigation
    * (so the header, sidebar and footer text is not). The first page of a session has nothing to be compared with: all
    * of its text is new to the agent (`first`), and an agent that cannot read a price there takes a screenshot for it.
+   * Another view of a page given before (`view`: the same address with another query, as a sort, a filter, a search
+   * or the next page of a list makes it) is asked for to read what it lists now: its rows were mostly said before, in
+   * another order or on another page of the list, so there only what other pages of the site say as well is left out.
    */
-  textFacts(url: string, texts: string[]): { same: boolean; first?: boolean; lines: string[] } | undefined {
+  textFacts(url: string, texts: string[]): { same: boolean; first?: boolean; view?: boolean; lines: string[] } | undefined {
     const page = url.split('#')[0];
+    const path = page.split('?')[0];
     const prev = this.lastTexts;
     const same = !!prev && prev.url === page;
-    const fresh = !prev ? texts : texts.filter((t) => (same ? !prev.lines.has(t) : !this.textSeen.has(t)));
+    const was = this.viewOf.get(path);
+    const view = !same && was !== undefined && was !== page;
+    const fresh = !prev ? texts : texts.filter((t) => {
+      if (same) return !prev.lines.has(t);
+      const at = this.textSeen.get(t);
+      return at === undefined || (view && at === path);
+    });
     this.lastTexts = { url: page, lines: new Set(texts) };
     if (this.textSeen.size > 20_000) this.textSeen.clear();
-    for (const t of texts) this.textSeen.add(t);
-    return fresh.length ? { same, ...(prev ? {} : { first: true }), lines: fresh } : undefined;
+    for (const t of texts) { const at = this.textSeen.get(t); if (at !== path) this.textSeen.set(t, at === undefined ? path : '*'); }
+    if (this.viewOf.size > 2_000) this.viewOf.clear();
+    this.viewOf.set(path, page);
+    return fresh.length ? { same, ...(prev ? {} : { first: true }), ...(view ? { view } : {}), lines: fresh } : undefined;
   }
 
   /** A closed session forgets what it showed: the next open starts a new history. */
   private forgetShown() {
-    this.shownLines.clear(); this.textSeen.clear(); this.lastTexts = undefined;
-    if (this.obs) this.obs.quality.cleanExplained = false;
+    this.shownLines.clear(); this.textSeen.clear(); this.viewOf.clear(); this.lastTexts = undefined;
+    this.foldExplained = false; this.saidOnce.clear();
+    if (this.obs) { this.obs.quality.cleanExplained = false; this.obs.quality.earlierSaid = undefined; }
   }
 
-  /** Visible child frames with their selector chain from the top page (nested frames supported). */
-  async listFrames(): Promise<Array<{ frame: Frame; chain: string[]; label: string }>> {
+  /**
+   * Visible child frames with their selector chain from the top page (nested frames supported). Each frame's own element
+   * is looked at once per listing, and all of them at the same time: a nested frame reads what its ancestors answered
+   * instead of asking again, and a page with many frames does not wait for them one after the other. `box`: where each
+   * frame's element lies as well (the screen's listing asks for it), read in the same look.
+   */
+  async listFrames(o: { box?: boolean } = {}): Promise<Array<{ frame: Frame; chain: string[]; label: string; box?: FrameBox | null }>> {
     const page = this.page!;
-    const out: Array<{ frame: Frame; chain: string[]; label: string }> = [];
-    for (const f of page.frames()) {
-      if (f === page.mainFrame() || f.isDetached()) continue;
-      const chain: string[] = []; let label = '';
-      let cur: Frame | null = f; let ok = true;
-      while (cur && cur.parentFrame()) {
-        const el = await cur.frameElement().catch(() => null);
-        if (!el || !(await el.isVisible().catch(() => false))) { ok = false; break; }
-        const info = await el.evaluate(iframeInfoInPage).catch(() => null);
-        if (!info) { ok = false; break; }
-        chain.unshift(info.sel); if (!label) label = info.label;
-        cur = cur.parentFrame();
+    const main = page.mainFrame();
+    const looked = new Map<Frame, Promise<{ sel: string; label: string; box?: FrameBox | null } | null>>();
+    const look = (f: Frame) => {
+      let p = looked.get(f);
+      if (!p) {
+        p = (async () => {
+          const el = await f.frameElement().catch(() => null);
+          if (!el) return null;
+          try {
+            const [visible, info, box] = await Promise.all([
+              el.isVisible().catch(() => false), el.evaluate(iframeInfoInPage).catch(() => null),
+              o.box ? el.boundingBox().catch(() => null) : undefined,
+            ]);
+            return visible && info ? { sel: info.sel, label: info.label, ...(o.box ? { box } : {}) } : null;
+          } finally { await el.dispose().catch(() => {}); }
+        })();
+        looked.set(f, p);
       }
-      if (ok && chain.length) out.push({ frame: f, chain, label });
-    }
-    return out.sort((x, y) => x.chain.length - y.chain.length);
+      return p;
+    };
+    const got = await Promise.all(page.frames().filter((f) => f !== main && !f.isDetached()).map(async (f) => {
+      const chain: string[] = []; let label = ''; let box: FrameBox | null | undefined;
+      for (let cur: Frame | null = f; cur && cur.parentFrame(); cur = cur.parentFrame()) {
+        const info = await look(cur);
+        if (!info) return undefined;
+        chain.unshift(info.sel);
+        if (!label) label = info.label;
+        if (cur === f) box = info.box;
+      }
+      return chain.length ? { frame: f, chain, label, ...(o.box ? { box } : {}) } : undefined;
+    }));
+    return got.filter((x): x is NonNullable<typeof x> => !!x).sort((x, y) => x.chain.length - y.chain.length);
   }
 
   /** Page or nested FrameLocator for a selector chain. */

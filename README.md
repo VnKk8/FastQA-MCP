@@ -22,7 +22,7 @@
 
 ---
 
-> **New in 1.0.14.** A value that did not hold is told from one written another way, in any language (`06/12` held as `12/06` is a change, `2:30 PM` for `14:30` is not) · a refusal in any language is told by where it stands · a message that a later step took away is said under the step that showed it · a failed call is named by the path it was sent to · measured on 28 public sites: [the same checks with 52–62% fewer tokens than Playwright MCP](#benchmark-the-same-bugs-found-for-less) · on 17 test cases: every bug caught at 28–42% lower cost. See the [changelog](CHANGELOG.md).
+> **New in 1.0.15.** No new tool, argument or setting: what FastQA already sees is said so that an agent can use it · a list the server sorted, filtered or paged says its rows again, so the new order and the rows a filter kept are read from the result · a form the server refused is explained as the refused call, not as a missing page · the fold explanation, a page's form count and the ids of open leads are said once · a step on a page with four to eight iframes takes 9–13% less time. Measured with 1.0.14 on 28 public sites: [the same checks with 52–62% fewer tokens than Playwright MCP](#benchmark-the-same-bugs-found-for-less) · on 17 test cases: every bug caught at 28–42% lower cost. See the [changelog](CHANGELOG.md).
 
 ## Why FastQA?
 

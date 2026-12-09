@@ -177,8 +177,14 @@ export function summarize(obs, o = {}) {
         tail.push(`${plural(odd, 'call')} asked for JSON and got text/html (not judged; evidence {view:"network"})`);
     // a quiet result is clean only in its own scope: leads shown earlier that are still open are said, never dropped
     const earlier = shown.length ? { count: 0, top: [] } : { count: open.length, top: topTwo(open) };
-    if (earlier.count)
-        tail.unshift(`${plural(earlier.count, 'earlier candidate')} still open (${earlier.top.map((f) => `${f.id} ${f.severity.toUpperCase()}`).join(', ')}${earlier.count > 2 ? `, +${earlier.count - 2}` : ''})`);
+    if (earlier.count) {
+        // which ones: said when it is not what the previous quiet result of the session said; the count is said every time
+        const which = `${earlier.top.map((f) => `${f.id} ${f.severity.toUpperCase()}`).join(', ')}${earlier.count > 2 ? `, +${earlier.count - 2}` : ''}`;
+        const known = !o.final && q.earlierSaid === which;
+        if (!o.final)
+            q.earlierSaid = which;
+        tail.unshift(`${plural(earlier.count, 'earlier candidate')} still open${known ? '' : ` (${which})`}`);
+    }
     const lines = [];
     // the session clock ends the QA line of an act result (" · session time 4m36s"): the agent cannot read a clock of its own
     const asserted = assertionNote(o.assertions) + (o.clock ?? '');
