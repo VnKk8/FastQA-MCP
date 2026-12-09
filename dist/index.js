@@ -318,8 +318,9 @@ function listing(session, snap, fold, same) {
  * "↳ text now on the page: …": what the page says after the batch that it did not say before, so an outcome (a total, a
  * counter, an inline message) is read from words in the same result instead of a screenshot or another snapshot.
  * Bounded: 8 lines and 600 characters for a change in place, 16 and 1000 for a new page (its totals and messages are
- * often far down, and all of it is still several times cheaper than a screenshot); the rest is counted. A text the
- * listing below already carries is not repeated. "on this page" is the page's text and not only what is new: the first
+ * often far down, and all of it is still several times cheaper than a screenshot), 24 and the same 1000 for another view
+ * of a page given before (a list read again: the titles of its cards are said there, snapshot.ts, and do not push out
+ * what was said before them); the rest is counted. A text the listing below already carries is not repeated. "on this page" is the page's text and not only what is new: the first
  * page of a session, and another view of a page given before (Session.textFacts).
  * Page text is untrusted: every line is clipped, on one line and quoted.
  */
@@ -330,7 +331,7 @@ function textLine(f, tail) {
     const lines = f.lines.filter((x) => x.length < 2 || !tail.includes(JSON.stringify(x)));
     const parts = [];
     let used = 0;
-    const [maxLines, maxChars] = f.same ? [8, 600] : [16, 1000];
+    const [maxLines, maxChars] = f.same ? [8, 600] : f.view ? [24, 1000] : [16, 1000];
     for (const x of lines) {
         const quoted = JSON.stringify(x);
         if (parts.length >= maxLines || used + quoted.length > maxChars)

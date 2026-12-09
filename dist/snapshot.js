@@ -931,13 +931,34 @@ export function snapshotInPage(opts) {
                 continue;
             // read as a person reads the line (readText): "Total: <b>$</b>46" is one piece, two blocks are never one word
             const own = readText(el, 200, true);
-            if (!worth(own.trim()))
+            // A heading with no words of its own may be the title of a card or a row: all of its words are one control's (a
+            // link). Its listing line carries them, but another view of the list folds that line and a result without a
+            // listing has none, and the card's own lines then stand with no word on which card they belong to. So the title
+            // is text too, in its place before them; the caller leaves out what the listing it gives does carry.
+            const title = !worth(own.trim()) && /^H[1-6]$/.test(el.tagName);
+            if (!worth(own.trim()) && !title)
                 continue;
             scanned++;
             let up = el.parentElement;
             let inside = false;
             for (; up && !inside; up = up.parentElement)
                 inside = covered.has(up);
+            if (title) {
+                if (inside || ctlAround(el) || el.closest('tr') || !visible(el))
+                    continue;
+                const first = el.firstElementChild;
+                const ctl = first && interactive.has(first) ? first : Array.from(el.querySelectorAll('*')).find((d) => interactive.has(d));
+                // all of the heading's words are that one control's: only then do its line and the control's carry the same name
+                if (!ctl || (el.textContent ?? '').trim() !== (ctl.textContent ?? '').trim())
+                    continue;
+                // in the words of its listing line (lineOf), so that the caller finds there what it must not say twice
+                const whole = clip(el.innerText || el.textContent || '', 100);
+                if (worth(whole)) {
+                    covered.add(el);
+                    say(whole);
+                }
+                continue;
+            }
             // a control's own text is its name, which its line already carries
             if (inside || (interactive.has(el) && !shells.has(el)) || ctlAround(el) || !visible(el))
                 continue;
