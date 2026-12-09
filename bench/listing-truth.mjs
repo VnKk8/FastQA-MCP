@@ -157,7 +157,8 @@ let out;
   out = await s.call('snapshot', { mode: 'full' });
   check('full text: a price shown by three products is listed three times', (out.match(/· "12\.00 EUR"/g) ?? []).length === 3, out);
   check('full text: a long line repeated in the header and the footer is listed once', (out.match(/All prices include taxes/g) ?? []).length === 1, out);
-  check('full text: a heading that repeats keeps today\'s rule (once)', (out.match(/h2 "Offers"/g) ?? []).length === 1, out);
+  // listed once until a second card under the same title read as part of the first (repeated-value.mjs)
+  check('full text: a heading that stands twice is listed where it stands, both times', (out.match(/h2 "Offers"/g) ?? []).length === 2, out);
 }
 
 // ---------------------------------------------------------------- 3. order, and the lines that came back

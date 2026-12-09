@@ -503,8 +503,18 @@ export function snapshotInPage(opts: SnapOptions): { items: SnapItem[]; truncate
       const tag = el.tagName.toLowerCase();
       const label = /^h[1-3]$/.test(tag) ? tag : role === 'dialog' ? 'dialog' : role === 'alert' ? 'alert' : 'status';
       const key = label + txt;
-      if (p.seen.has(key)) return null;
-      p.seen.add(key); p.seen.add(txt);
+      // A heading says what stands under it: two cards, two rows or two parts of a page under one title are two
+      // headings, and the second read as part of the first when its heading was left out. A status line or an alert
+      // is listed once in each record that holds it (a badge in every row), and once on the page outside of records
+      // (a toast and the live region that repeats it).
+      if (!/^h[1-3]$/.test(label)) {
+        const rec = el.closest(RECORD);
+        let seen = p.seen;
+        if (rec) { seen = p.rec.get(rec) ?? new Set(); p.rec.set(rec, seen); }
+        if (seen.has(key)) return null;
+        seen.add(key);
+      }
+      p.seen.add(txt);
       return { el, ctl: false, body: `${label} ${q(txt)}`, label, txt, ...(p.hay ? { hay: readText(el, 1000) } : {}) };
     }
     // full mode: leaf-ish text blocks only (own text, no block children with text)
