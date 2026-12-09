@@ -38,6 +38,7 @@ export interface SnapItem {
   frame?: string[];  // iframe selector chain from the top page; empty/undefined = main frame
   dup?: number;      // how many listed elements share this hint (2+): the hint alone does not say which one
   plain?: true;      // a control without a role of its own (an <a> without href, a div with onclick): no role locator finds it
+  tie?: string;      // the id the probe told this field by, as the field an error message is about (ProbeMessage.fieldId)
   top?: true;        // listed after the cut, as part of what lies on top (an open dialog, a frame over the screen)
   /**
    * With `mark`, against the previous marked listing of the same document: 2 its element was listed there; 1 it was in
@@ -556,7 +557,9 @@ export function snapshotInPage(opts: SnapOptions): { items: SnapItem[]; truncate
     let ref = c.el.getAttribute('data-fq');
     if (!ref) { ref = 'e' + (++w.__fq.n); c.el.setAttribute('data-fq', ref); }
     const { hint, code } = hintOf(c.el, c.role!, c.name!, c.plain);
-    return { ref, line: `${ref} ${c.body}`, hint, code, ...(c.plain ? { plain: true as const } : {}) };
+    // a field that an error message was told about since the page loaded: the id it was told by (probe.ts)
+    let tie: unknown; try { tie = w.__fqProbe?.fieldId?.(c.el); } catch { /* a page that put its own object there */ }
+    return { ref, line: `${ref} ${c.body}`, hint, code, ...(c.plain ? { plain: true as const } : {}), ...(typeof tie === 'string' && tie.length < 40 ? { tie } : {}) };
   };
 
   // seek: every line the page would list in full mode, only those that match; refs only for the lines given.

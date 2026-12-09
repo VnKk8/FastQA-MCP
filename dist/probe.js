@@ -204,14 +204,16 @@ export function probeInit() {
         if (known)
             return known;
         const out = [];
-        const names = new Set();
+        const names = new Map();
         const list = box.querySelectorAll(FIELD);
         for (let i = 0; i < list.length && i < 50 && out.length < 2; i++) {
             const c = list[i];
             if ((c.type === 'radio' || c.type === 'checkbox') && c.name) {
-                if (names.has(c.name))
+                if (names.has(c.name)) {
+                    several.add(names.get(c.name));
                     continue;
-                names.add(c.name);
+                }
+                names.set(c.name, c);
             }
             if (shown(c) || Array.from((c.labels ?? [])).some((l) => shown(l)))
                 out.push(c);
@@ -221,7 +223,9 @@ export function probeInit() {
     };
     /** the fields of each box looked at, for one drain: many messages of one form share their boxes (the page does not change while it runs) */
     let boxes = new Map();
-    const fieldOf = (el) => {
+    /** a radio or checkbox that stood for the others of its name: a message by it is about the group, not about it */
+    const several = new WeakSet();
+    const fieldOf = (el, why) => {
         for (let x = el, i = 0; x && i < 3; x = x.parentElement, i++) {
             if (!x.id)
                 continue;
@@ -233,8 +237,11 @@ export function probeInit() {
                     // a group that points to it (a date of three fields, a choice of radios): the message is about its fields
                     if (by[j].matches('fieldset,[role=group],[role=radiogroup]')) {
                         const f = fieldsIn(by[j]);
-                        if (f.length)
+                        if (f.length) {
+                            if (why)
+                                why.group = true;
                             return f[0];
+                        }
                     }
                 }
             }
@@ -267,9 +274,29 @@ export function probeInit() {
         }
         return undefined;
     };
-    /** the ref of the field an error message is about ('' when the field has none), or undefined when it is about none */
-    const fieldRef = (el) => { const c = fieldOf(el); return c ? c.getAttribute('data-fq') ?? '' : undefined; };
     let seq = 0;
+    /** the fields an error message was told about, by the id given for each (see ProbeMessage.fieldId) */
+    const fieldIds = new WeakMap();
+    /**
+     * The field an error message is about, or undefined when it is about none: its ref ('' when it has none), and an id
+     * for it when it is one field. Not for a group (a fieldset that names the message, radios or checkboxes of one name):
+     * the message is then about all of them, and the first one's name would say otherwise.
+     */
+    const fieldAt = (el) => {
+        const why = {};
+        const c = fieldOf(el, why);
+        if (!c)
+            return undefined;
+        const field = c.getAttribute('data-fq') ?? '';
+        if (why.group || several.has(c) || c.type === 'radio')
+            return { field };
+        let id = fieldIds.get(c);
+        if (!id) {
+            id = `${frame}:f${++seq}`;
+            fieldIds.set(c, id);
+        }
+        return { field, fieldId: id };
+    };
     const ids = new WeakMap();
     const idOf = (el) => { let id = ids.get(el); if (!id) {
         id = `${frame}:${++seq}`;
@@ -455,6 +482,8 @@ export function probeInit() {
         return `${h}|${pop}|${document.querySelectorAll('dialog[open]').length}`;
     };
     w.__fqProbe = {
+        /** the id a field was told by, for the listing that names it (ProbeMessage.fieldId); undefined for any other element */
+        fieldId: (el) => fieldIds.get(el),
         drain() {
             boxes = new Map();
             // messages and notes visible now, compared with the last drain: catches what became visible without new nodes
@@ -514,8 +543,8 @@ export function probeInit() {
                 const { tone, by } = toneOf(el, text);
                 if (!tone || win.toned.length >= 6)
                     continue;
-                const field = tone === 'error' ? fieldRef(el) : undefined;
-                win.toned.push(field === undefined ? { tone, text, by } : { tone, text, by, field });
+                const at = tone === 'error' ? fieldAt(el) : undefined;
+                win.toned.push(at ? { tone, text, by, ...at } : { tone, text, by });
             }
             notes = noteEls;
             // progress indicators visible now (a spinner that never goes away is a finding only when it outlives its requests)
@@ -559,8 +588,8 @@ export function probeInit() {
                 messages: Array.from(win.messages, ([id, m]) => {
                     if (!m.tone)
                         return { id, kind: m.kind, text: m.text };
-                    const field = m.tone === 'error' ? fieldRef(m.el) : undefined;
-                    return { id, kind: m.kind, text: m.text, tone: m.tone, by: m.by, ...(field === undefined ? {} : { field }) };
+                    const at = m.tone === 'error' ? fieldAt(m.el) : undefined;
+                    return { id, kind: m.kind, text: m.text, tone: m.tone, by: m.by, ...(at ?? {}) };
                 }), gone, changed,
                 ...(win.toned.length ? { toned: win.toned } : {}),
                 ...(busy.length ? { busy, busyWhat } : {}),

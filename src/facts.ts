@@ -89,6 +89,52 @@ export function effectLine(e: ActionEffects, own: SessionEvent[], gone: Set<stri
   return parts.length ? FACT + parts.join(' · ') : undefined;
 }
 
+/**
+ * An error message that the page ties to one field: its words, the field's ref when it had one as the message was read
+ * ('' on a page just loaded) and the id the next listing gives back on the field's line (SnapItem.tie).
+ */
+export interface Tied { text: string; ref: string; id: string }
+
+/**
+ * The error messages an action brought that the page ties to one field: from its own window and the gap after it, each
+ * pair once. Only what the probe already told (ProbeMessage.field, fieldId): a message about a group of fields, about
+ * the whole form or with another tone is not among them.
+ */
+export function tiedOf(e: ActionEffects): Tied[] {
+  const out: Tied[] = []; const seen = new Set<string>();
+  for (const p of [e.probe, e.gap]) {
+    if (!p) continue;
+    for (const m of [...p.messages, ...(p.toned ?? [])]) {
+      if (m.tone !== 'error' || typeof m.fieldId !== 'string' || !m.fieldId || typeof m.field !== 'string') continue;
+      const text = clip(String(m.text ?? ''), 80);
+      const key = `${m.fieldId}|${text}`;
+      if (!text || seen.has(key) || out.length >= 12) continue;
+      seen.add(key); out.push({ text, ref: m.field, id: m.fieldId });
+    }
+  }
+  return out;
+}
+
+/**
+ * One line for them: 'the page gives "Enter a valid e-mail address." for "Full name"'. What the page showed and where,
+ * not a verdict: whether the field is the right one is for the reader. `name`: the field as the listing names it, in
+ * quotes, or undefined when it cannot be named: nothing is then said of that pair, and the message stays what it was,
+ * text of the page. The same words under several fields are said once, with each field.
+ */
+export function tieLine(said: Tied[], name: (t: Tied) => string | undefined, redact: (t: string) => string = (t) => t, max = 4): string | undefined {
+  const by = new Map<string, string[]>();
+  for (const t of said) {
+    const n = name(t);
+    if (!n) continue;
+    const fields = by.get(t.text) ?? [];
+    if (!fields.includes(n)) fields.push(n);
+    by.set(t.text, fields);
+  }
+  if (!by.size) return undefined;
+  const parts = [...by].slice(0, max).map(([text, fields]) => `${q(redact(text))} for ${fields.join(', ')}`);
+  return `${FACT}the page gives ${parts.join(' · ')}${by.size > max ? ` (+${by.size - max} more)` : ''}`;
+}
+
 /** Snapshot elements whose name is close to a target that matched nothing: "button \"Login\" e12". */
 export function closest(target: string, lines: string[], max = 3): string[] {
   const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');

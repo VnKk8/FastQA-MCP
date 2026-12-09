@@ -2,7 +2,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { Session, CLOSE_MAX_MS, launch, closeBrowser, within, playwright, shellReason, browserKind, fallbackReason, wantsFull, SeekError } from './session.js';
+import { Session, CLOSE_MAX_MS, launch, closeBrowser, within, playwright, shellReason, browserKind, fallbackReason, wantsFull, SeekError, identityOf } from './session.js';
 import { install, fallbackLine, exePath } from './browsers.js';
 import { inArrivalOrder, LANE_NAME, DEFAULT_LANE } from './ordering.js';
 import { STEP_KINDS, labelOf } from './runner.js';
@@ -20,7 +20,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { VERSION } from './version.js';
 import { COOKIE_CHOICES } from './cookies.js';
-import { closest, pageLine, eventText, FACT } from './facts.js';
+import { closest, pageLine, eventText, tieLine, FACT } from './facts.js';
 import { AGENT_GUIDE } from './guide.js';
 import { Plan, noPlan } from './plan.js';
 import { formIdeas, renderFormIdeas, ideaExamples } from './forms.js';
@@ -407,6 +407,34 @@ server.registerTool('act', {
         const near = miss ? closest(miss[1], lines) : [];
         if (near.length)
             shown.push(`${FACT}closest: ${near.join(', ')}`);
+    }
+    // The error messages a step brought that the page ties to one field: each said with that field, under its step. The
+    // field is named as this listing names it, found by the id the probe told it by; a field of a page the batch has left
+    // by the name its ref was listed with. One that cannot be named is not said: nothing is guessed, nothing more is read.
+    if (b.ties?.length) {
+        const byTie = new Map();
+        const named = new Map();
+        for (const it of snap.items) {
+            const id = it.ref ? identityOf(it.line) : undefined;
+            if (!id)
+                continue;
+            named.set(id.name, (named.get(id.name) ?? 0) + 1);
+            if (it.tie)
+                byTie.set(it.tie, { ...id, ref: it.ref });
+        }
+        const nameOf = (t) => {
+            const here = byTie.get(t.id);
+            const id = here ?? (t.ref ? session.hints.get(t.ref)?.id : undefined);
+            if (!id?.name || id.role === 'radio')
+                return undefined;
+            // two controls of this name on the page: the ref says which one
+            return JSON.stringify(id.name) + (here && (named.get(id.name) ?? 0) > 1 ? ` (${here.ref})` : '');
+        };
+        for (const g of [...b.ties].reverse()) {
+            const line = tieLine(g.said, nameOf, (t) => session.redactor.text(t));
+            if (line)
+                shown.splice(g.after + 1, 0, line);
+        }
     }
     // on the same page, the listing compared with its previous one: what is gone ("- e12 button …"), what was not there
     // before and what stands in a new order

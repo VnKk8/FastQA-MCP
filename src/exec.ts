@@ -11,7 +11,7 @@ import { INTERACTIVE, NAVIGATES } from './correlation/actions.js';
 import { framesStart, framesRead, framesLine } from './frames.js';
 import { PROBED, failed, deadClick, deadSubmit, formSent, silentFailures, stuckLoading, toldOf, type ActionEffects, type Judging } from './quality/effects.js';
 import { mergeProbes, EMPTY_SRC, type ProbeData } from './probe.js';
-import { effectLine, eventText, FACT } from './facts.js';
+import { effectLine, eventText, tiedOf, FACT, type Tied } from './facts.js';
 import { keptLine, emptied, type Held } from './kept.js';
 import { sentIdeas, type SentField, type Refusal } from './forms.js';
 
@@ -65,6 +65,12 @@ export interface BatchResult {
   cancelled?: boolean;
   /** keep_going: checks that failed without stopping the batch. With failedAt unset, every step ran. */
   softFailed?: number;
+  /**
+   * With `facts`: the error messages a step brought that the page ties to one field (facts.ts, tiedOf). `after`: the
+   * index in `text` of that step's last line. The caller names the fields once the page is listed (tieLine): a page that
+   * has just loaded has no refs yet when its messages are read.
+   */
+  ties?: Array<{ after: number; said: Tied[] }>;
 }
 /** Explicit assertions of a batch. notRun: assertions after a failed step, which never ran (absent when none). */
 export interface Assertions { passed: number; failed: number; notRun?: number }
@@ -269,6 +275,7 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
     obs.actions.endBatch(batch, ok);
   }
   let text = lines;
+  const ties: NonNullable<BatchResult['ties']> = [];
   if (o.facts) {
     // FQA-19: the effects judged above are reused when nothing new was observed since (no new window, event or request);
     // otherwise judged again, so a late request or message still shows in the facts
@@ -283,6 +290,8 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
       const beside = ps.flatMap((p) => [...p.messages, ...(p.toned ?? [])].map((m) => m.field).filter((f): f is string => !!f));
       return { said: ps.flatMap((p) => [...p.messages.map((m) => m.text), ...p.texts, ...(p.toned ?? []).map((t) => t.text), ...p.invalid.map((x) => x.message)]), invalid: ps.flatMap((p) => p.invalid.map((x) => x.name)), marked: beside.length ? new Set([...marked, ...beside]) : marked };
     };
+    // where the next step's lines begin in the text: its ties are named by its last line
+    let at = earlier.length ? 1 : 0;
     text = [
       ...(earlier.length ? [`${FACT}before this batch: ${earlier.map(eventText).join(' · ')}`] : []),
       ...lines.flatMap((l, i) => {
@@ -298,11 +307,14 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
         // what the page said in answer to it and no longer shows at the end: the page text of the result cannot carry it
         let lost: string | undefined;
         if (w && PROBED.test(steps[i].do)) try { lost = lostLine(windows, i, (t) => session.redactor.text(t)); } catch { /* probe data the page tampered with */ }
-        return [l, ...(facts[i] ?? []), ...(eff ? [eff] : []), ...(own ? [own] : []), ...(lost ? [lost] : [])];
+        const mine = [l, ...(facts[i] ?? []), ...(eff ? [eff] : []), ...(own ? [own] : []), ...(lost ? [lost] : [])];
+        at += mine.length;
+        if (e && !NAVIGATES.test(e.action.do)) try { const said = tiedOf(e); if (said.length) ties.push({ after: at - 1, said }); } catch { /* probe data the page tampered with: no ties */ }
+        return mine;
       }),
     ];
   }
-  return { ok, lines, text, events: [earlier, ...events], failedAt, ms: Date.now() - t0, batchId: batch.batchId, steps: steps.length, assertions, requestsBefore, ...(cancelled ? { cancelled } : {}), ...(softFailed ? { softFailed } : {}) };
+  return { ok, lines, text, events: [earlier, ...events], failedAt, ms: Date.now() - t0, batchId: batch.batchId, steps: steps.length, assertions, requestsBefore, ...(cancelled ? { cancelled } : {}), ...(softFailed ? { softFailed } : {}), ...(ties.length ? { ties } : {}) };
 }
 
 /** Nothing a person would notice happened in the window: no DOM change, new text, message, validation, form state or scroll. */

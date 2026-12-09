@@ -650,7 +650,13 @@ export function snapshotInPage(opts) {
             c.el.setAttribute('data-fq', ref);
         }
         const { hint, code } = hintOf(c.el, c.role, c.name, c.plain);
-        return { ref, line: `${ref} ${c.body}`, hint, code, ...(c.plain ? { plain: true } : {}) };
+        // a field that an error message was told about since the page loaded: the id it was told by (probe.ts)
+        let tie;
+        try {
+            tie = w.__fqProbe?.fieldId?.(c.el);
+        }
+        catch { /* a page that put its own object there */ }
+        return { ref, line: `${ref} ${c.body}`, hint, code, ...(c.plain ? { plain: true } : {}), ...(typeof tie === 'string' && tie.length < 40 ? { tie } : {}) };
     };
     // seek: every line the page would list in full mode, only those that match; refs only for the lines given.
     // A line matches by its text (a control: its name and shown value) or as the listing shows it (role, heading level).
