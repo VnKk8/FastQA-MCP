@@ -93,6 +93,8 @@ export class AmbiguousTargetError extends Error {}
 
 /** The match that was taken in place of the first one: its place among the matches, how many are in view, and the names. */
 /** i: -1 when none is in view. off: none is, and the first lies outside the page's edges: `i` is the first a person reaches by scrolling. */
+/** where a frame's element lies in the viewport, as Playwright measures it */
+export interface FrameBox { x: number; y: number; width: number; height: number }
 export interface InView { i: number; inView: number; name: string; first: string; off?: true; /** the first lies outside because it is fixed above or left of the screen */ offFixed?: true }
 
 /** The line a step gets when its target matched several elements and the one in view was taken, not the first. */
@@ -807,11 +809,11 @@ export class Session {
         into.push({ line: `${'  '.repeat(fr.chain.length - 1)}frame ${JSON.stringify(fr.label)} [${fr.chain[fr.chain.length - 1]}]`, ...t });
         for (const it of r.items) into.push({ ...it, line: indent + it.line, frame: fr.chain, ...t });
       };
-      for (const fr of await this.listFrames()) {
+      for (const fr of await this.listFrames({ box: !!screen })) {
         // the screen's listing: a frame on the screen, while there is room; one outside it is counted
         let mine = -1; let onScreen = false;
         if (screen) {
-          onScreen = await this.frameOnScreen(fr.frame);
+          onScreen = this.boxOnScreen(fr.box);
           if (onScreen) mine = cap - screen.items.length - 1;
           else screen.frames++;
         }
@@ -898,11 +900,8 @@ export class Session {
     } catch { return undefined; } finally { await el.dispose().catch(() => {}); }
   }
 
-  /** Whether a frame's element lies on the screen, at least in part. */
-  private async frameOnScreen(frame: Frame): Promise<boolean> {
-    const el = await frame.frameElement().catch(() => undefined);
-    const b = el ? await el.boundingBox().catch(() => null) : null;
-    await el?.dispose().catch(() => {});
+  /** Whether a frame's element lies on the screen, at least in part (its box as listFrames read it). */
+  private boxOnScreen(b?: FrameBox | null): boolean {
     const v = this.page?.viewportSize();
     return !!b && !!v && b.x + b.width > 0 && b.y + b.height > 0 && b.x < v.width && b.y < v.height;
   }
@@ -1113,25 +1112,46 @@ export class Session {
     if (this.obs) { this.obs.quality.cleanExplained = false; this.obs.quality.earlierSaid = undefined; }
   }
 
-  /** Visible child frames with their selector chain from the top page (nested frames supported). */
-  async listFrames(): Promise<Array<{ frame: Frame; chain: string[]; label: string }>> {
+  /**
+   * Visible child frames with their selector chain from the top page (nested frames supported). Each frame's own element
+   * is looked at once per listing, and all of them at the same time: a nested frame reads what its ancestors answered
+   * instead of asking again, and a page with many frames does not wait for them one after the other. `box`: where each
+   * frame's element lies as well (the screen's listing asks for it), read in the same look.
+   */
+  async listFrames(o: { box?: boolean } = {}): Promise<Array<{ frame: Frame; chain: string[]; label: string; box?: FrameBox | null }>> {
     const page = this.page!;
-    const out: Array<{ frame: Frame; chain: string[]; label: string }> = [];
-    for (const f of page.frames()) {
-      if (f === page.mainFrame() || f.isDetached()) continue;
-      const chain: string[] = []; let label = '';
-      let cur: Frame | null = f; let ok = true;
-      while (cur && cur.parentFrame()) {
-        const el = await cur.frameElement().catch(() => null);
-        if (!el || !(await el.isVisible().catch(() => false))) { ok = false; break; }
-        const info = await el.evaluate(iframeInfoInPage).catch(() => null);
-        if (!info) { ok = false; break; }
-        chain.unshift(info.sel); if (!label) label = info.label;
-        cur = cur.parentFrame();
+    const main = page.mainFrame();
+    const looked = new Map<Frame, Promise<{ sel: string; label: string; box?: FrameBox | null } | null>>();
+    const look = (f: Frame) => {
+      let p = looked.get(f);
+      if (!p) {
+        p = (async () => {
+          const el = await f.frameElement().catch(() => null);
+          if (!el) return null;
+          try {
+            const [visible, info, box] = await Promise.all([
+              el.isVisible().catch(() => false), el.evaluate(iframeInfoInPage).catch(() => null),
+              o.box ? el.boundingBox().catch(() => null) : undefined,
+            ]);
+            return visible && info ? { sel: info.sel, label: info.label, ...(o.box ? { box } : {}) } : null;
+          } finally { await el.dispose().catch(() => {}); }
+        })();
+        looked.set(f, p);
       }
-      if (ok && chain.length) out.push({ frame: f, chain, label });
-    }
-    return out.sort((x, y) => x.chain.length - y.chain.length);
+      return p;
+    };
+    const got = await Promise.all(page.frames().filter((f) => f !== main && !f.isDetached()).map(async (f) => {
+      const chain: string[] = []; let label = ''; let box: FrameBox | null | undefined;
+      for (let cur: Frame | null = f; cur && cur.parentFrame(); cur = cur.parentFrame()) {
+        const info = await look(cur);
+        if (!info) return undefined;
+        chain.unshift(info.sel);
+        if (!label) label = info.label;
+        if (cur === f) box = info.box;
+      }
+      return chain.length ? { frame: f, chain, label, ...(o.box ? { box } : {}) } : undefined;
+    }));
+    return got.filter((x): x is NonNullable<typeof x> => !!x).sort((x, y) => x.chain.length - y.chain.length);
   }
 
   /** Page or nested FrameLocator for a selector chain. */
