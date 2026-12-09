@@ -340,7 +340,9 @@ function textLine(f, tail) {
         const role = noted < 4 ? f.was?.get(x) : undefined;
         if (role)
             noted++;
-        const quoted = JSON.stringify(x) + (role ? ` (a ${role} before, text now)` : '');
+        // how often the text stands, when more than once or when that changed (Session.textFacts): fastqa's own count
+        const times = f.times?.get(x);
+        const quoted = JSON.stringify(x) + (times ? ` (${times})` : '') + (role ? ` (a ${role} before, text now)` : '');
         if (parts.length >= maxLines || used + quoted.length > maxChars)
             break;
         parts.push(quoted);
@@ -349,7 +351,7 @@ function textLine(f, tail) {
     if (!parts.length)
         return '';
     const more = lines.length - parts.length;
-    return `\n↳ text ${f.same ? 'now on the page' : f.first || f.view ? 'on this page' : 'new on this page'}: ${parts.join(' · ')}${more > 0 ? ` (+${more} more: snapshot {mode:"full"} lists all)` : ''}`;
+    return `\n↳ text ${f.order ? 'in another order now' : f.same ? 'now on the page' : f.first || f.view ? 'on this page' : 'new on this page'}: ${parts.join(' · ')}${more > 0 ? ` (+${more} more: snapshot {mode:"full"} lists all)` : ''}`;
 }
 const StepSchema = z.object({
     do: z.enum(STEP_KINDS),

@@ -1102,7 +1102,7 @@ export class Session {
         for (const it of [...items, ...(screen?.items ?? [])])
             if (it.ref && it.hint)
                 this.hints.set(it.ref, { hint: it.hint, code: it.code, frame: it.frame, gen: this.docGen, id: it.plain ? undefined : identityOf(it.line), ...(it.dup ? { dup: it.dup } : {}) });
-        return { items, truncated, url: res.url, title: res.title, page: res.page, texts, top, screen, pics: res.pics, fate: res.fate, main: res.items.length, rootProblem: undefined };
+        return { items, truncated, url: res.url, title: res.title, page: res.page, texts, repeats: res.repeats, top, screen, pics: res.pics, fate: res.fate, main: res.items.length, rootProblem: undefined };
     }
     /** Whether a frame's element was in the page at the previous marked listing (1) or not (0); undefined: not known. */
     async frameWas(frame) {
@@ -1353,7 +1353,43 @@ export class Session {
             const at = this.textSeen.get(t);
             return at === undefined || (view && at === path);
         });
-        this.lastTexts = { url: page, lines: new Set(texts) };
+        // How often a text stands (snapshot.ts, repeats), and in which order the texts stand. A text is one line however
+        // often the page says it, so two rows that say the same read as one: a line that stands more than once says how
+        // often ("…" (×2)). While the page is the same, a text that stood before and stands more or less often now is said
+        // with both counts, and when nothing else changed but the order of the texts, the part that moved is given in its
+        // new order (`order`). Counted facts of two listings: whether equal rows are a duplicate, or the order is the
+        // right one, is for the reader. Only with a listing to count from (`listed`).
+        const counts = listed ? new Map((listed.repeats ?? []).filter((r) => Array.isArray(r) && typeof r[0] === 'string' && Number.isFinite(r[1]))) : undefined;
+        let lines = fresh;
+        let times;
+        let moved = false;
+        if (counts) {
+            for (const t of fresh) {
+                const n = counts.get(t);
+                if (n)
+                    (times ??= new Map()).set(t, `×${n}`);
+            }
+            if (same && prev?.counts) {
+                const changed = texts.filter((t) => prev.lines.has(t) && (counts.get(t) ?? 1) !== (prev.counts.get(t) ?? 1));
+                for (const t of changed)
+                    (times ??= new Map()).set(t, `×${counts.get(t) ?? 1}, was ×${prev.counts.get(t) ?? 1}`);
+                if (changed.length)
+                    lines = [...fresh, ...changed];
+                else if (!fresh.length && texts.length === prev.order.length) {
+                    let i = 0;
+                    while (i < texts.length && texts[i] === prev.order[i])
+                        i++;
+                    let j = texts.length - 1;
+                    while (j > i && texts[j] === prev.order[j])
+                        j--;
+                    if (i < texts.length) {
+                        lines = texts.slice(i, j + 1);
+                        moved = true;
+                    }
+                }
+            }
+        }
+        this.lastTexts = { url: page, lines: new Set(texts), order: texts, ...(counts ? { counts } : {}) };
         if (this.textSeen.size > 20_000)
             this.textSeen.clear();
         for (const t of texts) {
@@ -1394,7 +1430,7 @@ export class Session {
             else
                 this.ctlOf.set(path, now);
         }
-        return fresh.length ? { same, ...(prev ? {} : { first: true }), ...(view ? { view } : {}), lines: fresh, ...(once ? { was: once } : {}) } : undefined;
+        return lines.length ? { same, ...(prev ? {} : { first: true }), ...(view ? { view } : {}), lines, ...(once ? { was: once } : {}), ...(times ? { times } : {}), ...(moved ? { order: true } : {}) } : undefined;
     }
     /** A closed session forgets what it showed: the next open starts a new history. */
     forgetShown() {

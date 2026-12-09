@@ -329,7 +329,7 @@ function listing(session: Session, snap: Parameters<typeof Session.render>[0] & 
  * so after its quotes (`"Next" (a link before, text now)`, Session.textFacts): at most four in a line. The note is
  * fastqa's own words and the role it listed; nothing of the page is in it.
  */
-function textLine(f: { same: boolean; first?: boolean; view?: boolean; lines: string[]; was?: Map<string, string> } | undefined, tail: string): string {
+function textLine(f: { same: boolean; first?: boolean; view?: boolean; lines: string[]; was?: Map<string, string>; times?: Map<string, string>; order?: true } | undefined, tail: string): string {
   if (!f) return '';
   // one character in quotes is in many listings (a field's ="5"): such a value is said all the same
   const lines = f.lines.filter((x) => x.length < 2 || !tail.includes(JSON.stringify(x)));
@@ -338,13 +338,15 @@ function textLine(f: { same: boolean; first?: boolean; view?: boolean; lines: st
   for (const x of lines) {
     const role = noted < 4 ? f.was?.get(x) : undefined;
     if (role) noted++;
-    const quoted = JSON.stringify(x) + (role ? ` (a ${role} before, text now)` : '');
+    // how often the text stands, when more than once or when that changed (Session.textFacts): fastqa's own count
+    const times = f.times?.get(x);
+    const quoted = JSON.stringify(x) + (times ? ` (${times})` : '') + (role ? ` (a ${role} before, text now)` : '');
     if (parts.length >= maxLines || used + quoted.length > maxChars) break;
     parts.push(quoted); used += quoted.length;
   }
   if (!parts.length) return '';
   const more = lines.length - parts.length;
-  return `\n↳ text ${f.same ? 'now on the page' : f.first || f.view ? 'on this page' : 'new on this page'}: ${parts.join(' · ')}${more > 0 ? ` (+${more} more: snapshot {mode:"full"} lists all)` : ''}`;
+  return `\n↳ text ${f.order ? 'in another order now' : f.same ? 'now on the page' : f.first || f.view ? 'on this page' : 'new on this page'}: ${parts.join(' · ')}${more > 0 ? ` (+${more} more: snapshot {mode:"full"} lists all)` : ''}`;
 }
 
 const StepSchema = z.object({

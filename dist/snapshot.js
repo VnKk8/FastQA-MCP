@@ -909,6 +909,9 @@ export function snapshotInPage(opts) {
     // caller compares it with what the page said before (Session.textFacts). Text content only, no layout work per
     // element beyond the visibility check. Bounded: 400 lines from at most 4000 elements that hold text of their own.
     const texts = [];
+    // A text that stands more than once is one line of `texts`: how often it stands is kept beside it, so that two rows
+    // that say the same are not read as one, and a step that adds one more of them is not read as doing nothing.
+    const again = new Map();
     if (!opts.root) {
         const said = new Set();
         const covered = new Set(); // elements whose whole text is in a line already: their descendants add nothing
@@ -916,10 +919,19 @@ export function snapshotInPage(opts) {
         // symbol alone (×, ›, •, |, an arrow, an icon font's glyph) is decoration and is not.
         const ONE = /^[\p{L}\p{N}]$/u;
         const worth = (s) => s.length >= 2 || ONE.test(s);
-        const say = (s) => { if (worth(s) && !said.has(s) && texts.length < 400) {
-            said.add(s);
-            texts.push(s);
-        } };
+        const say = (s) => {
+            if (!worth(s))
+                return;
+            if (said.has(s)) {
+                if (again.has(s) || again.size < 100)
+                    again.set(s, (again.get(s) ?? 1) + 1);
+                return;
+            }
+            if (texts.length < 400) {
+                said.add(s);
+                texts.push(s);
+            }
+        };
         // A value of one character says little alone ("0"): said with its label when one stands right before it, as a table
         // row is: the term of a definition, the label of an output or a field, its accessible name, or a short text just
         // before it. Only for one character, so the lines of an ordinary page do not change.
@@ -1096,7 +1108,7 @@ export function snapshotInPage(opts) {
             pics.push({ alt: clip(img.alt || '', 60), file: clip(file, 60), src: src.slice(0, 300), x: Math.round(r.left + scrollX), y: Math.round(r.top + scrollY), w: Math.round(r.width), h: Math.round(r.height) });
         }
     }
-    return { items, truncated, url: location.href, title: document.title, maxRef: w.__fq.n, page, texts, ...(onTop ? { onTop } : {}), ...(screen ? { screen } : {}), ...(pics ? { pics } : {}), ...(fate ? { fate } : {}) };
+    return { items, truncated, url: location.href, title: document.title, maxRef: w.__fq.n, page, texts, ...(again.size ? { repeats: [...again] } : {}), ...(onTop ? { onTop } : {}), ...(screen ? { screen } : {}), ...(pics ? { pics } : {}), ...(fate ? { fate } : {}) };
 }
 // Resolves when the DOM has been quiet for `quietMs`, or after `maxMs`.
 /**
