@@ -2,7 +2,7 @@
 
 All notable changes to `fastqa-mcp`. Versions follow [semantic versioning](https://semver.org/).
 
-## Unreleased
+## 1.0.16 (unreleased)
 
 No new tool, argument, setting or dependency.
 
