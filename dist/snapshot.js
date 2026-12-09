@@ -9,6 +9,8 @@ export function snapshotInPage(opts) {
         '[role=option],[role=switch],[role=combobox],[role=textbox],[role=slider],' +
         '[contenteditable=""],[contenteditable=true]';
     const INFO = 'h1,h2,h3,[role=alert],[role=status],[aria-live=assertive],[aria-live=polite],[role=dialog],dialog[open]';
+    // One record of a list of records: what it says belongs to it, also when another record says the same.
+    const RECORD = 'tr,[role=row],li,[role=listitem],article,[role=article],dd';
     const TEXT = 'p,li,td,th,dt,dd,span,div,strong,em,small,b,i,code,pre,blockquote,figcaption,caption';
     const clip = (s, n = 60) => {
         s = (s || '').replace(/\s+/g, ' ').trim();
@@ -592,10 +594,19 @@ export function snapshotInPage(opts) {
         const txt = clip(el.innerText || own, 100);
         // a short value is listed every time it occurs: three products at one price are three prices, and a sort by price
         // is read from them. A longer text that repeats (a legal line in the header and the footer) is listed once.
+        // Inside a record (a row of a table or a grid, a list item, an article, a definition) it is listed once in each
+        // record that holds it: the same service in two rows is a value of each row, and the row that lost it read as a
+        // row with an empty cell.
         if (txt.length > 40) {
-            if (p.seen.has(txt))
+            const rec = el.closest(RECORD);
+            let seen = p.seen;
+            if (rec) {
+                seen = p.rec.get(rec) ?? new Set();
+                p.rec.set(rec, seen);
+            }
+            if (seen.has(txt))
                 return null;
-            p.seen.add(txt);
+            seen.add(txt);
         }
         return { el, ctl: false, body: `· ${q(txt)}`, label: '·', txt, ...(p.hay ? { hay: readText(el, 1000) } : {}) };
     };
@@ -675,7 +686,7 @@ export function snapshotInPage(opts) {
             return at < 0 ? undefined : [at, (sk.text ?? '').length];
         };
         const norm = (s) => s.replace(/\s+/g, ' ').trim();
-        const p = { seen: new Set(), files: 0, mode: 'full', build: true, hay: true };
+        const p = { seen: new Set(), rec: new WeakMap(), files: 0, mode: 'full', build: true, hay: true };
         const hits = [];
         const lines = new Set();
         let searched = 0;
@@ -781,7 +792,7 @@ export function snapshotInPage(opts) {
         it.seen = s; return it; };
     const els = []; // the element of each line of `items`
     let cutAt = -1; // where in `all` the cut fell
-    const main = { seen: new Set(), files: 0, mode: opts.mode, build: true, hay: false };
+    const main = { seen: new Set(), rec: new WeakMap(), files: 0, mode: opts.mode, build: true, hay: false };
     for (let i = 0; i < all.length; i++) {
         const el = all[i];
         if (items.length >= opts.max) {
@@ -832,7 +843,7 @@ export function snapshotInPage(opts) {
     if (opts.screen && (truncated || items.length > cap)) {
         const W = innerWidth;
         const H = innerHeight;
-        const p = { seen: new Set(), files: 0, mode: opts.mode, build: false, hay: false };
+        const p = { seen: new Set(), rec: new WeakMap(), files: 0, mode: opts.mode, build: false, hay: false };
         const shown = [];
         let outside = 0;
         let cut = 0;
