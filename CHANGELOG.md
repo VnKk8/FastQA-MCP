@@ -2,7 +2,19 @@
 
 All notable changes to `fastqa-mcp`. Versions follow [semantic versioning](https://semver.org/).
 
-## 1.0.15 (unreleased)
+## Unreleased
+
+No new tool, argument, setting or dependency.
+
+### Changed
+
+- **An error message the page ties to one field is said with that field.** A refused form shows its messages by the fields, and a result gave them as page text with no word on where each one stands, so a message shown at the wrong field (the e-mail error under the name) could not be read from the result. The step that brought the messages now says, for each one the page itself ties to a single field: `↳ the page gives "Enter a valid e-mail address." for "Full name" · "Choose a course." for "Course"`. The tie is the page's own: `aria-errormessage` or `aria-describedby`, the box of one field with an error class, or the nearest box that holds one field and the message. The field is named as the listing names it; of two fields with one name the ref is given. Nothing more is read from the page and no call to the browser is added: the look for the field of a message was there, and its answer is now said. Not said: a message for a group of fields or for the whole form, a field the listing does not give or that has no name, and a text the page does not mark as a message. The same words under several fields are said once with all of them; at most four messages a step, the rest counted.
+
+### Measured
+
+- **The field line**, against 1.0.15 on the same machine, the two builds run in turn: a form of five fields refused with three messages takes 360 ms (1.0.15: 362 ms; 40 samples, two rounds each) and its result grows from 560 to 695 characters; a result without such a message is unchanged. The calls to the browser are the same in number (153 for the form, 48 of them evaluations).
+
+## 1.0.15 (2026-12-09)
 
 No new tool, argument, setting or dependency. What FastQA already sees is said so that an agent can use it, and pages with frames cost less time.
 
