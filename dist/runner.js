@@ -943,8 +943,23 @@ export async function runStep(session, s, tmpl, o = {}) {
                         throw new Error(`no option ${q(value)} in this list${opts.list.length ? `. It has: ${names}${opts.list.length > 12 ? ` (+${opts.list.length - 12} more)` : ''}` : ': it has no options'}`);
                     }
                     if (pick) {
-                        // the option is chosen by its place, and what the list then holds is checked: one drawn again in between fails
-                        const got = await r.loc.selectOption({ index: pick.i }, { timeout });
+                        // The option is chosen by what it is: its value and its label as they were read, and its place as well
+                        // when another option has both. The browser selects, in one step in the page, only an option that matches
+                        // all of them. So a list the page drew again between the read and the choice cannot give another option:
+                        // one that moved is still the one chosen, and one that is gone is waited for until the step's time is
+                        // over, and then nothing is chosen and the page gets no change event.
+                        const twin = opts.list.some((o) => o !== pick && o.value === pick.value && o.raw === pick.raw);
+                        let got;
+                        try {
+                            got = await r.loc.selectOption({ value: pick.value, label: pick.raw, ...(twin ? { index: pick.i } : {}) }, { timeout });
+                        }
+                        catch (e) {
+                            if (!/did not find some options/.test(String(e?.message)))
+                                throw e;
+                            const now = await optionsOf(r.loc);
+                            const names = now?.list.length ? `. It has now: ${now.list.slice(0, 12).map((o) => q(cut(o.label))).join(' | ')}${now.list.length > 12 ? ` (+${now.list.length - 12} more)` : ''}` : '';
+                            throw new Error(`the list was drawn again before the choice and no longer has the option ${q(cut(pick.label))} as it was read${pick.value ? ` (value ${q(cut(pick.value))})` : ''}: nothing was chosen${names}`);
+                        }
                         if (got.length !== 1 || got[0] !== pick.value)
                             throw new Error(`the list was drawn again before the choice: the option at the place of ${q(cut(pick.label))} is now ${got.length ? q(cut(got[0])) : 'none'} (its value), which was chosen`);
                         // the export names the option as Playwright reads it: the step's own value when it is the option's label or
