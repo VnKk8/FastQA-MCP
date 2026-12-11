@@ -331,8 +331,10 @@ function listing(session: Session, snap: Parameters<typeof Session.render>[0] & 
  */
 function textLine(f: { same: boolean; first?: boolean; view?: boolean; lines: string[]; was?: Map<string, string>; times?: Map<string, string>; order?: true } | undefined, tail: string): string {
   if (!f) return '';
-  // one character in quotes is in many listings (a field's ="5"): such a value is said all the same
-  const lines = f.lines.filter((x) => x.length < 2 || !tail.includes(JSON.stringify(x)));
+  // one character in quotes is in many listings (a field's ="5"): such a value is said all the same. So is a text
+  // that stands more or less often than before: the listing may carry its words (an alert that says what a row says),
+  // and never how often they stand
+  const lines = f.lines.filter((x) => x.length < 2 || f.times?.get(x)?.includes(', was ') || !tail.includes(JSON.stringify(x)));
   const parts: string[] = []; let used = 0; let noted = 0;
   const [maxLines, maxChars] = f.same ? [8, 600] : f.view ? [24, 1000] : [16, 1000];
   for (const x of lines) {
