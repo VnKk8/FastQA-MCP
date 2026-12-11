@@ -803,8 +803,13 @@ async function pageView(session, view) {
     }
     return text(session, renderVisual(r), { visual: r });
 }
+/**
+ * A replay that passed says its QA line when there is something to read in it: a lead, partial coverage, or a
+ * configured check that did not run (the structured content counts it in rulesNotEvaluated: the text says it too).
+ */
+const qaWorthSaying = (r) => r.findingLines.length > 0 || r.quality?.coverage === 'partial' || /\d+ checks? not evaluated/.test(r.qualityText ?? '');
 function flowReport(r) {
-    const noteworthy = r.findingLines.length || r.policy?.outcome === 'failed' || r.quality?.coverage === 'partial';
+    const noteworthy = r.policy?.outcome === 'failed' || qaWorthSaying(r);
     return `${r.ok ? 'PASS' : 'FAIL'} ${r.name} (${r.ms}ms)` + (r.ok ? '' : '\n' + r.lines.map((l) => '   ' + l).join('\n')) +
         (r.shotFile ? `\n   screenshot: ${r.shotFile}` : '') +
         (r.evidence.length ? '\n   evidence: ' + r.evidence.slice(0, 5).join(' | ') : '') +
@@ -1049,7 +1054,7 @@ async function cli(args) {
         if (!r.ok)
             r.lines.forEach((l) => console.log(redactor.text('   ' + l)));
         r.evidence.slice(0, 5).forEach((e) => console.log(redactor.text('   evidence: ' + e)));
-        if ((r.findingLines.length || r.quality?.coverage === 'partial') && r.qualityText)
+        if (qaWorthSaying(r) && r.qualityText)
             console.log(redactor.text('   ' + r.qualityText.split('\n').join('\n   ')));
         if (r.baselineLines?.length)
             console.log(redactor.text('   ' + r.baselineLines.join('\n   ')));
