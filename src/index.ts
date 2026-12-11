@@ -85,12 +85,24 @@ async function useBrowser(s: Session, device = s.device) {
 let replaying = 0;
 /** tool calls running now, over all lanes: the shared browser is never closed under one of them */
 let running = 0;
-/** browser sessions held now: named lanes count from their start, the default lane while it has a context, replay workers while they run */
-const held = () => [...lanes.values()].filter((l) => l.key !== DEFAULT_LANE || l.session.context).length + replaying;
+/** the default session's open is creating its context: it holds its place from the moment the call is admitted */
+let defaultOpening = false;
+/** browser sessions held now: named lanes count from their start, the default lane while it has a context or is opening one, replay workers while they run */
+const held = () => [...lanes.values()].filter((l) => l.key !== DEFAULT_LANE || l.session.context || defaultOpening).length + replaying;
 
 class LaneError extends Error {}
+/** The refusal of one more browser session, with what holds the places: the lanes, the default session, replays that run. */
+function atCapacity(): LaneError {
+  const who = [...(defaultLane.session.context || defaultOpening ? ['default'] : []), ...[...lanes.keys()].filter(Boolean),
+    ...(replaying ? [replaying === 1 ? '1 replay running' : `${replaying} replay sessions running`] : [])];
+  return new LaneError(`Capacity reached: ${MAX_CONTEXTS} browser sessions are open (${who.join(', ')}). Close a lane that is done (close {lane})${replaying ? ', or wait for the replay' : ''}, then open again.`);
+}
 function laneFor(name: unknown, opens: boolean): Lane {
-  if (name === undefined) return defaultLane;
+  if (name === undefined) {
+    // the session without a lane is one of the browser sessions: its open is refused like that of one lane too many
+    if (opens && !defaultLane.session.context && !defaultOpening && held() >= MAX_CONTEXTS) throw atCapacity();
+    return defaultLane;
+  }
   if (typeof name !== 'string' || !LANE_NAME.test(name)) throw new LaneError(`Invalid lane ${JSON.stringify(String(name).slice(0, 50))}: use 1-40 letters, digits, - or _, starting with a letter or digit.`);
   const l = lanes.get(name);
   if (l) return l;
@@ -101,10 +113,7 @@ function laneFor(name: unknown, opens: boolean): Lane {
       : `No lane "${name}". Start it with open {url, lane:"${name}"}, then pass the same lane to every call of that session.`);
   }
   if (process.env.FASTQA_CDP_URL) throw new LaneError('Lanes need browser contexts of their own, and a browser attached over FASTQA_CDP_URL has one shared context. Run one fastqa process per agent instead.');
-  if (held() >= MAX_CONTEXTS) {
-    const names = [...lanes.keys()].filter(Boolean);
-    throw new LaneError(`Capacity reached: ${MAX_CONTEXTS} browser sessions are open (${[...(defaultLane.session.context ? ['default'] : []), ...names].join(', ')}). Close a lane that is done (close {lane}), then open again.`);
-  }
+  if (held() >= MAX_CONTEXTS) throw atCapacity();
   const lane: Lane = { key: name, session: new Session() };
   lane.session.redactor = new Redactor(); // its own secrets: never rewritten by, or shown in, another lane (FQA-17)
   lanes.set(name, lane);
@@ -146,9 +155,13 @@ function tool<A extends { lane?: unknown }>(fn: (a: A, lane: Lane) => Promise<Re
     const id = extra?.requestId;
     if (id !== undefined && gate && !gate.enter(id)) return { content: [{ type: 'text', text: 'Cancelled before it ran.' }] };
     let lane: Lane | undefined;
+    let reserved = false;
     try {
       running++;
       lane = laneFor(a?.lane, !!o.opens);
+      // admitted: the default session holds its place while its page opens (also while `fresh` swaps its context for a
+      // new one), as a named lane does from its start
+      if (o.opens && lane === defaultLane && !defaultOpening) { defaultOpening = true; reserved = true; }
       lane.session.signal = extra?.signal;
       return await fn(a, lane);
     } catch (e) {
@@ -156,6 +169,7 @@ function tool<A extends { lane?: unknown }>(fn: (a: A, lane: Lane) => Promise<Re
       if (e instanceof ConfigError) return text(lane?.session ?? defaultLane.session, `Configuration error: ${e.message}\nFix .fastqa/config.json, then call open again.`);
       throw e;
     } finally {
+      if (reserved) defaultOpening = false; // from here on its context counts, when it has one
       running--;
       if (lane) lane.session.signal = undefined;
       if (id !== undefined) gate?.exit(id);
@@ -825,6 +839,8 @@ server.registerTool('flow', {
       await useBrowser(session);
       const names = name === '*' ? await listFlows() : [name];
       // one budget of browser sessions for lanes and replay workers together: replays get what lanes leave, at least one
+      // (a replay is never refused: with every session held it runs in one more, and says so)
+      const over = held() >= MAX_CONTEXTS;
       const free = Math.max(1, MAX_CONTEXTS - held());
       const asked = workers ?? 1;
       const used = Math.min(asked, free);
@@ -836,7 +852,8 @@ server.registerTool('flow', {
       for (const r of runs) if (r.sessionId) remember(laneOfSession, r.sessionId, lane.key, 200);
       const passed = runs.filter((r) => r.ok).length;
       const matrix = renderMatrix(runs.flatMap((r) => r.permissions));
-      const capped = used < asked ? `\n(ran ${used} at a time, not ${asked}: ${held()} of ${MAX_CONTEXTS} browser sessions are held by lanes)` : '';
+      const capped = over ? `\n(all ${MAX_CONTEXTS} browser sessions were in use: this run used one more${asked > 1 ? `, and ran 1 at a time, not ${asked}` : ''})`
+        : used < asked ? `\n(ran ${used} at a time, not ${asked}: ${held()} of ${MAX_CONTEXTS} browser sessions are held by lanes)` : '';
       return text(session, `${passed}/${runs.length} flows passed${tag(lane)}\n${runs.map(flowReport).join('\n')}${matrix.length ? '\n' + matrix.join('\n') : ''}\nreport: ${html}\njunit: ${junit}${capped}`,
         { flows: runs.map((r) => ({ name: r.name, execution: { status: r.stepsOk ? 'passed' : 'failed', durationMs: r.ms }, quality: r.quality, sessionId: r.sessionId, ...(r.permissions.length ? { permissions: r.permissions } : {}) })) });
     }
