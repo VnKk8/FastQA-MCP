@@ -128,7 +128,7 @@ export function summarize(obs, o = {}) {
     // whose tiles loaded said "0 requests observed"
     const observed = obs.stats.requests - (o.requestsBefore ?? 0);
     // interactive: what this result shows (new and recurring); final: every candidate of the session
-    const policy = q.policy({ findings: o.final ? undefined : [...fresh, ...recurring], pending, dropped: live.dropped, final: !!o.final });
+    const policy = q.policy({ findings: o.final ? undefined : [...fresh, ...recurring], pending, dropped: live.dropped, final: !!o.final, lost: q.takeSevereDropped() });
     const nNew = shown.filter((f) => !again.has(f.id)).length;
     const nAgain = shown.length - nNew;
     const describe = (a) => obs.actions.describe(a);
