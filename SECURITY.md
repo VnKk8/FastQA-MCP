@@ -12,6 +12,11 @@ The report stays private until a fixed version is on npm. Then the advisory is p
 
 Fixes go into a new release of `fastqa-mcp` on npm; older versions do not get them. The Claude plugin starts one exact published version, so it gets the fix when the plugin is updated to that release.
 
+## Defaults to know
+
+- **Invalid HTTPS certificates are accepted when there is no config file.** This is the behaviour of 0.3, kept so that a setup with a self-signed test server keeps working; FastQA says so on stderr the first time it opens an `https:` page that way. With a `.fastqa/config.json` they are refused, unless it sets `browser.ignoreHTTPSErrors` to `true`. `FASTQA_IGNORE_HTTPS_ERRORS` (`true` or `false`) decides in both cases. For anything but your own test server, add a config file or set `FASTQA_IGNORE_HTTPS_ERRORS=false`.
+- **`browser.allowedOrigins` limits where the page may go, not what it may load.** `open`, `goto` and a navigation of the page or a popup to another origin are refused. The requests a page makes itself (scripts, images, calls to other origins) are not blocked: it is not a network sandbox.
+
 ## What counts
 
 - A page FastQA opens that makes it read or write files outside `.fastqa/` and the paths you gave it.
