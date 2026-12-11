@@ -22,7 +22,7 @@
 
 ---
 
-> **New in 1.0.15.** No new tool, argument or setting: what FastQA already sees is said so that an agent can use it · a list the server sorted, filtered or paged says its rows again, so the new order and the rows a filter kept are read from the result · a form the server refused is explained as the refused call, not as a missing page · the fold explanation, a page's form count and the ids of open leads are said once · a step on a page with four to eight iframes takes 9–13% less time. Measured with 1.0.14 on 28 public sites: [the same checks with 52–62% fewer tokens than Playwright MCP](#benchmark-the-same-bugs-found-for-less) · on 17 test cases: every bug caught at 28–42% lower cost. See the [changelog](CHANGELOG.md).
+> **New in 1.0.16.** No new tool, argument or setting: an error message the page ties to one field is said with that field, also when the batch goes on to another page · what a field marked invalid points to, and a description that comes for a field, are said with the field · a text that stands more than once says how often, and rows in another order are given in their new order · a value or a title two records share is listed in each, and a table cell of one digit or letter is listed · a list option can be asked for by the name a listing gave it · a word that was a link a page ago is said to be text now. Measured with 1.0.14 on 28 public sites: [the same checks with 52–62% fewer tokens than Playwright MCP](#benchmark-the-same-bugs-found-for-less) · on 17 test cases: every bug caught at 28–42% lower cost. See the [changelog](CHANGELOG.md).
 
 ## Why FastQA?
 
