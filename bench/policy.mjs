@@ -229,7 +229,9 @@ const newDir = (p) => mkdtempSync(path.join(tmpdir(), p));
   r = await cli(`run history --var=base=${base} --var=slow=900 --baseline=check`, env);
   has('baseline check: a much slower response is a low candidate with both numbers', r.stdout, /LOW PERF-BASELINE GET \/api\/slow took \d+ms, baseline median \d+ms/);
   r = await cli(`run history --var=base=${base} --var=slow=900 --baseline=check --env=prod`, env);
-  lacks('baseline check: another environment label is another scope, never compared', r.stdout, 'PERF-BASELINE');
+  lacks('baseline check: another environment label is another scope, never compared', r.stdout, 'LOW PERF-BASELINE', 'baseline median');
+  // …and the run says that the check it was asked for did not run, and why (a passed replay says a check that did not run)
+  has('baseline check: a scope without a baseline says that the check did not run', r.stdout, '1 check not evaluated (PERF-BASELINE: no response-time baseline recorded for', 'env prod');
   r = await cli(`run history --var=base=${base} --var=slow=900`, env);
   lacks('baseline is only compared when asked', r.stdout, 'PERF-BASELINE');
   // migration: a 1.0 file (schema 1, no scope) is still compared, with a warning; recording keeps it as "legacy"
