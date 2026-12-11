@@ -547,6 +547,32 @@ export function probeInit() {
     }
   }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
 
+  // A change inside an open shadow root is a reaction of the page like any other: it is counted, so that a click whose
+  // only effect is inside a web component is not called a click without effect. The observer above does not see into
+  // shadow roots, and nothing tells when one is attached: the roots are looked for when a trusted pointer or click
+  // event starts (the capture phase, before the page's own handlers), by a bounded walk of the page and of the roots
+  // found. Only the count is taken: what stands in a shadow root is read by the listing, and a message in one is not
+  // a message here, as before. A closed root cannot be reached and stays unwatched.
+  const inShadow = new MutationObserver((records) => { win.mutations += records.length; });
+  const watched = new WeakSet<Node>();
+  let walked = -1000;
+  const watchShadows = () => {
+    walked = performance.now();
+    const roots: Array<Document | ShadowRoot> = [document];
+    for (let i = 0, seen = 0; i < roots.length && i < 200 && seen < 20000; i++) {
+      const all = roots[i].querySelectorAll('*');
+      for (let j = 0; j < all.length && seen < 20000; j++, seen++) {
+        const sr = all[j].shadowRoot;
+        if (!sr) continue;
+        roots.push(sr);
+        if (!watched.has(sr)) { watched.add(sr); inShadow.observe(sr, { subtree: true, childList: true, characterData: true, attributes: true }); }
+      }
+    }
+  };
+  addEventListener('pointerdown', (e) => { if (e.isTrusted) watchShadows(); }, true);
+  // a click without a pointer before it (a key on a button): the same look, once
+  addEventListener('click', (e) => { if (e.isTrusted && performance.now() - walked > 300) watchShadows(); }, true);
+
   // The browser fires "invalid" for every option of a required radio group: report the group once, by its legend or name.
   addEventListener('invalid', (e) => {
     const el = e.target as any;
