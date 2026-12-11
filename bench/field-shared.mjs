@@ -24,6 +24,8 @@ const pages = {
   '/group': page(`<fieldset aria-describedby="m"><legend>Date of birth</legend><label>Day <input name="d" value="31"></label> <label>Month <input name="mo" value="2"></label> <label>Year <input name="y" value="1990"></label></fieldset><p><label>Name <input name="n" value="Ada"></label></p><div id="box"></div>`, `go.onclick = () => { box.innerHTML = '<p id="m" class="error" role="alert">This date does not exist</p>'; };`),
   // the radios of one name all point to the message: one group, not several fields
   '/radios': page(`<fieldset><legend>Size</legend><label><input type="radio" name="size" value="s" aria-describedby="m"> Small</label> <label><input type="radio" name="size" value="l" aria-describedby="m"> Large</label></fieldset><p><label>Name <input name="n" value="Ada"></label></p><div id="box"></div>`, `go.onclick = () => { box.innerHTML = '<p id="m" class="error" role="alert">Choose a size</p>'; };`),
+  // two fields point to the message and only one of them is shown (a form that keeps a second layout hidden)
+  '/range-hidden': page(`<p hidden><label for="s">Start date</label> <input id="s" name="s" value="2026-12-20" aria-describedby="m"></p><p><label for="e">End date</label> <input id="e" name="e" value="2026-12-10" aria-describedby="m"></p><p><label for="n">Name</label> <input id="n" name="n" value="Ada"></p><div id="box"></div>`, `go.onclick = () => { ${alertBox} };`),
   // control: one field points to the message
   '/single': page(two('', 'aria-describedby="m"') + '<div id="box"></div>', `go.onclick = () => { e.setAttribute('aria-invalid', 'true'); ${alertBox} };`),
 };
@@ -50,6 +52,10 @@ has('…the mark is in the listing', out, '"End date" ="2026-12-10" [invalid]');
 out = await book('/range-near');
 lacks('a shared message that stands under the first field is not said with it', out, FIELD_LINE);
 has('…and is still in the result', out, MSG);
+
+out = await book('/range-hidden');
+has('of two fields that point to it, one is hidden: the message is said with the one that is shown', out, `↳ the page gives "${MSG}" for "End date"`);
+lacks('…not with the hidden one', out, 'for "Start date"');
 
 out = await book('/dup-id');
 has('an id two elements share: the message is said with the field it stands by', out, '↳ the page gives "Enter an end date" for "End date"');

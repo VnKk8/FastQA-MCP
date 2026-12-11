@@ -237,14 +237,20 @@ export function probeInit() {
                 const by = document.querySelectorAll(`[aria-errormessage~="${id}"],[aria-describedby~="${id}"]`);
                 // Whose message it is by the page's own pointers: one field, or one group (a fieldset, the radios or checkboxes
                 // of one name). When more than one points to it (the two dates of a range), the page says it is theirs
-                // together: it is said with none of them, and where it stands does not make it one field's either.
+                // together: it is said with none of them, and where it stands does not make it one field's either. A field
+                // that is not shown (a second layout the page keeps hidden) is none of them while another one is shown.
                 let owner;
                 let group = false;
                 let owners = 0;
                 const names = new Map();
+                let unseen;
                 for (let j = 0; j < by.length && j < 5; j++) {
                     const b = by[j];
                     if (b.matches(FIELD)) {
+                        if (!shown(b) && !Array.from((b.labels ?? [])).some((l) => shown(l))) {
+                            unseen ??= b;
+                            continue;
+                        }
                         if ((b.type === 'radio' || b.type === 'checkbox') && b.name) {
                             const k = `${b.type}|${b.name}`;
                             const first = names.get(k);
@@ -276,6 +282,8 @@ export function probeInit() {
                         why.group = true;
                     return owner;
                 }
+                if (unseen)
+                    return unseen; // only fields that are not shown point to it: the first of them, as before
             }
             catch { /* an id no selector can name */ }
         }
