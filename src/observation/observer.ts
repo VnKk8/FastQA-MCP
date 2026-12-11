@@ -122,6 +122,8 @@ export class Observer {
   private nReq = 0; private nPage = 0; private nFrame = 0;
   /** tracked first-party requests without a response yet */
   readonly pending = new Set<RequestRecord>();
+  /** answered requests whose body is still being read for the rules that judge it (captureBody): not judged yet */
+  private reading = new Set<RequestRecord>();
   bodyReaders = 0;
   private capturedBytes = 0;
   readonly firstParty = new Set<string>();
@@ -547,12 +549,13 @@ export class Observer {
     else if (len > c.maxBodyBytes) return skip('oversized');
     if (this.bodyReaders >= c.maxBodyReaders) return skip('reader-limit');
     if (this.capturedBytes >= c.maxBytes / 2) return skip('capture-budget');
-    rec.body = { state: 'pending' }; this.bodyReaders++;
+    rec.body = { state: 'pending' }; this.bodyReaders++; this.reading.add(rec);
     let settled = false; let raw: unknown;
     const done = () => {
       if (settled) return;
       settled = true; clearTimeout(timer);
       if (!this.disposed) rules(raw);
+      this.reading.delete(rec);
       if (rec.endedMs !== undefined) this.finish(rec);
     };
     // The reader slot is released when the read itself ends, not when we stop waiting for it.
@@ -632,18 +635,21 @@ export class Observer {
   /**
    * Bounded drain of the requests that are pending right now (later traffic, e.g. polling, is not waited for).
    * Never an unbounded network-idle wait: it returns at the deadline and reports what was still open.
+   * Open is a request without an answer, and one whose answer's body the rules have not read yet: a rule that judges
+   * the body has not judged it, so a run that ends there is as incomplete as one that waits for the answer itself.
    */
   async drain(timeoutMs: number): Promise<{ pending: RequestRecord[] }> {
-    const waiting = [...this.pending];
+    const waiting = [...this.pending, ...this.reading];
+    const open = (r: RequestRecord) => this.pending.has(r) || this.reading.has(r);
     const end = Date.now() + timeoutMs;
-    while (Date.now() < end && (waiting.some((r) => this.pending.has(r)) || this.bodyReaders > 0)) await new Promise((r) => setTimeout(r, 25));
-    return { pending: waiting.filter((r) => this.pending.has(r)) };
+    while (Date.now() < end && (waiting.some(open) || this.bodyReaders > 0)) await new Promise((r) => setTimeout(r, 25));
+    return { pending: waiting.filter(open) };
   }
 
   dispose() {
     if (this.disposed) return;
     this.finalCoverage = this.coverage(); // what was still open when the session ended stays visible afterwards
     this.disposed = true; this.endedAt = new Date();
-    this.pending.clear();
+    this.pending.clear(); this.reading.clear();
   }
 }

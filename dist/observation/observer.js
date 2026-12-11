@@ -135,6 +135,8 @@ export class Observer {
     nFrame = 0;
     /** tracked first-party requests without a response yet */
     pending = new Set();
+    /** answered requests whose body is still being read for the rules that judge it (captureBody): not judged yet */
+    reading = new Set();
     bodyReaders = 0;
     capturedBytes = 0;
     firstParty = new Set();
@@ -714,6 +716,7 @@ export class Observer {
             return skip('capture-budget');
         rec.body = { state: 'pending' };
         this.bodyReaders++;
+        this.reading.add(rec);
         let settled = false;
         let raw;
         const done = () => {
@@ -723,6 +726,7 @@ export class Observer {
             clearTimeout(timer);
             if (!this.disposed)
                 rules(raw);
+            this.reading.delete(rec);
             if (rec.endedMs !== undefined)
                 this.finish(rec);
         };
@@ -820,13 +824,16 @@ export class Observer {
     /**
      * Bounded drain of the requests that are pending right now (later traffic, e.g. polling, is not waited for).
      * Never an unbounded network-idle wait: it returns at the deadline and reports what was still open.
+     * Open is a request without an answer, and one whose answer's body the rules have not read yet: a rule that judges
+     * the body has not judged it, so a run that ends there is as incomplete as one that waits for the answer itself.
      */
     async drain(timeoutMs) {
-        const waiting = [...this.pending];
+        const waiting = [...this.pending, ...this.reading];
+        const open = (r) => this.pending.has(r) || this.reading.has(r);
         const end = Date.now() + timeoutMs;
-        while (Date.now() < end && (waiting.some((r) => this.pending.has(r)) || this.bodyReaders > 0))
+        while (Date.now() < end && (waiting.some(open) || this.bodyReaders > 0))
             await new Promise((r) => setTimeout(r, 25));
-        return { pending: waiting.filter((r) => this.pending.has(r)) };
+        return { pending: waiting.filter(open) };
     }
     dispose() {
         if (this.disposed)
@@ -835,5 +842,6 @@ export class Observer {
         this.disposed = true;
         this.endedAt = new Date();
         this.pending.clear();
+        this.reading.clear();
     }
 }
