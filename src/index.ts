@@ -15,15 +15,15 @@ import { runScript, resumeRun, pauseRun, cancelRun, endLiveRun, liveRun, askOf, 
 import { uiExtension, runViewHtml, showsApps, RUN_VIEW, UI_MIME, VIEW_KEY, VIEW_META } from './ui-app.js';
 import { humanResult, humanJournal, learnNames, stepWords } from './ui-view.js';
 import { takeAnswer, askLater, askFormLater, answerOf, formOf, type AskContext, type Question, type Answer } from './ask.js';
-import { Marks, checkKey, failedWords, expectedWords, pagePath, reviewItems, reviewText, reviewForm, marksFromForm, checkReport, findingReport, allReports, FORM_MAX, type FailedCheck, type CheckRun, type FindingItem, type ReportContext, type Report, type MarkAs } from './marks.js';
+import { Marks, checkKey, failedWords, expectedWords, pagePath, reviewItems, reviewText, reviewForm, marksFromForm, checkReport, findingReport, allReports, FORM_MAX, type FailedCheck, type CheckRun, type FindingItem, type ReportContext, type Report, type MarkAs, type ScopeItem } from './marks.js';
 import { pageLeads } from './leads.js';
 import { STEP_KINDS, labelOf } from './runner.js';
 import { runBatch, READS_MAX, qualityOf, structured, type BatchResult, type QualityResult } from './exec.js';
 import { saveFlow, loadFlow, listFlows, runSuite, exportFlow, recentRuns, FLOW_DIR, MAX_WORKERS, type FlowRun } from './flows.js';
 import { renderMatrix } from './permissions.js';
 import { recordBehaviour } from './quality/baseline.js';
-import { pruneScreenshots, saveShot, FileExistsError, safe, useRootDir, outsideProject, writeAtomic } from './dirs.js';
-import { existsSync, statSync } from 'node:fs';
+import { pruneScreenshots, saveShot, FileExistsError, safe, useRootDir, outsideProject, writeAtomic, takeHomeNote } from './dirs.js';
+import { existsSync, statSync, mkdirSync, writeFileSync, renameSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { inputRequired } from '@modelcontextprotocol/server';
 import { auditA11y, renderA11y } from './a11y.js';
@@ -172,11 +172,24 @@ type Extra = { mcpReq?: { id?: string | number; signal?: AbortSignal; envelope?:
  * without them goes on in the working folder, as before.
  */
 let rootsDone = false; let rootsRequested = false; let rootsNote: string | undefined;
+/**
+ * The client's capabilities for a call, and its era. A session that began with initialize is a 2025 session: what the
+ * client declared there holds, and a call's own capabilities (its per-request metadata) can add to it, never take it
+ * away; it is asked the 2025 way even when a call's metadata names a later protocol (Claude Desktop sends each call with
+ * protocol 2026-07-28 and capabilities that name only tasks). A 2026-07-28 session has no initialize: a call's own
+ * capabilities are all there is.
+ */
+type Caps = { roots?: unknown; elicitation?: { form?: unknown; url?: unknown } };
+function clientOf(extra: Extra | undefined): { caps: Caps[]; modern: boolean } {
+  const env = extra?.mcpReq?.envelope;
+  const init = server.server.getClientCapabilities() as Caps | undefined;
+  const call = env?.['io.modelcontextprotocol/clientCapabilities'] as Caps | undefined;
+  return { caps: [call, init].filter((c): c is Caps => !!c), modern: !init && !!env?.['io.modelcontextprotocol/protocolVersion'] };
+}
 function wantsRoots(extra: Extra | undefined): boolean {
   if (rootsDone || process.env.FASTQA_DIR || /^(off|0|false|no)$/i.test(process.env.FASTQA_ROOTS ?? '')) return false;
   if (!outsideProject() || existsSync(path.join(process.cwd(), '.fastqa'))) { rootsDone = true; return false; }
-  const caps = (extra?.mcpReq?.envelope?.['io.modelcontextprotocol/clientCapabilities'] ?? server.server.getClientCapabilities()) as { roots?: unknown } | undefined;
-  return !!caps?.roots;
+  return clientOf(extra).caps.some((c) => !!c.roots);
 }
 function adoptRoots(r: unknown): void {
   rootsDone = true;
@@ -192,11 +205,9 @@ function adoptRoots(r: unknown): void {
 /** What a call knows about asking the person (ask.ts): the client's elicitation, its era, a resent call's answer. */
 const askCtx = new WeakMap<Session, AskContext>();
 function askContextOf(extra: Extra | undefined): AskContext {
-  const env = extra?.mcpReq?.envelope;
-  const caps = (env?.['io.modelcontextprotocol/clientCapabilities'] ?? server.server.getClientCapabilities()) as { elicitation?: { form?: unknown; url?: unknown } } | undefined;
+  const { caps, modern } = clientOf(extra);
   // elicitation: {} is form elicitation (the 2025-06-18 shape); {url: {}} alone is not
-  const form = !!caps?.elicitation && (caps.elicitation.form !== undefined || caps.elicitation.url === undefined);
-  const modern = !!env?.['io.modelcontextprotocol/protocolVersion'];
+  const form = caps.some((c) => !!c.elicitation && (c.elicitation.form !== undefined || c.elicitation.url === undefined));
   let state: string | undefined;
   try { const s = extra?.mcpReq?.requestState?.(); state = typeof s === 'string' ? s : undefined; } catch { state = undefined; }
   const elicit = !modern && extra?.mcpReq?.elicitInput ? (p: Record<string, unknown>) => extra.mcpReq!.elicitInput!(p as never) : undefined;
@@ -251,15 +262,17 @@ function tool<A extends { lane?: unknown }>(fn: (a: A, lane: Lane) => Promise<Re
       }
       lane.session.signal = taskSignal(id) ?? extra?.mcpReq?.signal;
       askCtx.set(lane.session, askContextOf(extra));
+      if (showsApps(extra?.mcpReq?.envelope, server.server.getClientCapabilities() as never)) panelSessions.add(lane.session);
       if (o.files && wantsRoots(extra)) {
         const got = extra?.mcpReq?.inputResponses?.roots;
         if (got !== undefined || rootsRequested) adoptRoots(got);
-        else if (extra?.mcpReq?.envelope?.['io.modelcontextprotocol/protocolVersion']) { rootsRequested = true; return inputRequired({ inputRequests: { roots: inputRequired.listRoots() } }) as never; }
+        else if (clientOf(extra).modern) { rootsRequested = true; return inputRequired({ inputRequests: { roots: inputRequired.listRoots() } }) as never; }
         else { try { adoptRoots(await server.server.listRoots(undefined, { timeout: 10_000, signal: extra?.mcpReq?.signal })); } catch { rootsDone = true; } }
       }
       const r = await viewed(a, extra, lane, await fn(a, lane));
-      // where the files are, once, after they moved to the client's root
-      if (rootsNote && o.files) { const note = rootsNote; rootsNote = undefined; const t = r.content.find((c): c is { type: 'text'; text: string } => c.type === 'text'); if (t) t.text += `\n${note}`; }
+      // where the files are, once, after they moved to the client's root (or to the home folder, see dirs.ts)
+      const filesNote = o.files ? (rootsNote ?? takeHomeNote()) : undefined;
+      if (filesNote) { rootsNote = undefined; const t = r.content.find((c): c is { type: 'text'; text: string } => c.type === 'text'); if (t) t.text += `\n${filesNote}`; }
       return r;
     } catch (e) {
       if (e instanceof LaneError) return { content: [{ type: 'text', text: e.message }], isError: true };
@@ -317,7 +330,7 @@ const actView = (_a: unknown, lane: Lane, r: Result): Record<string, unknown> =>
   const mk = lane.session.obs ? marksOf(lane.session.obs) : undefined;
   const checks = callChecks.get(lane.session)?.map((c) => { const m = mk?.marks.get(c.id); return m ? { ...c, mark: m } : c; });
   const shot = failShots.get(lane.session); const scope = lane.session.plan?.scope();
-  return { view: humanResult(all, namesOf(lane)), ...(checks?.length ? { checks } : {}), ...(shot ? { shot: `data:image/jpeg;base64,${shot}` } : {}), ...(scope ? { scope } : {}), ...(id ? { run: id, state } : {}), ...(asks ? { ask: asks.question, checkpoint: asks.checkpoint } : {}), ...(lane.key ? { lane: lane.key } : {}) };
+  return { view: humanResult(all, namesOf(lane)), ...(checks?.length ? { checks } : {}), ...(shot ? { shot: `data:image/jpeg;base64,${shot}` } : {}), ...(scope ? { scope } : {}), ...(lane.session.obs ? { session: lane.session.obs.sessionId } : {}), ...(id ? { run: id, state } : {}), ...(asks ? { ask: asks.question, checkpoint: asks.checkpoint } : {}), ...(lane.key ? { lane: lane.key } : {}) };
 };
 /** The view's data a result was given when it was made (the review, the reports, a mark): see reviewCall. */
 const viewData = new WeakMap<Result, Record<string, unknown>>();
@@ -341,23 +354,23 @@ function namesFor(session: Session, targets: Array<string | undefined>): Map<str
   return m;
 }
 const QA_ITEMS = (obs: Observer): FindingItem[] => obs.quality.findings.filter((f) => f.status === 'candidate').map((f) => ({ id: f.id, title: f.title, expected: f.expected, actual: f.actual, occurrences: f.occurrences, severity: f.severity, confidence: f.confidence }));
+const nowWords = () => { const d = new Date(); const p = (n: number) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
 function reportContext(obs: Observer, m: Marks): ReportContext {
-  const d = new Date(); const p = (n: number) => String(n).padStart(2, '0');
   let consoleErrors = 0;
   for (const e of obs.store.all()) if (e.kind === 'console_error' || e.kind === 'page_error') consoleErrors++;
   const failedRequests = [...obs.requests.values()].filter((q) => (q as { failure?: unknown }).failure || (q.status !== undefined && q.status >= 400)).length;
-  return { browser: String(obs.environment.browser ?? 'Chromium'), viewport: m.viewport ?? 'unknown', when: `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`, fastqa: VERSION, session: obs.sessionId, failedRequests, consoleErrors };
+  return { browser: String(obs.environment.browser ?? 'Chromium'), viewport: m.viewport ?? 'unknown', when: nowWords(), fastqa: VERSION, session: obs.sessionId, failedRequests, consoleErrors };
 }
 /** The reports of a session go to .fastqa/reports/<run>/: one file each, through the session's redactor. */
-async function writeReports(obs: Observer, reps: Report[], all: boolean): Promise<{ dir: string; files: string[] }> {
-  const dir = path.join(FLOW_DIR(), 'reports', obs.runId);
+async function writeReports(src: ReviewSource, reps: Report[], all: boolean): Promise<{ dir: string; files: string[] }> {
+  const dir = path.join(FLOW_DIR(), 'reports', safe(src.runId));
   const files: string[] = [];
-  for (const r of reps) { const f = path.join(dir, `${r.id}.md`); await writeAtomic(f, obs.redactor.text(r.markdown) + '\n'); files.push(f); }
-  if (all) { const f = path.join(dir, 'all.md'); await writeAtomic(f, obs.redactor.text(allReports(reps, `Bug reports · session ${obs.sessionId}`)) + '\n'); files.push(f); }
+  for (const r of reps) { const f = path.join(dir, `${r.id}.md`); await writeAtomic(f, src.red(r.markdown) + '\n'); files.push(f); }
+  if (all) { const f = path.join(dir, 'all.md'); await writeAtomic(f, src.red(allReports(reps, `Bug reports · session ${src.sessionId}`)) + '\n'); files.push(f); }
   return { dir, files };
 }
 /** A report as the panel draws it: its words through the session's redactor. */
-const shownReport = (obs: Observer, r: Report) => ({ id: r.id, title: obs.redactor.text(r.title), fields: r.fields.map(([k, v]) => [k, obs.redactor.text(v)]), steps: r.steps.map((s) => obs.redactor.text(s)), markdown: obs.redactor.text(r.markdown) });
+const shownReport = (src: ReviewSource, r: Report) => ({ id: r.id, title: src.red(r.title), fields: r.fields.map(([k, v]) => [k, src.red(v)]), steps: r.steps.map((s) => src.red(s)), markdown: src.red(r.markdown) });
 /** The steps a QA finding came after, in words: the observation layer's actions up to it. */
 function findingSteps(obs: Observer, id: string): string[] {
   const f = obs.quality.findings.find((x) => x.id === id);
@@ -368,33 +381,71 @@ function findingSteps(obs: Observer, id: string): string[] {
 }
 
 /**
+ * What a review reads and writes. A host may send the panel's own calls to another server process than the one that
+ * ran the session (Claude Desktop runs one per connection), so the session's failed checks, findings and marks are also
+ * kept in .fastqa/review/<session>.json, redacted (for a client that shows MCP Apps only): that process marks there, and the session's own process
+ * takes those marks in before it reads or writes them, and says them in its next result.
+ */
+interface ReviewSource { m: Marks; qa: FindingItem[]; sessionId: string; runId: string; red: (s: string) => string; ctx: ReportContext; url: string; scope?: ScopeItem[]; findingSteps: (id: string) => string[]; known: (id: string) => boolean; save: () => void }
+type KeptReview = ReturnType<Marks['dump']> & { schemaVersion: 1; sessionId: string; runId: string; findings?: FindingItem[]; findingSteps?: Record<string, string[]>; url?: string; scope?: ScopeItem[]; browser?: string; failedRequests?: number; consoleErrors?: number };
+const reviewFile = (sessionId: string) => path.join(FLOW_DIR(), 'review', `${safe(sessionId)}.json`);
+/** Sessions of a client that shows MCP Apps: only their review is kept on disk (a terminal client's panel-less session writes nothing). */
+const panelSessions = new WeakSet<Session>();
+function keepFile(file: string, data: unknown): void {
+  try { mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify(data)); renameSync(tmp, file); } catch { /* not kept on disk: the review stays in memory */ }
+}
+function loadReview(sessionId: string): KeptReview | undefined {
+  try { const j = JSON.parse(readFileSync(reviewFile(sessionId), 'utf8')) as KeptReview; return j?.schemaVersion === 1 && j.sessionId === sessionId ? j : undefined; } catch { return undefined; }
+}
+/** The marks another process kept for this session, taken in. */
+function adoptKept(obs: Observer, m: Marks): void { const k = loadReview(obs.sessionId); if (k) m.adoptMarks(k.marks ?? {}); }
+function saveReview(obs: Observer, m: Marks, session?: Session): void {
+  if (!session || !panelSessions.has(session)) return;
+  adoptKept(obs, m);
+  const ctx = reportContext(obs, m); const qa = QA_ITEMS(obs);
+  keepFile(reviewFile(obs.sessionId), obs.redactor.deep({ schemaVersion: 1, sessionId: obs.sessionId, runId: obs.runId, ...m.dump(), findings: qa, findingSteps: Object.fromEntries(qa.map((f) => [f.id, findingSteps(obs, f.id)])), url: session?.page?.url() ?? '', ...(session?.plan ? { scope: session.plan.scope() } : {}), browser: ctx.browser, failedRequests: ctx.failedRequests, consoleErrors: ctx.consoleErrors }));
+  m.markSynced();
+}
+function heldSource(obs: Observer, session: Session): ReviewSource {
+  const m = marksOf(obs);
+  adoptKept(obs, m);
+  return { m, qa: QA_ITEMS(obs), sessionId: obs.sessionId, runId: obs.runId, red: (s) => obs.redactor.text(s), ctx: reportContext(obs, m), url: session.page?.url() ?? '', scope: obs === session.obs ? session.plan?.scope() : undefined,
+    findingSteps: (id) => findingSteps(obs, id), known: (id) => obs.quality.findings.some((f) => f.id === id), save: () => saveReview(obs, m, session) };
+}
+function keptSource(sessionId: string): ReviewSource | undefined {
+  const k = loadReview(sessionId);
+  if (!k) return undefined;
+  const m = Marks.from(k);
+  return { m, qa: k.findings ?? [], sessionId, runId: k.runId, red: (s) => redactor.text(s), url: k.url ?? '', scope: k.scope, findingSteps: (id) => k.findingSteps?.[id] ?? [],
+    ctx: { browser: k.browser ?? 'Chromium', viewport: m.viewport ?? 'unknown', when: nowWords(), fastqa: VERSION, session: sessionId, failedRequests: k.failedRequests ?? 0, consoleErrors: k.consoleErrors ?? 0 },
+    known: (id) => (k.findings ?? []).some((f) => f.id === id), save: () => { keepFile(reviewFile(sessionId), { ...k, marks: Object.fromEntries(m.marks) }); m.markSynced(); } };
+}
+
+/**
  * evidence {mark}, {view: "review"} (with ask and report) and {report, finding: "C-1"}: what the person decides about
  * what failed, and the bug reports (marks.ts). A mark and a review read only what the session kept: no browser.
  */
-async function reviewCall(a: { mark?: unknown; view?: string; ask?: boolean; report?: boolean; finding?: string }, lane: Lane, obs: Observer): Promise<Result> {
+async function reviewCall(a: { mark?: unknown; view?: string; ask?: boolean; report?: boolean; finding?: string }, lane: Lane, src: ReviewSource): Promise<Result> {
   const session = lane.session;
-  const m = marksOf(obs);
-  const qa = QA_ITEMS(obs);
-  const known = (id: string) => obs.quality.findings.some((f) => f.id === id);
-  const red = (s: string) => obs.redactor.text(s);
-  const scope = obs === session.obs ? session.plan?.scope() : undefined;
+  const { m, qa, known, red, scope } = src;
   if (a.mark !== undefined) {
     const list = (Array.isArray(a.mark) ? a.mark : [a.mark]).slice(0, 50) as Array<{ id?: unknown; as?: unknown; note?: unknown } | undefined>;
     const lines = list.map((x) => m.mark(String(x?.id ?? ''), x?.as as MarkAs | 'none', typeof x?.note === 'string' ? x.note : undefined, known).line);
     const id = String(list[list.length - 1]?.id ?? '');
+    src.save();
     const r = text(session, red(lines.join('\n')));
     const mk = m.marks.get(id);
     viewData.set(r, { marked: { id, ...(mk ? { mark: mk } : {}) } });
     return r;
   }
-  const ctx = reportContext(obs, m);
+  const ctx = src.ctx;
   if (a.report && a.finding && /^C-\d+$/.test(a.finding) && a.view !== 'review') {
     const c = m.checks.get(a.finding);
     if (!c) return text(session, `No failed check ${a.finding} in this session.`);
     const rep = checkReport(c, m.marks.get(c.id), ctx);
-    const { files } = await writeReports(obs, [rep], false);
+    const { files } = await writeReports(src, [rep], false);
     const r = text(session, red(`Wrote ${files[0]}\n\n${rep.markdown}`));
-    viewData.set(r, { reports: [shownReport(obs, rep)], files });
+    viewData.set(r, { reports: [shownReport(src, rep)], files });
     return r;
   }
   const said: string[] = [];
@@ -414,6 +465,7 @@ async function reviewCall(a: { mark?: unknown; view?: string; ask?: boolean; rep
       if (got.declined) said.push('The person did not answer the form: nothing was marked.');
       else {
         for (const x of got.marks) m.mark(x.id, x.as, x.note, known);
+        src.save();
         said.push(got.marks.length ? `The person marked ${got.marks.length} in the form.` : 'The person skipped every failure in the form: nothing was marked.');
       }
       const notAsked = items().filter((i) => !i.mark && !ids.includes(i.id)).length;
@@ -427,15 +479,15 @@ async function reviewCall(a: { mark?: unknown; view?: string; ask?: boolean; rep
     else {
       const reps = bugs.map((i) => (i.kind === 'check'
         ? checkReport(m.checks.get(i.id)!, i.mark, ctx)
-        : findingReport(qa.find((f) => f.id === i.id)!, i.mark, { ...ctx, url: session.page?.url() ?? '', steps: findingSteps(obs, i.id) })));
-      const { dir, files } = await writeReports(obs, reps, true);
+        : findingReport(qa.find((f) => f.id === i.id)!, i.mark, { ...ctx, url: src.url, steps: src.findingSteps(i.id) })));
+      const { dir, files } = await writeReports(src, reps, true);
       said.push(`Wrote ${reps.length} bug report${reps.length === 1 ? '' : 's'} in ${dir}:\n  ${files.slice(0, -1).join('\n  ')}\n  ${files[files.length - 1]} (all of them in one file)`);
-      data = { reports: reps.map((r) => shownReport(obs, r)), files };
+      data = { reports: reps.map((r) => shownReport(src, r)), files };
     }
   }
   const all = items();
   const r = text(session, red([...said, reviewText(all, scope)].join('\n')));
-  viewData.set(r, { review: { items: all.map((i) => ({ ...i, title: red(i.title) })), ...(scope ? { scope } : {}) }, ...data, session: obs.sessionId, ...(lane.key ? { lane: lane.key } : {}) });
+  viewData.set(r, { review: { items: all.map((i) => ({ ...i, title: red(i.title) })), ...(scope ? { scope } : {}) }, ...data, session: src.sessionId, ...(lane.key ? { lane: lane.key } : {}) });
   return r;
 }
 
@@ -982,6 +1034,8 @@ server.registerTool('act', {
   // the plan, when this batch changed what of it is still open (plan.ts): the last line, after the QA line
   const planned = session.plan ? session.plan.note(plan_item, !stopped, b.assertions.passed + b.assertions.failed > 0, b.assertions.failed > 0) : noPlan(plan_item);
   // marks the person made in the run view since the last result: the agent reads them here, once (marks.ts)
+  // kept on disk for a process the host sends the panel's calls to; the marks it kept are taken in first
+  if (marks && session.obs) { if (checked.length) saveReview(session.obs, marks, session); else adoptKept(session.obs, marks); }
   const marked = marks?.takeUnsaid() ?? '';
   return text(session, `${head}${tag(lane)}\n${shown.join('\n')}${arrived}${busy}${motionFact}${said}${leadLines}${pics}${tail}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}${planned ? `\n${planned}` : ''}${marked ? `\n${session.redactor.text(marked)}` : ''}`, structured(b, q));
 }, { control: runControl, view: actView }));
@@ -1171,8 +1225,10 @@ server.registerTool('evidence', {
   // what the person decides about what failed, and the bug reports (marks.ts): what the session kept, no browser
   if (a.mark !== undefined || view === 'review' || (report && typeof a.finding === 'string' && /^C-\d+$/.test(a.finding))) {
     const obs = pickObserver(lane, sid);
-    if (typeof obs === 'string') return text(session, obs);
-    return reviewCall(a, lane, obs);
+    // a session this process does not hold: the review another process kept on disk (a host that sends the panel's
+    // calls to another server process), else the answer pickObserver gave
+    if (typeof obs === 'string') { const kept = sid ? keptSource(sid) : undefined; return kept ? reviewCall(a, lane, kept) : text(session, obs); }
+    return reviewCall(a, lane, heldSource(obs, session));
   }
   if (view === 'forms' || view === 'visual') return pageView(session, view);
   if (!view && !report && !Object.values(rest).some((v) => v !== undefined) && !sid) {
@@ -1364,9 +1420,12 @@ server.registerTool('close', {
   const reviewed = (r: Result): Result => {
     const obs = session.obs;
     if (!obs) return r;
-    const items = reviewItems(marksOf(obs), QA_ITEMS(obs));
+    const mk = marksOf(obs);
+    adoptKept(obs, mk);
+    const items = reviewItems(mk, QA_ITEMS(obs));
     const scope = session.plan?.scope();
-    marksOf(obs).forgetUnsaid(); // the summary says every mark
+    mk.forgetUnsaid();
+    if (items.length) saveReview(obs, mk, session); // the summary says every mark
     if (!items.length) return r;
     const open = items.filter((i) => !i.mark).length;
     const t = r.content.find((c): c is { type: 'text'; text: string } => c.type === 'text');

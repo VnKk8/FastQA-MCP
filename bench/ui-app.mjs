@@ -68,6 +68,11 @@ for (const [label, o] of [['a 2026-07-28 client without the extension', { ui: fa
   await x.callTool({ name: 'open', arguments: { url: base } });
   const r = await x.callTool({ name: 'act', arguments: { steps: [{ do: 'click', target: 'Go' }] } });
   check('a 2025 client that declares the extension gets it too', !!r._meta?.[KEY], JSON.stringify(r._meta ?? null));
+  // Claude Desktop (December 2026): it declares the extension at initialize (2025-11-25), then sends each call with
+  // per-request metadata that names another protocol and only the tasks extension. What it declared still holds.
+  const env = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': { extensions: { 'io.modelcontextprotocol/tasks': {} } } };
+  const r2 = await x.callTool({ name: 'act', arguments: { steps: [{ do: 'click', target: 'Go' }] }, _meta: env });
+  check('…also when each call carries per-request capabilities that leave it out (as Claude Desktop sends them)', !!r2._meta?.[KEY]?.view, JSON.stringify(r2._meta ?? null));
   await x.callTool({ name: 'close', arguments: {} }); await x.close();
 }
 
@@ -85,7 +90,7 @@ await page.setContent(`<!doctype html><html><body><iframe id="app" sandbox="allo
     const m = ev.data; window.hostLog.push(m.method || 'response');
     if (m.method === 'ui/initialize') post({ id: m.id, result: { protocolVersion: '2026-01-26', hostInfo: { name: 'test-host', version: '0' }, hostCapabilities: { serverTools: {}, updateModelContext: { text: {} } }, hostContext: { theme: 'dark' } } });
     else if (m.method === 'ui/notifications/initialized') { post({ method: 'ui/notifications/tool-input', params: { arguments: window.toolArgs } }); post({ method: 'ui/notifications/tool-result', params: window.toolResult }); }
-    else if (m.method === 'tools/call') { const r = await window.callTool(m.params.name, m.params.arguments); post({ id: m.id, result: r }); }
+    else if (m.method === 'tools/call') { const r = await window.callTool(m.params.name, m.params.arguments); if (window.stripMeta) delete r._meta; post({ id: m.id, result: r }); }
     else if (m.method === 'ui/update-model-context') { window.contextUpdates.push(m.params); post({ id: m.id, result: {} }); }
     else if (m.method === 'ui/notifications/size-changed') window.sizes.push(m.params);
     else if (m.id !== undefined) post({ id: m.id, result: {} });
@@ -229,13 +234,19 @@ ok2 = await titled('1 BUG', '1 bug', 8000);
 check('the review in the panel: a painted count of bugs, the failures grouped', ok2 && /Bugs · 1/i.test(await app.locator('#board').innerText()), await inFrame(() => document.querySelector('main').innerText.slice(0, 300)));
 const openRows = await app.locator('#board .rows li', { has: app.locator('.quick') }).count();
 check('…what is not marked yet has quick marks on its line', openRows >= 1, String(openRows));
+// Claude Desktop answers the panel's own calls without their _meta: a mark still lands and shows
+await page.evaluate(() => { window.stripMeta = true; });
 await app.locator('#board .quick').first().getByRole('button', { name: /^Expected/ }).click();
 ok2 = await app.locator('#board h2', { hasText: /Expected · 1/i }).waitFor({ timeout: 8000 }).then(() => true, () => false);
-check('…a quick mark moves it to its group, and FastQA has it', ok2 && /expected\s+C-\d+/.test(await reviewOf()), '');
+check('…a quick mark moves it to its group, and FastQA has it, also when the host drops _meta from the panel\'s calls', ok2 && /expected\s+C-\d+/.test(await reviewOf()), '');
+await page.evaluate(() => { window.stripMeta = false; });
+// as in Claude Desktop: the panel's own calls come back without _meta, and the report is still drawn in full
+await page.evaluate(() => { window.stripMeta = true; });
 await app.getByRole('button', { name: 'Draft 1 bug report' }).click();
 ok2 = await app.locator('#who', { hasText: `bug report ${cid}` }).waitFor({ timeout: 10000 }).then(() => true, () => false);
 const rep = await app.locator('#board').innerText();
 check('Draft writes the report and shows it in the usual shape: severity, steps, expected, actual, where it is saved', ok2 && /SEVERITY/i.test(rep) && /STEPS/i.test(rep) && /EXPECTED/i.test(rep) && /ACTUAL/i.test(rep) && /saved: .*\.md/.test(rep), rep.slice(0, 400));
+await page.evaluate(() => { window.stripMeta = false; });
 await app.getByRole('button', { name: 'Copy as Markdown' }).click();
 const copied = await app.locator('#board .saved', { hasText: /copied|copy it with Ctrl\+C/ }).waitFor({ timeout: 5000 }).then(() => true, () => false);
 check('Copy as Markdown copies it, or selects it where the host does not let the panel copy', copied, '');

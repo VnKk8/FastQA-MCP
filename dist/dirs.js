@@ -1,4 +1,4 @@
-import { promises as fs } from 'node:fs';
+import { promises as fs, statSync, mkdirSync, rmdirSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { randomBytes } from 'node:crypto';
@@ -9,8 +9,44 @@ import { randomBytes } from 'node:crypto';
  */
 let rootDir;
 export const useRootDir = (dir) => { rootDir = dir; };
+/**
+ * A working folder outside any project where FastQA cannot keep its files, with no FASTQA_DIR and no root named: Claude
+ * Desktop starts servers in C:\Windows\System32, and every screenshot, flow and report was lost there without a word.
+ * The files then go to .fastqa in the home folder, and the first open says so. Checked once, by making a folder there
+ * and removing it at once; a project folder is never checked (a write that fails there is said where it fails).
+ */
+let homeBase; // undefined: not checked yet; null: the working folder is used
+let homeNote;
+function usable(dir, parent) {
+    try {
+        return statSync(dir).isDirectory();
+    }
+    catch { /* not there yet */ }
+    const probe = path.join(parent, `.fastqa-probe-${randomBytes(4).toString('hex')}`);
+    try {
+        mkdirSync(probe);
+        rmdirSync(probe);
+        return true;
+    }
+    catch {
+        return false;
+    }
+}
+function workingBase() {
+    if (homeBase === undefined) {
+        homeBase = null;
+        const cwd = process.cwd();
+        if (outsideProject(cwd) && !usable(path.join(cwd, '.fastqa'), cwd)) {
+            homeBase = os.homedir();
+            homeNote = `↳ files: ${path.join(homeBase, '.fastqa')} (this server started in ${cwd}, where it cannot write, and the client named no project folder)`;
+        }
+    }
+    return homeBase ?? process.cwd();
+}
 /** Where flows, reports, artifacts, sessions and config.json live. */
-export const FLOW_DIR = () => path.resolve(process.env.FASTQA_DIR || path.join(rootDir ?? process.cwd(), '.fastqa'));
+export const FLOW_DIR = () => path.resolve(process.env.FASTQA_DIR || path.join(rootDir ?? workingBase(), '.fastqa'));
+/** The line that says the files went to the home folder because the working folder cannot be written: once. */
+export function takeHomeNote() { FLOW_DIR(); const n = homeNote; homeNote = undefined; return n; }
 /** A working folder no project lives in: the home folder, a drive's root, an app's, a package cache's or the system's. */
 export function outsideProject(cwd = process.cwd(), home = os.homedir()) {
     const c = path.resolve(cwd);

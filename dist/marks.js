@@ -87,6 +87,48 @@ export class Marks {
     unsaid = [];
     takeUnsaid() { const s = this.unsaid.splice(0); return s.length ? `↳ marked since the last result: ${s.join(', ')}` : ''; }
     forgetUnsaid() { this.unsaid = []; }
+    /** What another server process can read and mark: a host may send the panel's calls to another process (Claude Desktop). */
+    dump() {
+        return { n: this.n, ...(this.viewport ? { viewport: this.viewport } : {}), checks: [...this.checks.values()], marks: Object.fromEntries(this.marks) };
+    }
+    static from(f) {
+        const m = new Marks();
+        m.n = f.n ?? 0;
+        m.viewport = f.viewport;
+        for (const c of f.checks ?? [])
+            m.checks.set(c.id, c);
+        for (const [k, v] of Object.entries(f.marks ?? {}))
+            if (MARK_KINDS.includes(v?.as))
+                m.marks.set(k, v);
+        m.synced = { ...(f.marks ?? {}) };
+        return m;
+    }
+    /** The marks as the file held them when this process last read or wrote it. */
+    synced = {};
+    /** The file now holds these marks (this process just wrote them). */
+    markSynced() { this.synced = Object.fromEntries(this.marks); }
+    /**
+     * The marks another process kept: what changed in the file since this process last read or wrote it stands, and is
+     * said in the next result. A mark this process made and has not written yet is never undone by an older file.
+     */
+    adoptMarks(kept) {
+        const before = this.synced;
+        this.synced = { ...kept };
+        for (const id of new Set([...Object.keys(before), ...Object.keys(kept)])) {
+            if (JSON.stringify(before[id]) === JSON.stringify(kept[id]))
+                continue;
+            const now = kept[id];
+            this.unsaid = this.unsaid.filter((s) => !s.startsWith(`${id} `));
+            if (now && MARK_KINDS.includes(now.as)) {
+                this.marks.set(id, now);
+                this.unsaid.push(`${id} ${now.as}${now.note ? ` (${JSON.stringify(now.note)})` : ''}`);
+            }
+            else {
+                this.marks.delete(id);
+                this.unsaid.push(`${id} not marked any more`);
+            }
+        }
+    }
     /**
      * A check ran: counted under its key. A failure gets an id the first time; a check that has one is updated (its
      * counts, and on a failure what it said, its page and screenshot). Returns its run when it is one of the failed checks.

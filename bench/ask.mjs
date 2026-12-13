@@ -53,6 +53,18 @@ for (const [era, modern] of [['2026-07-28', true], ['2025', false]]) {
   await c.callTool({ name: 'close', arguments: {} }); await c.close();
 }
 
+// a 2025 client whose calls carry per-request metadata naming another protocol and fewer capabilities (Claude Desktop
+// sends {extensions: {tasks}} on each call): what it declared at initialize holds, and it is asked the 2025 way. (Here
+// without tasks: a client that takes tasks gets a script as a task, which this test client does not poll.)
+{
+  const { c, asked } = await client({ modern: false, elicit: true });
+  const env = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} };
+  const r = await c.callTool({ name: 'act', arguments: { script: "return await qa.ask('Is the label right?', { choices: ['yes', 'no'] });" }, _meta: env });
+  has('a 2025 client with per-request metadata that leaves elicitation out is still asked in its form', textOf(r), /PASSED script R-\d+/, 'returned: "yes"');
+  check('…once, during the call', asked.length === 1, `asked ${asked.length}`);
+  await c.callTool({ name: 'close', arguments: {} }); await c.close();
+}
+
 // declined: the script gets null; the step says so
 {
   const { c } = await client({ modern: true, elicit: true, action: 'decline' });

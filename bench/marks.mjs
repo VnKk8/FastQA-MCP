@@ -27,14 +27,14 @@ await new Promise((r) => srv.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${srv.address().port}/`;
 const textOf = (r) => (r.content ?? []).map((x) => x.text ?? '').join('\n');
 
-async function client({ ui = false, modern = false, elicit, action = 'accept' } = {}) {
+async function client({ ui = false, modern = false, elicit, action = 'accept', dir: given } = {}) {
   const asked = [];
   const c = new Client({ name: 'marks-test', version: '0' }, {
     ...(modern ? { versionNegotiation: { mode: { pin: '2026-07-28' } } } : {}),
     capabilities: { ...(ui ? { extensions: { [UI]: { mimeTypes: ['text/html;profile=mcp-app'] } } } : {}), ...(elicit ? { elicitation: { form: {} } } : {}) },
   });
   if (elicit) c.setRequestHandler('elicitation/create', async (r) => { asked.push(r.params); return action === 'accept' ? { action, content: elicit(r.params) } : { action }; });
-  const dir = mkdtempSync(path.join(tmpdir(), 'fq-marks-'));
+  const dir = given ?? mkdtempSync(path.join(tmpdir(), 'fq-marks-'));
   await c.connect(new StdioClientTransport({ ...serverCmd(), env: { ...process.env, FASTQA_DIR: dir }, stderr: 'ignore' }));
   return { c, asked, dir };
 }
@@ -114,6 +114,7 @@ const ORDER = [{ do: 'fill', target: 'Email', value: 'ana@example.com' }, { do: 
   has('…and an id the session does not have is refused', textOf(r), 'No failed check C-7 in this session. Nothing ran.');
   r = await call(c, 'close', {});
   has('close says what failed and how much of it is marked', textOf(r), /^closed/, 'review: 2 failed checks, 0 QA findings · marked 1 bug, 0 expected, 1 question · not marked 0');
+  check('a client without the panel leaves no review file on disk (it is kept only for a panel another process may serve)', !existsSync(path.join(dir, 'review')), '');
   await c.close();
 }
 
@@ -180,6 +181,27 @@ for (const [era, modern] of [['2026-07-28', true], ['2025', false]]) {
   const sum = r._meta?.[KEY]?.review;
   check('close gives the panel the summary: the items with their marks, the scope', sum?.items?.[0]?.id === 'C-1' && sum.items[0].mark?.as === 'bug' && sum.scope?.length === 2, JSON.stringify(sum ?? null).slice(0, 300));
   await c.close();
+}
+
+// 5. a host that sends the panel's calls to another server process (Claude Desktop runs one per connection): that
+// process marks the session and drafts its reports through what the session's process kept on disk, by session id
+{
+  fixed = false;
+  const A = await client({ ui: true, modern: true });
+  await call(A.c, 'open', { url: base });
+  const r = await call(A.c, 'act', { steps: [{ do: 'expect_text', value: 'Total 44.50 €', timeout: 400 }] });
+  const sid = r._meta?.[KEY]?.session;
+  check('the panel\'s data names the session, so its calls reach it from any process', /^S-\w+$/.test(sid ?? ''), String(sid));
+  const B = await client({ dir: A.dir });
+  let t = textOf(await call(B.c, 'evidence', { mark: { id: 'C-1', as: 'bug', note: 'The total is wrong' }, session: sid }));
+  has('another process marks the session\'s failed check by its session id', t, 'C-1 marked a bug by the person: "The total is wrong".');
+  t = textOf(await call(A.c, 'act', { steps: [{ do: 'read', target: 'h1' }] }));
+  has('…the session\'s own process says that mark in its next result', t, '↳ marked since the last result: C-1 bug ("The total is wrong")');
+  t = textOf(await call(A.c, 'evidence', { view: 'review' }));
+  has('…and its review has it', t, 'bug        C-1');
+  t = textOf(await call(B.c, 'evidence', { view: 'review', report: true, session: sid }));
+  has('…and the other process writes the bug report from what was kept', t, 'Wrote 1 bug report', 'C-1.md');
+  await call(A.c, 'close', {}); await A.c.close(); await B.c.close();
 }
 
 srv.close(); srv.closeAllConnections?.();

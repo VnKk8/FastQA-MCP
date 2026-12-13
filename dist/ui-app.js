@@ -8,9 +8,10 @@ export const VIEW_KEY = 'io.github.vnkk8.fastqa/run';
 export const VIEW_META = { ui: { csp: {}, prefersBorder: true } };
 /** Whether the client that sent a request shows MCP Apps: the 2026-07-28 envelope, else what it said at initialize. */
 export function showsApps(envelope, initCaps) {
-    const caps = envelope?.['io.modelcontextprotocol/clientCapabilities'] ?? initCaps;
-    const ui = caps?.extensions?.[UI_ID];
-    return !!ui && Array.isArray(ui.mimeTypes) && ui.mimeTypes.includes(UI_MIME);
+    // what a client declared at initialize holds for its session; a call's own capabilities can add to it, not take it
+    // away (Claude Desktop declares the extension at initialize and sends each call with capabilities that name only tasks)
+    const shows = (caps) => { const ui = caps?.extensions?.[UI_ID]; return !!ui && Array.isArray(ui.mimeTypes) && ui.mimeTypes.includes(UI_MIME); };
+    return shows(envelope?.['io.modelcontextprotocol/clientCapabilities']) || shows(initCaps);
 }
 /** The server side of the extension: declared in the server's capabilities. */
 export const uiExtension = () => ({ id: UI_ID, setup(ctx) { ctx.capability({}); } });
@@ -250,6 +251,13 @@ const PAGE = `<!doctype html>
   function stamp(word, cls) { $("word").textContent = word; $("stamp").className = "stamp " + cls; }
   function call(name, args) { return send("tools/call", { name: name, arguments: args }); }
   function metaOf(r) { return (r && r._meta && r._meta[KEY]) || {}; }
+  /** the mark FastQA kept, from its answer; a host may hand the panel its own calls' answers without _meta (Claude
+      Desktop does), and then the answer's words say it: "C-1 marked a bug …", never "Nothing was marked" */
+  function markedOf(r, id, as, note) {
+    var m = metaOf(r).marked; if (m && m.mark) return m.mark;
+    var t = textOf(r);
+    return t.indexOf(id + " ") === 0 && !/Nothing was marked/.test(t) ? { as: as, note: note } : null;
+  }
   /** the lane of the result, and the session id once its lane is closed */
   function scoped(a, meta) { meta = meta || lastMeta; if (meta.lane && !meta.closed) a.lane = meta.lane; if (meta.session) a.session = meta.session; return a; }
   /** tells the model what the person did here, when the host lets the panel (FastQA keeps the marks either way) */
@@ -296,7 +304,7 @@ const PAGE = `<!doctype html>
     var m = { id: id, as: as }; if (note) m.note = note;
     box.querySelectorAll("button").forEach(function (b) { b.disabled = true; });
     call("evidence", scoped({ mark: m })).then(function (r) {
-      if (!(metaOf(r).marked && metaOf(r).marked.mark)) { box.appendChild(el("div", "note", textOf(r) || "Not marked.")); box.querySelectorAll("button").forEach(function (b) { b.disabled = false; }); return; }
+      if (!markedOf(r, id, as, note)) { box.appendChild(el("div", "note", textOf(r) || "Not marked.")); box.querySelectorAll("button").forEach(function (b) { b.disabled = false; }); return; }
       return tell("marked " + id + " " + MARK_SAID[as] + (note ? " (" + JSON.stringify(note) + ")" : "")).then(function (told) { box.replaceWith(markedLine(id, as, li, told)); });
     }, function (e) { box.appendChild(el("div", "note", "Could not mark: " + e.message)); box.querySelectorAll("button").forEach(function (b) { b.disabled = false; }); });
   }
@@ -309,7 +317,13 @@ const PAGE = `<!doctype html>
   }
   function again(c, b) {
     touched = true; b.disabled = true;
-    call("act", scoped({ recheck: c.id })).then(function (r) { show(r); touched = true; tell("ran " + c.id + " again: " + (textOf(r).split("\\n")[0] || "")); }, function () { b.disabled = false; });
+    var a = { recheck: c.id }; if (lastMeta.lane) a.lane = lastMeta.lane;
+    call("act", a).then(function (r) {
+      var first = textOf(r).split("\\n")[0] || "";
+      // a host that hands the panel its own calls' answers without _meta: what FastQA said, in a line
+      if (!metaOf(r).view) { b.replaceWith(el("span", "sent", first || "no answer")); return; }
+      show(r); touched = true; tell("ran " + c.id + " again: " + first);
+    }, function (e) { b.disabled = false; b.parentNode.appendChild(el("span", "sent", "could not run it again: " + e.message)); });
   }
   function picture(src) {
     var fig = el("figure", "shot"), img = el("img");
@@ -405,20 +419,52 @@ const PAGE = `<!doctype html>
   function quickMark(meta, item, as) {
     touched = true;
     call("evidence", scoped({ mark: { id: item.id, as: as } }, meta)).then(function (r) {
-      var mk = metaOf(r).marked && metaOf(r).marked.mark;
-      if (!mk) return;
+      var mk = markedOf(r, item.id, as);
+      if (!mk) { $("board").lastChild.textContent = textOf(r) || "Not marked."; return; }
       item.mark = mk;
       tell("marked " + item.id + " " + MARK_SAID[as]);
       renderReview(meta);
-    });
+    }, function (e) { $("board").lastChild.textContent = "Could not mark: " + e.message; });
   }
   function drafts(meta, d) {
     touched = true; d.disabled = true;
+    var said = function (t) { $("board").lastChild.textContent = t; };
     call("evidence", scoped({ view: "review", report: true }, meta)).then(function (r) {
       var m2 = metaOf(r);
-      if (m2.reports && m2.reports.length) { m2.closed = meta.closed; reports = { list: m2.reports, files: m2.files || [], i: 0, back: m2 }; renderReport(); tell("drafted " + m2.reports.length + " bug report" + (m2.reports.length === 1 ? "" : "s")); }
-      else { d.disabled = false; $("board").lastChild.textContent = textOf(r).split("\\n")[0]; }
-    }, function (e) { d.disabled = false; $("board").lastChild.textContent = "Could not draft: " + e.message; });
+      if (m2.reports && m2.reports.length) { m2.closed = meta.closed; reports = { list: m2.reports, files: m2.files || [], i: 0, back: m2 }; renderReport(); tell("drafted " + m2.reports.length + " bug report" + (m2.reports.length === 1 ? "" : "s")); return; }
+      // no report data back (a host that drops _meta from the panel's calls, as Claude Desktop does): each failed
+      // check's report by id, drawn from FastQA's own words, the Markdown its answer carries
+      var ids = ((meta.review && meta.review.items) || []).filter(function (i) { return i.mark && i.mark.as === "bug" && /^C-\\d+$/.test(i.id); }).map(function (i) { return i.id; });
+      if (!/^Wrote /.test(textOf(r)) || !ids.length) { d.disabled = false; said(textOf(r).split("\\n")[0] || "No report was written."); return; }
+      var got = [], files = [];
+      var next = function (k) {
+        if (k >= ids.length) {
+          if (!got.length) { said(textOf(r).split("\\n")[0]); return; }
+          reports = { list: got, files: files, i: 0, back: meta }; renderReport(); tell("drafted " + got.length + " bug report" + (got.length === 1 ? "" : "s"));
+          return;
+        }
+        call("evidence", scoped({ report: true, finding: ids[k] }, meta)).then(function (x) { var p = parseReport(textOf(x), ids[k]); if (p) { got.push(p.report); files.push(p.file); } next(k + 1); }, function () { next(k + 1); });
+      };
+      next(0);
+    }, function (e) { d.disabled = false; said("Could not draft: " + e.message); });
+  }
+  /** a report from FastQA's answer "Wrote <file>" and its Markdown: the same fields the view data gives */
+  function parseReport(t, id) {
+    var lines = t.split("\\n"), m = /^Wrote (.+)$/.exec(lines[0] || "");
+    if (!m) return null;
+    var md = lines.slice(2).join("\\n"), title = "", fields = [], steps = [], sec = null, body = {};
+    md.split("\\n").forEach(function (l) {
+      var h1 = /^# (.*)$/.exec(l), h2 = /^## (.*)$/.exec(l), f = /^- \\*\\*([^*]+):\\*\\* (.*)$/.exec(l), st = /^\\d+\\. (.*)$/.exec(l);
+      if (h1 && !sec) title = h1[1];
+      else if (h2) { sec = h2[1]; body[sec] = []; }
+      else if (sec === "Steps to reproduce") { if (st) steps.push(st[1]); }
+      else if (sec) { if (l.trim()) body[sec].push(l.replace(/^- /, "")); }
+      else if (f && f[1] !== "ID") fields.push([f[1], f[2]]);
+    });
+    var joined = function (k, sep) { return (body[k] || []).join(sep); };
+    if (joined("Precondition", " ")) fields.push(["Precondition", joined("Precondition", " ").replace(/\\.$/, "")]);
+    [["Expected", "Expected result"], ["Actual", "Actual result"], ["Evidence", "Evidence"], ["Notes", "Notes"]].forEach(function (p) { var v = joined(p[1], " \\u00b7 "); if (v) fields.push([p[0], v]); });
+    return title ? { file: m[1], report: { id: id, title: title, fields: fields, steps: steps, markdown: md } } : null;
   }
   /** one bug report at a time, in the usual shape */
   var TOP_FIELDS = ["Severity", "Status", "Reproduced", "Environment", "Found with", "Precondition"];
