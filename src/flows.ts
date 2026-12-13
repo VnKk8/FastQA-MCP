@@ -5,11 +5,10 @@ import { runBatch, finalize } from './exec.js';
 import { FLOW_DIR, safe, rel, writeAtomic, writeNew, pruneScreenshots } from './dirs.js';
 import { redactor, Redactor } from './privacy/redact.js';
 import { exportBundle } from './services.js';
-import { findConsentButton, COOKIE_WAIT_MS } from './cookies.js';
-import { uploadFiles, UPLOAD_MAX_BYTES } from './upload.js';
-import { swipeGesture } from './gesture.js';
-import { axeDocument } from './a11y.js';
-import { pointerAct } from './moving.js';
+import { COOKIE_WAIT_MS } from './cookies.js';
+import { UPLOAD_MAX_BYTES } from './upload.js';
+import { helperSource } from './helper-src.js';
+import { pwFirstLine } from './pw-message.js';
 import type { Mode } from './config.js';
 import type { Observer } from './observation/observer.js';
 import type { Finding } from './observation/types.js';
@@ -126,7 +125,7 @@ export async function runFlow(name: string, vars: Record<string, string> = {}, s
       if (opts.baseline === 'check') baselineLines = compareBehaviour(opts.behaviour ?? undefined, flow.name, scope, sig).lines;
     }
   } catch (e: any) {
-    stepsOk = false; lines.push(`✗ ${String(e?.message || e).split('\n')[0]}`);
+    stepsOk = false; lines.push(`✗ ${pwFirstLine(e)}`);
   }
   const policyFailed = q?.policy.outcome === 'failed';
   if (policyFailed) lines.push(`✗ QA policy (strict) — ${q!.policy.reasons.join('; ')}`);
@@ -206,7 +205,7 @@ function stepCode(s: RecordedStep): string | undefined {
  */
 const cookiesHelper = () => `    /** cookie banner: click its accept / reject button when one shows up; a page without a banner passes */
     async cookies(choice: 'accept' | 'reject', timeout = ${COOKIE_WAIT_MS}) {
-      const find: any = ${findConsentButton.toString()};
+      const find: any = ${helperSource('findConsentButton')};
       const end = Date.now() + timeout;
       for (;;) {
         for (const f of page.frames()) {
@@ -232,7 +231,7 @@ const cookiesHelper = () => `    /** cookie banner: click its accept / reject bu
  */
 const uploadHelper = () => `    /** file upload: a file input gets the files; any other element is clicked and the file picker gets them */
     async upload(target: import('@playwright/test').Locator, value: string) {
-      const make: any = ${uploadFiles.toString()};
+      const make: any = ${helperSource('uploadFiles')};
       const fs = await import('node:fs'); const path = await import('node:path');
       const dir = test.info().outputPath(\`fastqa-upload-\${Date.now()}\`);
       const paths: string[] = make(value, ${UPLOAD_MAX_BYTES}).map((f: any, i: number) => {
@@ -262,7 +261,7 @@ const uploadHelper = () => `    /** file upload: a file input gets the files; an
  */
 const swipeHelper = () => `    /** swipe on an element: "up", "down 300", "left 40%", "left 300 from right", "up 200 in 600ms" */
     async swipe(target: import('@playwright/test').Locator, value: string) {
-      const gesture: any = ${swipeGesture.toString()};
+      const gesture: any = ${helperSource('swipeGesture')};
       await gesture(page, target, value);
     },
 `;
@@ -274,7 +273,7 @@ const swipeHelper = () => `    /** swipe on an element: "up", "down 300", "left 
  */
 const actHelper = () => `    /** click, dblclick, rightclick, hover, check or uncheck on a control that never holds still */
     async act(target: import('@playwright/test').Locator, kind: string, timeout = ${DEFAULT_TIMEOUT}) {
-      const act: any = ${pointerAct.toString()};
+      const act: any = ${helperSource('pointerAct')};
       await act(target, kind, timeout);
     },
 `;
@@ -352,7 +351,7 @@ function fastqa(page: import('@playwright/test').Page) {
       const lim = order.indexOf(level) < 0 ? 1 : order.indexOf(level);
       const issues: string[] = [];
       // each document is run on its own, a frame as a frame: the source of fastqa's own run, verbatim
-      const inDocument: any = ${axeDocument.toString()};
+      const inDocument: any = ${helperSource('axeDocument')};
       for (const f of page.frames()) {
         if (f.isDetached()) continue;
         try {

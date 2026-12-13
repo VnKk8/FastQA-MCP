@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { Client } from "@modelcontextprotocol/client";
 import { start } from './demo-server.mjs';
-import { suite } from './lib.mjs';
+import { suite, RUNTIME } from './lib.mjs';
 
 const { check, has, done } = suite('package');
 const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
@@ -53,7 +53,7 @@ const srv = await start();
 const base = `http://127.0.0.1:${srv.address().port}`;
 const dir = path.join(work, 'fastqa-dir');
 const c = new Client({ name: 'package-smoke', version: '0' });
-await c.connect(new StdioClientTransport({ command: 'node', args: [path.join(installed, bin)], cwd: app, env: { ...process.env, FASTQA_DIR: dir, FASTQA_VAR_password: 'secret123' } }));
+await c.connect(new StdioClientTransport({ command: RUNTIME.exe, args: RUNTIME.args(path.join(installed, bin)), cwd: app, env: { ...process.env, FASTQA_DIR: dir, FASTQA_VAR_password: 'secret123' } }));
 const call = async (name, args = {}) => (await c.callTool({ name, arguments: args })).content.map((x) => x.text ?? '').join('\n');
 has('server reports the package version', JSON.stringify(c.getServerVersion()), `"version":"${pkg.version}"`);
 has('eight tools', (await c.listTools()).tools.map((t) => t.name).join(','), 'open,act,snapshot,screenshot,audit,evidence,flow,close');

@@ -1,8 +1,24 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { randomBytes } from 'node:crypto';
+/**
+ * The project folder a client named as its root (MCP roots), taken when the server started outside any project
+ * (outsideProject): Claude Desktop starts servers in its own folder or the home folder, where saved flows and a
+ * project's config.json are not. Set once, by the server (index.ts); the command line never has one.
+ */
+let rootDir;
+export const useRootDir = (dir) => { rootDir = dir; };
 /** Where flows, reports, artifacts, sessions and config.json live. */
-export const FLOW_DIR = () => path.resolve(process.env.FASTQA_DIR || path.join(process.cwd(), '.fastqa'));
+export const FLOW_DIR = () => path.resolve(process.env.FASTQA_DIR || path.join(rootDir ?? process.cwd(), '.fastqa'));
+/** A working folder no project lives in: the home folder, a drive's root, an app's, a package cache's or the system's. */
+export function outsideProject(cwd = process.cwd(), home = os.homedir()) {
+    const c = path.resolve(cwd);
+    if (c === path.resolve(home) || c === path.parse(c).root)
+        return true;
+    // AppData holds the apps' folders (Claude Desktop's own) but also the temp folder, where a scratch project may live
+    return /[\\/](AppData(?![\\/]Local[\\/]Temp([\\/]|$))|Program Files( \(x86\))?|Applications|Library|_npx|node_modules|System32|Windows|\.npm|\.bun|\.cache)([\\/]|$)/i.test(c);
+}
 /** File-system safe name: no separators, no traversal. */
 export const safe = (n) => n.replace(/[^\w.-]+/g, '-').slice(0, 80);
 /** Path relative to the fastqa dir with forward slashes, for use inside artifacts (never absolute). */

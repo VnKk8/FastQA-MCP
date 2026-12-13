@@ -78,7 +78,8 @@ export function summaryOf(obs: Observer, extra: BundleExtra = {}, files: Record<
     schemaVersion: 1,
     sessionId: obs.sessionId, runId: obs.runId,
     startedAt: obs.startedAt.toISOString(), endedAt: (obs.endedAt ?? new Date()).toISOString(),
-    environment: { platform: `${process.platform} ${process.arch}`, node: process.version, ...extra.environment },
+    // runtime: the engine the server ran on (node, or bun since 1.2.0); node keeps the Node version (or the version Bun reports for Node compatibility)
+    environment: { platform: `${process.platform} ${process.arch}`, node: process.version, runtime: (process.versions as Record<string, string | undefined>).bun ? `bun ${(process.versions as Record<string, string | undefined>).bun}` : `node ${process.version}`, ...extra.environment },
     policy: describeConfig(obs.cfg),
     outcomes: {
       execution: extra.execution ?? { status: batches.every((b) => b.ok !== false) ? 'passed' : 'failed' },

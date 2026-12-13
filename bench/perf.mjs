@@ -8,6 +8,7 @@ import { execSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { start } from './demo-server.mjs';
+import { RUNTIME } from './lib.mjs';
 
 const args = Object.fromEntries(process.argv.slice(2).map((a) => { const [k, v = 'true'] = a.replace(/^--/, '').split('='); return [k, v]; }));
 const SAMPLES = Number(args.samples || 30);
@@ -18,7 +19,7 @@ const srv = await start();
 const base = `http://127.0.0.1:${srv.address().port}`;
 const dir = mkdtempSync(path.join(tmpdir(), 'fq-perf-'));
 const transport = new StdioClientTransport({
-  command: 'node', args: [path.resolve(args.dist || 'dist/index.js')],
+  command: RUNTIME.exe, args: RUNTIME.args(path.resolve(args.dist || 'dist/index.js')),
   env: { ...process.env, FASTQA_DIR: dir, FASTQA_VAR_password: 'secret123' },
 });
 const c = new Client({ name: 'perf', version: '0' });

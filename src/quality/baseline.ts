@@ -30,7 +30,8 @@ export const behaviourPath = () => path.join(FLOW_DIR(), 'baselines', 'behaviour
 const DEFAULTS = { factor: 2, minDeltaMs: 200, minSamples: 5 };
 const key = (method: string, route: string) => `${method} ${route}`;
 const pct = (sorted: number[], p: number) => sorted[Math.min(sorted.length - 1, Math.ceil(p * sorted.length) - 1)];
-const machine = () => `${process.platform} ${process.arch} node ${process.version}`;
+// the runtime is part of the machine: a baseline recorded on Node is not compared with a run on Bun (FQA-205)
+const machine = () => { const bun = (process.versions as Record<string, string | undefined>).bun; return `${process.platform} ${process.arch} ${bun ? `bun ${bun}` : `node ${process.version}`}`; };
 
 /** The scope of a finished session: its first-party origins (sorted), device and the labels given for the run. */
 export function scopeOf(obs: Observer, o: { env?: string; role?: string } = {}): BaselineScope {

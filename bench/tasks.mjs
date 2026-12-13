@@ -7,7 +7,7 @@ import { mkdtempSync } from 'node:fs'; import { tmpdir } from 'node:os'; import 
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { z } from 'zod';
-import { suite, DIST } from './lib.mjs';
+import { suite, DIST, RUNTIME } from './lib.mjs';
 
 let clicks = 0;
 const srv = http.createServer((req, res) => {
@@ -22,7 +22,7 @@ const TASKS = 'io.modelcontextprotocol/tasks';
 const Any = z.object({}).passthrough();
 
 async function client(o = {}) {
-  const t = new StdioClientTransport({ command: 'node', args: [DIST], env: { ...process.env, FASTQA_DIR: mkdtempSync(path.join(tmpdir(), 'fq-tasks-')), FASTQA_HEADED: 'false' }, stderr: 'ignore' });
+  const t = new StdioClientTransport({ command: RUNTIME.exe, args: RUNTIME.args(DIST), env: { ...process.env, FASTQA_DIR: mkdtempSync(path.join(tmpdir(), 'fq-tasks-')), FASTQA_HEADED: 'false' }, stderr: 'ignore' });
   const c = new Client({ name: 'tasks-test', version: '0' }, { ...(o.modern ? { versionNegotiation: { mode: { pin: '2026-07-28' } } } : {}), capabilities: o.tasks ? { extensions: { [TASKS]: {} } } : {} });
   if (o.tasks) c.acceptResultType?.('tools/call', 'task');
   await c.connect(t);
