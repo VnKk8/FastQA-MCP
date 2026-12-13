@@ -97,7 +97,8 @@ const newDir = (p) => mkdtempSync(path.join(tmpdir(), p));
   has('HTML: steps and QA findings are separate sections', html, 'Steps and assertions <span class="ms">all passed</span>', 'QA findings', 'leads to verify, not confirmed defects', 'QA policy (strict): FAILED');
   r = await cli(`run hidden --var=base=${base} --mode=off`, env);
   has('CLI off: exit 0', `exit=${r.code}`, 'exit=0');
-  lacks('CLI off: nothing is evaluated', r.stdout, 'QA', 'F-001');
+  // the report paths name a temporary folder with a random suffix, which can hold the letters "QA" (fq-pol-3-LhF1QA)
+  lacks('CLI off: nothing is evaluated', r.stdout.replace(/^\s*(report|junit):.*$/gm, ''), 'QA', 'F-001');
   r = await cli(`run late --var=base=${base} --mode=strict`, env);
   has('strict finalization: a failure that arrives after the last step still fails the run', `exit=${r.code}\n${r.stdout}`, 'exit=1', 'NET-5XX POST /api/notifications returned 500');
   r = await cli(`run late --var=base=${base}`, env);
