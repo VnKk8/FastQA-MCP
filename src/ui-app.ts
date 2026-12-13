@@ -5,8 +5,8 @@
  * the steps as sentences, what changed on the page, the leads and the QA line; for a script run it follows the run's
  * journal through the host (evidence {view: "run"}) and offers Resume and Cancel when the run is paused, and the
  * question with its answers when the script asks the person (qa.ask). What the person does there is told to the model
- * (ui/update-model-context), so the agent does not act on a run that has moved on. The agent's own text stays one click
- * away ("What the agent sees").
+ * (ui/update-model-context), so the agent does not act on a run that has moved on. The agent's own text (refs, the page
+ * outline) is never in the view: the host shows it with the tool call.
  *
  * Its look is FastQA's (the website: ink and paper, one green, one red for a failure, its painted strokes), on the
  * host's own colours where the host gives them (light or dark), within the hosts' guidelines for apps in a chat: no
@@ -111,19 +111,24 @@ const PAGE = `<!doctype html>
   .ask p { margin: 0 0 10px; font-weight: 600; overflow-wrap: anywhere; }
   .row { display: flex; flex-wrap: wrap; gap: 8px; }
   input[type="text"] { flex: 1 1 180px; min-width: 0; font: 400 13px/1.4 var(--sans); padding: 7px 9px; border: 1px solid var(--rule); border-radius: 4px; background: var(--bg); color: var(--ink); }
-  button { font: 600 13px/1 var(--sans); padding: 8px 13px; border-radius: 4px; border: 1px solid var(--rule); background: transparent; color: var(--ink); cursor: pointer; }
+  button { position: relative; isolation: isolate; font: 600 13px/1 var(--sans); padding: 8px 13px; border-radius: 4px; border: 1px solid var(--rule); background: transparent; color: var(--ink); cursor: pointer; }
   button.go { background: var(--paint); border-color: var(--paint); color: var(--on-paint); }
-  button:hover:not(:disabled) { border-color: var(--ink); }
-  button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid var(--paint); outline-offset: 2px; }
+  /* on hover a button is painted with the stamp's brush stroke: green for an answer or Resume, ink for the others */
+  .paint { position: absolute; left: -6px; top: -4px; width: calc(100% + 12px); height: calc(100% + 8px); z-index: -1; overflow: visible; pointer-events: none; clip-path: inset(0 100% 0 0); }
+  .paint path { fill: var(--ink); } button.go .paint path { fill: var(--paint); }
+  button:hover:not(:disabled), button:focus-visible { border-color: transparent; background: transparent; color: var(--bg); }
+  button.go:hover:not(:disabled), button.go:focus-visible { color: var(--on-paint); }
+  button:hover:not(:disabled) .paint, button:focus-visible .paint { clip-path: inset(0 0 0 0); }
+  /* Details and Less: the painted rule under the word */
+  .toggle .paint { left: 0; top: auto; bottom: -4px; width: 100%; height: 5px; } .toggle .paint path { fill: var(--paint); }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--paint); outline-offset: 2px; }
   button:disabled { opacity: .45; cursor: default; }
   .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
   .note { color: var(--muted); margin-top: 6px; }
   .facts { margin-top: 14px; font: 400 11px/1.6 var(--mono); color: var(--muted); overflow-wrap: anywhere; } .facts b { color: var(--ink); font-weight: 600; }
-  details { margin-top: 10px; }
-  summary { cursor: pointer; font: 600 11px/1.4 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
-  details pre { margin: 8px 0 0; padding: 10px 12px; background: var(--sunk); font: 400 11px/1.55 var(--mono); white-space: pre-wrap; word-break: break-word; }
   @media (prefers-reduced-motion: no-preference) {
     .stamp.ok svg, .stamp.bad svg { animation: paint .55s var(--ease) both; }
+    .paint { transition: clip-path .3s var(--ease); }
     @keyframes paint { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
   }
   @media (max-width: 380px) { main { padding: 12px; } .diff li { grid-template-columns: 1fr; } .sum { display: none; } }
@@ -136,7 +141,7 @@ const PAGE = `<!doctype html>
     <span id="stamp" class="stamp plain"><svg viewBox="0 0 300 60" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path d="__SWIPE__"/></svg><span id="word">FASTQA</span></span>
     <h1 id="title">Waiting for the result</h1>
     <span id="sum" class="sum" hidden></span>
-    <button id="toggle" class="toggle" type="button" aria-expanded="true" aria-controls="body" hidden>Less</button>
+    <button id="toggle" class="toggle" type="button" aria-expanded="true" aria-controls="body" hidden><span id="toggleword">Less</span></button>
   </div>
   <div id="body">
   <p id="where" class="where" hidden></p>
@@ -158,7 +163,6 @@ const PAGE = `<!doctype html>
   <div id="notesbox" hidden><h2>Also seen</h2><ul id="notes" class="plain"></ul></div>
   <div id="valuebox" hidden><h2 id="valuehead">Checkpoint data</h2><div id="value" class="value"></div></div>
   <div id="facts" class="facts" hidden></div>
-  <details id="raw" hidden><summary>What the agent sees</summary><pre id="result"></pre></details>
   </div>
 </main>
 <script>
@@ -173,6 +177,15 @@ const PAGE = `<!doctype html>
   var quiet = false, touched = false;
   var $ = function (id) { return document.getElementById(id); };
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+  /** the brush stroke a button is painted with on hover: the stamp's (or, for Details, the rule's), read from the page */
+  function brush(b, from) {
+    var src = document.querySelector(from || "#stamp svg"), s = src.cloneNode(true);
+    s.setAttribute("class", "paint");
+    b.appendChild(s);
+    return b;
+  }
+  ["resume", "cancel", "send"].forEach(function (id) { brush($(id)); });
+  brush($("toggle"), "svg.rule");
   /** a sentence with its quoted values set apart ("Clicked "Save" (button)"): text nodes only, never HTML */
   function sentence(parent, text) {
     var re = /"((?:[^"\\\\]|\\\\.)*)"/g, at = 0, m;
@@ -232,7 +245,7 @@ const PAGE = `<!doctype html>
   function compact(on) {
     document.querySelector("main").classList.toggle("compact", on);
     $("sum").hidden = !on;
-    $("toggle").textContent = on ? "Details" : "Less";
+    $("toggleword").textContent = on ? "Details" : "Less";
     $("toggle").setAttribute("aria-expanded", String(!on));
   }
   /** one line when nothing in it needs the person: passed, no failed step, no lead, QA clean, no run waiting */
@@ -247,13 +260,23 @@ const PAGE = `<!doctype html>
   $("toggle").addEventListener("click", function () { touched = true; compact(!document.querySelector("main").classList.contains("compact")); });
 
   function show(r) {
-    var text = textOf(r), meta = (r._meta && r._meta[KEY]) || {}, v = meta.view;
-    $("result").textContent = text; $("raw").hidden = !text;
+    var meta = (r._meta && r._meta[KEY]) || {}, v = meta.view;
     $("lane").textContent = meta.lane ? "lane " + meta.lane : "";
     if (v) { render(v); decide(v, meta); }
-    else { title(r.isError ? "failed" : "done", (text.split("\\n")[0] || "").slice(0, 200)); $("raw").open = true; wake(); }
+    else { bare(r); wake(); }
     if (meta.run) follow(meta);
     else { stop(); run = null; $("runbox").hidden = true; $("askbox").hidden = true; $("who").textContent = "FastQA \\u00b7 act"; }
+  }
+
+  /** a result without FastQA's view data (a host that drops it): its outcome in words and where the details are, never the agent's text */
+  function bare(r) {
+    var first = textOf(r).split("\\n")[0] || "", w = /^(PASSED|FAILED|PAUSED|CANCELLED)\\b/.exec(first), at = /\\bat step (\\d+)\\/(\\d+)/.exec(first);
+    var status = w ? w[1].toLowerCase() : r.isError ? "failed" : "done";
+    var words = { passed: "The steps passed", failed: "The call failed", paused: "The script is paused", cancelled: "The run was cancelled", done: "Done" };
+    title(status, status === "failed" && at ? "Failed at step " + at[1] + " of " + at[2] : words[status]);
+    ["where", "steps", "changes", "leads", "notes", "value"].forEach(function (id) { $(id).textContent = ""; });
+    ["where", "stepsbox", "changesbox", "leadsbox", "notesbox", "valuebox"].forEach(function (id) { $(id).hidden = true; });
+    var f = $("facts"); f.textContent = "The agent's reply has the details."; f.hidden = false;
   }
 
   function render(v) {
@@ -275,7 +298,8 @@ const PAGE = `<!doctype html>
       else { c.appendChild(el("span", "sign", "\\u2212")); c.appendChild(el("del", "", d.from)); }
       li.appendChild(c); return li;
     });
-    list("leadsbox", "leads", v.leads, function (t) { return sentence(el("li"), t); });
+    // a lead's row is a grid ("?" and the text): its sentence is one item, so its quoted values stay in the text
+    list("leadsbox", "leads", v.leads, function (t) { var li = el("li"); li.appendChild(sentence(el("span"), t)); return li; });
     list("notesbox", "notes", v.notes, function (t) { return sentence(el("li"), t); });
     var value = v.checkpoint && v.checkpoint.data ? ["Checkpoint data", v.checkpoint.data] : v.returned !== undefined ? ["What the script returned", v.returned] : null;
     $("valuebox").hidden = !value;
@@ -312,7 +336,7 @@ const PAGE = `<!doctype html>
       $("question").textContent = run.ask.message;
       var row = $("choices"); row.textContent = "";
       var choices = run.ask.choices || [];
-      choices.forEach(function (c) { var b = el("button", "go", c); b.type = "button"; b.addEventListener("click", function () { control("resume", c); }); row.appendChild(b); });
+      choices.forEach(function (c) { var b = brush(el("button", "go", c)); b.type = "button"; b.addEventListener("click", function () { control("resume", c); }); row.appendChild(b); });
       row.hidden = !choices.length; $("free").hidden = !!choices.length;
     }
   }

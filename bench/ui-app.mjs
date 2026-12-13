@@ -102,6 +102,17 @@ check('…and the view asks the host for its size', (await page.evaluate(() => w
 // the journal comes through the host (tools/call evidence) while the run is paused
 ok = await app.locator('#journal li', { hasText: 'Paused at' }).filter({ hasText: 'rows counted' }).waitFor({ timeout: 10000 }).then(() => true, () => false);
 check('the view follows the run\'s journal through the host (evidence {view: "run"})', ok && calls.some((x) => x.name === 'evidence' && x.args.view === 'run'), JSON.stringify(calls.slice(0, 3)));
+// a button is painted with FastQA's brush stroke on hover, never at rest
+const brushed = async (loc) => {
+  const clip = () => loc.evaluate((b) => { const s = b.querySelector('svg.paint'); return s ? getComputedStyle(s).clipPath : 'no brush'; });
+  const rest = await clip();
+  await loc.hover(); await new Promise((r) => setTimeout(r, 600));
+  const hover = await clip();
+  await page.mouse.move(0, 0);
+  return { ok: rest !== 'no brush' && rest !== 'inset(0px)' && hover === 'inset(0px)', rest, hover };
+};
+let paint = await brushed(app.getByRole('button', { name: 'Resume' }));
+check('a button paints FastQA\'s brush stroke on hover, not at rest (Resume)', paint.ok, JSON.stringify(paint));
 // the person resumes it from the view
 await app.getByRole('button', { name: 'Resume' }).click();
 ok = await titled('PASSED', 'Script finished', 15000);
@@ -124,21 +135,29 @@ const tall = await page.frames()[1].evaluate(() => ({ compact: document.querySel
 const told = await page.evaluate(() => window.sizes[window.sizes.length - 1]?.height);
 check('a clean result is one line (compact), with the stamp, the headline and the QA line in short', tall.compact && tall.h < 60 && /QA clean/.test(await app.locator('#sum').innerText()), JSON.stringify(tall));
 check('…and the host is told that small height, so the panel shrinks to it', told === tall.h, `told ${told}, shown ${tall.h}`);
+paint = await brushed(app.getByRole('button', { name: 'Details' }));
+check('…its Details gets the painted rule under the word on hover', paint.ok, JSON.stringify(paint));
 await app.getByRole('button', { name: 'Details' }).click();
 const shown = await app.locator('#steps').getByText('shown as text').first().waitFor({ timeout: 5000 }).then(() => true, () => false);
 const elements = await page.frames()[1].evaluate(() => document.querySelectorAll('img, script[src], iframe, object, embed').length);
 check('page text with markup in it is shown as text, never as HTML', shown && elements === 0 && (await page.evaluate(() => window.pwned)) === undefined, `shown ${shown}, elements ${elements}`);
-// what a person reads: sentences, the change as before → after, no refs and no tool syntax outside "What the agent sees"
-const visible = await page.frames()[1].evaluate(() => { const m = document.querySelector('main').cloneNode(true); m.querySelector('#raw')?.remove(); return m.innerText; });
+// what a person reads is all the view holds: sentences, the change as before → after; no ref, no page outline and no
+// step syntax anywhere in it, even folded away (the agent's own text stays in the host's view of the tool call)
+const visible = await page.frames()[1].evaluate(() => document.querySelector('main').innerText);
+const heldText = () => page.frames()[1].evaluate(() => document.querySelector('main').textContent);
+const AGENT_TEXT = /\be\d+\b|--- [a-z ]+ ---|expect_|"do"|^\s*h\d "|screenshot saved/m;
+const agentLine = (t) => (t.match(/.*(\be\d+\b|--- [a-z ]+ ---|expect_|"do"|screenshot saved).*/) ?? [''])[0].slice(0, 160);
 check('the view reads as sentences: the step, and the change as before → after', /Read\s*#evil/.test(visible) && /button\s*Go\s*→\s*Done/.test(visible), visible.slice(0, 300));
-check('…with no ref (e1) and no step syntax (expect_, do:) in what a person reads', !/\be\d+\b/.test(visible) && !/expect_|"do"|--- changes ---/.test(visible), (visible.match(/.*\be\d+\b.*|.*expect_.*/) ?? [''])[0]);
-check('…and the agent\'s own text is one click away ("What the agent sees")', await page.frames()[1].evaluate(() => !!document.querySelector('details#raw') && /--- changes ---/.test(document.querySelector('#result').textContent)), '');
+let held = await heldText();
+check('…with no ref (e1), no page outline and no step syntax anywhere in the view, even folded away', !AGENT_TEXT.test(held), agentLine(held));
 // a script that asks the person, in a client that shows the view but cannot ask (no elicitation): the view asks
 const asking = await c.callTool({ name: 'act', arguments: { script: "return await qa.ask('Is the label right?', { choices: ['yes', 'no'] });" } });
 has('(the client cannot ask: the run pauses at the question)', textOf(asking), /PAUSED script R-\d+/, 'the script asks the person');
 await page.evaluate((r) => document.getElementById('app').contentWindow.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: r }, '*'), asking);
 const q = await app.locator('#askbox').getByText('Is the label right?').waitFor({ timeout: 5000 }).then(() => true, () => false);
 check('the view shows the script\'s question with its answers as buttons', q && (await app.locator('#choices').getByRole('button').count()) === 2, '');
+paint = await brushed(app.locator('#choices').getByRole('button', { name: 'no' }));
+check('…an answer button made for the question paints the brush on hover too', paint.ok, JSON.stringify(paint));
 await app.locator('#choices').getByRole('button', { name: 'no' }).click();
 const answered = await titled('PASSED', 'Script finished', 15000);
 check('…an answer there resumes the run with it, and the model is told', answered && (await page.evaluate(() => window.contextUpdates.some((u) => JSON.stringify(u).includes('answered \\"no\\"')))), JSON.stringify(await page.evaluate(() => window.contextUpdates)).slice(-300));
@@ -149,6 +168,22 @@ const failing = await c.callTool({ name: 'act', arguments: { steps: [{ do: 'expe
 await page.evaluate((r) => document.getElementById('app').contentWindow.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: r }, '*'), failing);
 const why = await app.locator('.why').first().waitFor({ timeout: 8000 }).then(() => true, () => false);
 check('a failed result opens in full, with the reason under the failed step', why && await page.frames()[1].evaluate(() => !document.querySelector('main').classList.contains('compact')), '');
+has('(the agent\'s text of the failure holds refs and the page outline)', textOf(failing), /--- page now ---[\s\S]*\be\d+ /);
+held = await heldText();
+check('…and the view of the failure holds none of the agent\'s text (no ref, no outline, no screenshot path)', !AGENT_TEXT.test(held), agentLine(held));
+// a host that shows the view but drops the view data from the result: a plain sentence, never the agent's text
+const bare = { ...failing }; delete bare._meta;
+await page.evaluate((r) => document.getElementById('app').contentWindow.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: r }, '*'), bare);
+const fell = await titled('FAILED', 'Failed at step 1 of 1', 5000);
+held = await heldText();
+check('a result without the view data shows the stamp and a plain headline', fell, held.slice(0, 200));
+check('…says the agent\'s reply has the details, keeps nothing of the result before, and holds no agent text', /agent's reply/.test(held) && !/Nothing like this/.test(held) && !AGENT_TEXT.test(held), agentLine(held) || held.slice(0, 200));
+// a lead with quoted values reads as one sentence on its row: its values sit in the text, not in the "?" column
+const leadView = { status: 'passed', headline: 'All 1 steps passed', steps: [{ ok: true, text: 'Checked that the page shows "Total"', notes: [] }], changes: [], diff: [], leads: ['The items add up to "44.50 €", the total says "42.50 €"'], notes: [] };
+await page.evaluate(([r]) => document.getElementById('app').contentWindow.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: r }, '*'), [{ content: [{ type: 'text', text: 'PASSED 1/1' }], _meta: { [KEY]: { view: leadView } } }]);
+await app.locator('#leads li').first().waitFor({ timeout: 5000 }).catch(() => {});
+const row = await page.frames()[1].evaluate(() => { const li = document.querySelector('#leads li'); if (!li) return null; const r = li.getBoundingClientRect(); return { h: Math.round(r.height), lefts: [...li.querySelectorAll('.v')].map((x) => Math.round(x.getBoundingClientRect().left - r.left)) }; });
+check('a lead with quoted values reads as one sentence on its row, the values beside the text', !!row && row.lefts.length === 2 && row.lefts.every((x) => x > 20) && row.h < 40, JSON.stringify(row));
 await browser.close();
 
 await c.callTool({ name: 'close', arguments: {} }); await c.close();
