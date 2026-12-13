@@ -118,17 +118,22 @@ test('a run\'s journal reads as events in plain words', () => {
 
 test('roots: a working folder no project lives in (where a server asks the client for its roots)', async () => {
   const { outsideProject } = await import('../dist/dirs.js');
-  const H = String.raw`C:\Users\Ana`;
-  const cases = [
-    [H, true], [String.raw`C:\ `.trim(), true],
-    [String.raw`C:\Users\Ana\AppData\Local\AnthropicClaude\app-1.2.3`, true],
-    [String.raw`C:\Users\Ana\AppData\Local\npm-cache\_npx\abc\node_modules\fastqa-mcp`, true],
-    [String.raw`C:\Windows\System32`, true],
-    [String.raw`C:\Users\Ana\AppData\Local\Temp\scratch-app`, false],
-    [String.raw`C:\Users\Ana\Desktop\shop`, false],
-  ];
-  for (const [p, want] of cases) assert.equal(outsideProject(p, H), want, p);
-  if (process.platform !== 'win32') {
+  // paths of the platform the test runs on: a Windows path is not an absolute path elsewhere
+  if (process.platform === 'win32') {
+    const H = String.raw`C:\Users\Ana`;
+    const cases = [
+      [H, true], [String.raw`C:\ `.trim(), true],
+      [String.raw`C:\Users\Ana\AppData\Local\AnthropicClaude\app-1.2.3`, true],
+      [String.raw`C:\Users\Ana\AppData\Local\npm-cache\_npx\abc\node_modules\fastqa-mcp`, true],
+      [String.raw`C:\Windows\System32`, true],
+      [String.raw`C:\Users\Ana\AppData\Local\Temp\scratch-app`, false],
+      [String.raw`C:\Users\Ana\Desktop\shop`, false],
+    ];
+    for (const [p, want] of cases) assert.equal(outsideProject(p, H), want, p);
+  } else {
+    assert.equal(outsideProject('/home/ana', '/home/ana'), true);
+    assert.equal(outsideProject('/home/ana/.npm/_npx/abc/node_modules/fastqa-mcp', '/home/ana'), true);
+    assert.equal(outsideProject('/tmp/scratch-app', '/home/ana'), false);
     assert.equal(outsideProject('/Users/ana/Library/Application Support/Claude', '/Users/ana'), true);
     assert.equal(outsideProject('/home/ana/code/shop', '/home/ana'), false);
     assert.equal(outsideProject('/', '/home/ana'), true);
