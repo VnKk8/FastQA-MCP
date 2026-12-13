@@ -20,13 +20,14 @@ Everything stays on your computer, in the `.fastqa` folder of your project (or t
 
 - saved flows, datasets and the files you put there for upload steps;
 - run reports, a screenshot when a replay fails, and exported Playwright specs;
-- session bundles and bug drafts, only when you ask for them or turn them on.
+- session bundles and bug drafts, only when you ask for them or turn them on;
+- bug reports (`.fastqa/reports/`, 1.2.0), only when you or the agent ask for them, written through the same masking as the results.
 
 Network requests are recorded as metadata (method, sanitized URL, status, timing), not bodies or headers. Reading JSON response bodies is off unless you turn it on for listed origins. Secrets FastQA recognises (values of secret `FASTQA_VAR_*` variables, passwords typed through a placeholder, tokens, secret-looking fields and parameters) are masked in its results, reports, flow files and specs. It cannot hide a secret it has no way to recognise in ordinary page text, and a screenshot shows the page as it was. A script run's journal (`evidence {view: "run"}`, 1.2.0) is kept in memory only, at most 400 events, redacted like the results; it ends with the server. The [reference](docs/REFERENCE.md#privacy-and-capture) has the details.
 
 On Bun, the variables Bun loads by itself from your project's `.env` files are not used by FastQA (it says which on stderr): FastQA reads only what your MCP client gives it, on Bun as on Node.
 
-An answer you give when the agent asks you something (1.2.0) goes back into the call, and the agent reads it like any result. The project folder your client names as its root is used only to decide where `.fastqa/` goes.
+An answer you give when the agent asks you something (1.2.0) goes back into the call, and the agent reads it like any result. So does how you mark what failed (bug, expected, a question with your note): it is kept in memory with the session's evidence and ends with the server. In a client that shows MCP Apps, the screenshot taken when a step fails is also sent to that client for its panel (it already is saved in `.fastqa/artifacts/`); it goes in the part of the result the model does not read, and FastQA sends it nowhere else. The project folder your client names as its root is used only to decide where `.fastqa/` goes.
 
 Keep `.fastqa/` out of version control, or at least its `sessions/`, `reports/` and `artifacts/` folders. You can delete it at any time.
 
