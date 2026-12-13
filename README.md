@@ -22,7 +22,9 @@
 
 ---
 
-> **New in 1.1.0.** Still eight tools. `act {script}` runs the agent's own Playwright-style JavaScript in one call (a loop over records, every option of a list, a whole journey with its checks) in a sandbox, every action through FastQA's runner and QA rules · `lead:` lines say what a page's own data shows wrong: a list sorted as text, a total that does not add up, a date in the wrong day/month order, an amount without its cents, a counter that contradicts its list, a value you entered shown cut or garbled · `read` and `pause` steps: one act reads many pages or records, and a paused or failed batch goes on with `act {resume}` · built on MCP SDK v2: the 2026-07-28 protocol and the earlier handshake from one server, long calls as tasks for clients that take them. Measured on 17 test cases: [every bug caught with 50–66% fewer tokens and 39–50% lower cost than Playwright MCP](#benchmark-the-same-bugs-found-for-less). See the [changelog](CHANGELOG.md).
+> **New in 1.2.0.** Still eight tools. **A run view** in Claude Desktop, claude.ai and OpenCode: each `act` comes with a small panel that reads as sentences, one slim line when all is well and open in full for a failure, a lead or a question · **the agent can ask you**: `qa.ask(question)` in a script or an `ask` step puts the question in your client's own form, and the run goes on with your answer · **script checkpoints**: `qa.checkpoint()` pauses a script, `act {run: {op: "resume"}}` goes on from there, and `evidence {view: "run"}` tells what the run did · a script's checks now mean what Playwright's mean, and are recorded for replay · **FastQA on Bun** from the same package (`bunx --bun fastqa-mcp@latest`) · flows and reports go into your project also when your client starts the server elsewhere. See the [changelog](CHANGELOG.md).
+>
+> 1.1.0 added `act {script}`, data leads (`lead:`), the `read` and `pause` steps, and MCP SDK v2. Measured with 1.1.0 on 17 test cases: [every bug caught with 50–66% fewer tokens and 39–50% lower cost than Playwright MCP](#benchmark-the-same-bugs-found-for-less).
 
 ## Why FastQA?
 
@@ -154,7 +156,7 @@ Compared by default workflow, checked against `@playwright/mcp` (its 25 tools in
 
 ## Quick start
 
-1. **Node.js 20+.** FastQA downloads the browser it runs by itself the first time it starts, and again when an update of FastQA needs a newer one ([Which browser](#which-browser)). There is nothing to install by hand.
+1. **Node.js 20+, or Bun** (`bunx --bun fastqa-mcp@latest`, the same package: [On Bun](docs/REFERENCE.md#on-bun-120)). FastQA downloads the browser it runs by itself the first time it starts, and again when an update of FastQA needs a newer one ([Which browser](#which-browser)). There is nothing to install by hand.
 2. **Add FastQA to your MCP client.** The client starts it with this command:
 
    ```bash
@@ -236,7 +238,7 @@ Or write `.mcp.json` yourself (every setting is optional; see [Settings](#settin
 }
 ```
 
-Older OpenCode versions put the server directly under `"mcp"` (without `"servers"`) and use `"enabled": true`. Check with `opencode mcp list`.
+Older OpenCode versions put the server directly under `"mcp"` (without `"servers"`) and use `"enabled": true`; OpenCode 2 reads both layouts. OpenCode 2 starts a server when a session needs it, so `opencode mcp list` can say "No MCP servers configured" before that; `opencode debug config` shows that the file was read.
 
 </details>
 
@@ -347,20 +349,22 @@ The guide is advice for the model; what FastQA guarantees is the deterministic t
 | | Tool | What it does | Main inputs |
 | :---: | :--- | :--- | :--- |
 | 🌐 | `open` | Opens a page, returns a compact snapshot (`e4 textbox "Email" [required] type:email`) and starts recording | `url`, `fresh` (new isolated context), `device` ("iPhone 13"), `cookies` (`accept` / `reject` / `keep`), `motion` (`reduce`), `cpu` (4 = a slower phone CPU, with frames per action), `lane` |
-| ⚡ | `act` | Runs up to 50 steps in one call, or one script; returns pass/fail per step, what each action did and what the page says now (`↳` lines), data leads (`lead:`) and the page diff | `steps`, `script` (JavaScript with a Playwright-like `page`, instead of steps), `snapshot` (`diff` / `full` / `none`), `strict` (no guessing on ambiguous targets), `keep_going` (a failed check does not stop the batch), `scope` (label for expected-error policies), `resume` (the steps a pause or a failed step left) |
+| ⚡ | `act` | Runs up to 50 steps in one call, or one script; returns pass/fail per step, what each action did and what the page says now (`↳` lines), data leads (`lead:`) and the page diff | `steps`, `script` (JavaScript with a Playwright-like `page`, instead of steps), `snapshot` (`diff` / `full` / `none`), `strict` (no guessing on ambiguous targets), `keep_going` (a failed check does not stop the batch), `scope` (label for expected-error policies), `resume` (the steps a pause or a failed step left), `run` (resume, pause or cancel a script run) |
 | 📄 | `snapshot` | The page as compact lines | `mode` (`interactive` / `full`), `root` (CSS scope) |
 | 📸 | `screenshot` | JPEG of the page (scaled down to a pixel budget) or of an element at full size; filled password fields are covered, and the result says both | `target`, `full_page` |
 | ♿ | `audit` | axe-core WCAG 2.1 A/AA check of the page and its frames | – |
-| 🔎 | `evidence` | Errors and failed requests; drill-down views | `view`: `summary`, `findings`, `network`, `timeline`, `discovery`, `config`, `forms` (boundary test ideas, nothing submitted), `visual` (overflow, clipped text, covered or overlapping controls, layout shift); `finding`, `action`, `path`, `details`, `report`, `session` |
+| 🔎 | `evidence` | Errors and failed requests; drill-down views | `view`: `summary`, `findings`, `network`, `timeline`, `discovery`, `config`, `forms` (boundary test ideas, nothing submitted), `visual` (overflow, clipped text, covered or overlapping controls, layout shift), `run` (what a script run did, step by step: `run`, `after`); `finding`, `action`, `path`, `details`, `report`, `session` |
 | 🔁 | `flow` | Record and replay without a model | `action`: `start`, `save`, `run`, `list`, `show`, `export`; `name` (`*` = all), `vars`, `dataset` (CSV), `mode` (`strict`), `workers` (1–8), `role` |
 | ⏹️ | `close` | Closes the browser, or with `lane` only that lane | – |
+
+**A run view in Claude Desktop, claude.ai and OpenCode (1.2.0).** These hosts show MCP Apps, and there each `act` comes with a small panel, one slim line when all is well and opened in full for a failure, a lead, a paused run or a question: what passed and failed, the QA line, and a script run followed live, with **Resume** and **Cancel** when it is paused at a checkpoint, and the question when a script asks you one. What you do there is told to the agent. Claude Code and other terminal hosts read the same result as text, as before. The panel loads nothing from the network and shows page text as text ([details](docs/REFERENCE.md#the-run-view-mcp-apps-120)).
 
 Every tool takes an optional `lane` ([parallel agents](#parallel-qa-agents)). **A step** is `{ "do": …, "target": …, "value": … }`, optionally with `timeout` (ms), `frame` (an iframe) and `within` (a container). A target is a ref (`e12`), a visible label or text (`"Log in"`), or a selector (`#id`, `css=…`, `testid=…`).
 
 | Step kinds | |
 |---|---|
 | Actions | `goto` `back` `click` `dblclick` `rightclick` `hover` `swipe` `scroll` `fill` `type` `press` `select` `check` `uncheck` `wait` `cookies` `upload` `dialog` |
-| Reading | `read` (what the page says at that point of the batch: its text, table rows, or a field's value; up to 24 a call) `pause` (stops the batch; `act {resume}` runs the rest) |
+| Reading | `read` (what the page says at that point of the batch: its text, table rows, or a field's value; up to 24 a call) `pause` (stops the batch; `act {resume}` runs the rest) `ask` (a question for the person in the client's form; the answer is on the step's line, [details](docs/REFERENCE.md#asking-the-person-120)) |
 | Assertions | `expect_text` `expect_no_text` `expect_url` `expect_title` `expect_value` `expect_visible` `expect_hidden` `expect_enabled` `expect_disabled` `expect_count` `expect_request` (`"POST /api/orders"`, status `"2xx"`) `expect_no_errors` `expect_accessible` `expect_permission` (`"allowed"` / `"denied"`) |
 
 ```json
