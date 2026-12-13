@@ -102,7 +102,7 @@ test('install lines and figures are the ones the README gives', () => {
   assert.deepEqual(entry, { mcpServers: { fastqa: { command: 'npx', args: ['-y', 'fastqa-mcp@latest'] } } });
   assert.equal(text(json), JSON.stringify(entry, null, 2), 'printed the standard way, so a copy reads like the file');
   assert.ok(text(json).split('\n').every((l) => l.length <= 30), 'no line wraps on a phone');
-  for (const figure of ['11 / 11', '28–42%', '29–58%', '62%', '52–62%', '16–32%', '37–54%']) {
+  for (const figure of ['11 / 11', '39–50%', '50–66%', '69%', '52–62%', '16–32%', '37–54%']) {
     assert.ok(readme.includes(figure), `README: ${figure}`);
     assert.ok(text(html).includes(figure), `page: ${figure}`);
   }
