@@ -91,6 +91,8 @@ export function warnLegacyTls() {
     console.error('fastqa: invalid HTTPS certificates are accepted (0.3 default). Add .fastqa/config.json to be secure by default, or set FASTQA_IGNORE_HTTPS_ERRORS.');
 }
 export const DEFAULT_TIMEOUT = Number(env.FASTQA_TIMEOUT_MS || 5000);
+/** Bytes of whole text a full snapshot asked for gives, over the page and its frames together (see snapshotInPage). */
+const WHOLE_BYTES = 8000;
 /** A page listing folds the lines shown before only when there are at least this many: a smaller saving is not worth a fold line. */
 const FOLD_MIN = 5;
 /** Lines that an open dialog or a frame on top of the page may still take once a listing is cut at its limit. */
@@ -222,8 +224,18 @@ export class Session {
     sentWith = new Map();
     /** the values the agent itself wrote into fill and type steps: the only ones a result ever echoes from a form */
     typed = new Set();
+    /** data leads said in this session (leads.ts), each once */
+    leadsSaid = new Set();
+    /** values of the form whose write the site just accepted (leads.ts echoLeads): for the rest of the call only */
+    justSaved = [];
+    /** values entered and not yet sent and accepted (exec.ts moves them to justSaved) */
+    pendingEntries = [];
+    /** counts entries saved, so that a result knows a save happened in its batch */
+    entriesSaved = 0;
     /** the checks the user asked for, when the agent passed them on (plan.ts) */
     plan;
+    /** steps a pause or a failed step left, for act {resume: id} (one batch's, once; any other act or open drops them) */
+    held;
     /** whether lastLines was cut at the line limit: what stood past it is not known */
     lastCut = false;
     /** per line of lastLines: listed after the cut, as part of what lies on top (a dialog, a frame over the screen) */
@@ -783,6 +795,7 @@ export class Session {
         this.inflight = 0;
         this.pending.clear();
         this.loading.clear();
+        this.held = undefined;
         this.lastLines = [];
         this.lastCut = false;
         this.lastTop = [];
@@ -939,7 +952,7 @@ export class Session {
         let res;
         for (let i = 0; i < 3 && !res; i++) {
             try {
-                res = await page.evaluate(snapshotInPage, { mode, root, max, base: this.refBase, extra, ...(o.mark && !root ? { mark: true } : {}), ...(o.screen && !root ? { screen: true, ...(o.over && o.over < max ? { screenOver: o.over } : {}) } : {}) });
+                res = await page.evaluate(snapshotInPage, { mode, root, max, base: this.refBase, extra, ...(o.whole ? { whole: WHOLE_BYTES } : {}), ...(o.mark && !root ? { mark: true } : {}), ...(o.screen && !root ? { screen: true, ...(o.over && o.over < max ? { screenOver: o.over } : {}) } : {}) });
             }
             catch (e) {
                 if (!/context was destroyed|navigat/i.test(String(e)))
@@ -957,6 +970,14 @@ export class Session {
         // How often a text stands is counted over the page and its frames together: a row that stands twice in a frame,
         // or once in the page and once in a frame, is not one. `framesCut`: the text of a frame could not be read (the
         // listing was cut before it, or it went away meanwhile), so the counts are not those of everything that is shown.
+        // whole text (a full snapshot asked for): one budget for the page and its frames, each frame given what is left
+        let wholeLeft = res.wholeLeft ?? 0;
+        let wholeCut = !!res.wholeCut;
+        // also with nothing left: a frame line the cut shortens then says so through wholeCut
+        const whole = () => o.whole === true;
+        const takeWhole = (r) => { if (r.wholeLeft !== undefined)
+            wholeLeft = r.wholeLeft; if (r.wholeCut)
+            wholeCut = true; };
         const counts = new Map(res.repeats ?? []);
         let framesCut = false;
         const sayFrame = (r) => {
@@ -1030,7 +1051,8 @@ export class Session {
                 try {
                     let got;
                     if (listed) {
-                        const r = await fr.frame.evaluate(snapshotInPage, { mode, max: budget, base: this.refBase });
+                        const r = await fr.frame.evaluate(snapshotInPage, { mode, max: budget, base: this.refBase, ...(whole() ? { whole: wholeLeft } : {}) });
+                        takeWhole(r);
                         got = r;
                         this.refBase = Math.max(this.refBase, r.maxRef);
                         // after a cut listing a frame's lines are new when its element was not in the page then (a payment form that
@@ -1106,7 +1128,8 @@ export class Session {
                     break;
                 }
                 try {
-                    const r = await fr.frame.evaluate(snapshotInPage, { mode, max: budget, base: this.refBase });
+                    const r = await fr.frame.evaluate(snapshotInPage, { mode, max: budget, base: this.refBase, ...(whole() ? { whole: wholeLeft } : {}) });
+                    takeWhole(r);
                     this.refBase = Math.max(this.refBase, r.maxRef);
                     const indent = '  '.repeat(fr.chain.length);
                     items.push({ line: `${'  '.repeat(fr.chain.length - 1)}frame ${JSON.stringify(fr.label)} [${fr.chain[fr.chain.length - 1]}]` });
@@ -1124,7 +1147,7 @@ export class Session {
         for (const it of [...items, ...(screen?.items ?? [])])
             if (it.ref && it.hint)
                 this.hints.set(it.ref, { hint: it.hint, code: it.code, frame: it.frame, gen: this.docGen, id: it.plain ? undefined : identityOf(it.line), ...(it.dup ? { dup: it.dup } : {}) });
-        return { items, truncated, url: res.url, title: res.title, page: res.page, texts, repeats: counts.size ? [...counts] : undefined, order: res.order, framesCut, top, screen, pics: res.pics, fate: res.fate, main: res.items.length, rootProblem: undefined };
+        return { items, truncated, url: res.url, title: res.title, page: res.page, texts, repeats: counts.size ? [...counts] : undefined, order: res.order, framesCut, top, screen, pics: res.pics, fate: res.fate, main: res.items.length, rootProblem: undefined, wholeCut: wholeCut || undefined };
     }
     /** Whether a frame's element was in the page at the previous marked listing (1) or not (0); undefined: not known. */
     async frameWas(frame) {

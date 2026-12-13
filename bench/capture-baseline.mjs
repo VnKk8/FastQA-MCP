@@ -4,8 +4,8 @@
 // FASTQA_TEST_DIST points it at the build to record (see lib.mjs). The baseline is the previous release: it was
 // recorded from the published 1.0.7 build. bench/compat.mjs runs the same script against the current build and
 // compares the result with those files.
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { Client } from "@modelcontextprotocol/client";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { exec } from 'node:child_process';
 import { promisify } from 'node:util';

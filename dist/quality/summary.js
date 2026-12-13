@@ -55,7 +55,9 @@ export function findingLine(obs, f, again = false) {
     // a failed call the page sent again: said with what came back, since a page that got its data on a second try is
     // another lead than one that gave up
     const r = retried(obs, f);
-    const title = r ? `${base} · sent again ${afterText(r.afterMs)} later and ${r.status === undefined ? 'not answered yet' : `answered ${r.status}`}${r.n > 1 ? ` (${r.n} more tries, the last answer)` : ''}` : base;
+    // a call while a later step ran may be that step's or the page's: said as such, never as a try
+    const unsure = r?.unsure ? ` · the same call came ${r.unsure === 1 ? 'once' : `${r.unsure} times`} while a later step of the test ran: sent by that step or by the page, not known` : '';
+    const title = (r?.n ? `${base} · sent again ${afterText(r.afterMs)} later and ${r.status === undefined ? 'not answered yet' : `answered ${r.status}`}${r.n > 1 ? ` (${r.n} more tries, the last answer)` : ''}` : base) + unsure;
     return `${f.id} ${f.severity.toUpperCase()} ${f.ruleId} ${title} — ${where} — ${f.evidenceIds.slice(-2).join(',') || 'no event retained'}${f.occurrences > 1 ? ` ×${f.occurrences}` : ''}${again ? ' (again)' : ''}`;
 }
 /**
@@ -76,7 +78,10 @@ export function explainFinding(obs, f) {
     // not read as "it worked". An error that was logged (an uncaught one is a JS-EXCEPTION) is a finding of its own.
     // a read that failed and was answered when the page sent it again: the page most likely has its data after all
     const r = retried(obs, f);
-    if (r && r.status !== undefined && r.status >= 200 && r.status < 300 && f.endpoint && /^(GET|HEAD)$/.test(f.endpoint.method)) {
+    // the same call while a later step ran: the page may have tried again, or the step sent it; not known, and said
+    if (r?.unsure && !r.n)
+        e.impact += `; the same call came again while a later step of the test ran (sent by that step or by the page, not known${r.unsure > 1 ? `, ${r.unsure} times` : ''})`;
+    if (r?.n && r.status !== undefined && r.status >= 200 && r.status < 300 && f.endpoint && /^(GET|HEAD)$/.test(f.endpoint.method)) {
         e.impact = `the server failed ${f.endpoint.method} ${f.endpoint.path ?? f.endpoint.route} once and answered ${r.status} when the page sent it again: the page most likely has its data (not verified)`;
     }
     if (f.ruleId === 'NET-UNPARSED' && !errorAfter(obs, f.firstSequence))

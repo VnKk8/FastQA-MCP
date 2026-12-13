@@ -1,8 +1,8 @@
 // Long batches: one act with 10, 25 and 50 clicks on a page of 50 controls, each click changing the page and sending a
 // request. Measures the act's wall time and the result size per batch length, so the cost per step can be compared
 // between builds. Usage: node bench/perf-scale.mjs [--rounds=5] [--json=out.json] [--dist=dist/index.js]
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { Client } from "@modelcontextprotocol/client";
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';

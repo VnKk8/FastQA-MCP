@@ -1,7 +1,7 @@
 // Same QA journey through @playwright/mcp and fastqa, both over real MCP stdio.
 // Measures: model round trips (tool calls), characters returned to the model, and tool-side wall time.
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { Client } from "@modelcontextprotocol/client";
 import path from 'node:path';
 import { start } from './demo-server.mjs';
 

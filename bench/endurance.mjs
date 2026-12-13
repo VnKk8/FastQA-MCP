@@ -3,8 +3,8 @@
 // while they run; the contract file changes between sessions. Every window records calls/s, p50/p95/p99 latency, server
 // RSS and errors; at the end every lane closes and all 8 browser sessions open again (no capacity leaked).
 // Usage: node bench/endurance.mjs [--minutes=1] [--lanes=4] [--window=15] [--json=out.json] [--dist=dist/index.js]
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { Client } from "@modelcontextprotocol/client";
 import { execSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -47,7 +47,7 @@ const closeWindow = () => {
 const call = async (lane, name, a, signal) => {
   const t = performance.now();
   try {
-    const r = await c.callTool({ name, arguments: { ...a, lane } }, undefined, signal ? { signal, timeout: 60_000 } : { timeout: 60_000 });
+    const r = await c.callTool({ name, arguments: { ...a, lane } }, signal ? { signal, timeout: 60_000 } : { timeout: 60_000 });
     const text = r.content.map((x) => x.text ?? '').join('\n');
     if (r.isError && !/Cancelled/.test(text)) { stats.errors++; window.errors++; if (stats.errorSamples.length < 5) stats.errorSamples.push(`${name} ${lane}: ${text.slice(0, 160)}`); }
     // every named lane's result carries its own lane tag; a secret never appears

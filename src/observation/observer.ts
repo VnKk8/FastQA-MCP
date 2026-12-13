@@ -3,7 +3,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { ConsoleMessage, Frame, Page, Request, Response } from 'playwright';
 import type { Config } from '../config.js';
-import { ActionTracker, NAVIGATES, OWN_NAVIGATION } from '../correlation/actions.js';
+import { ActionTracker, NAVIGATES, OWN_NAVIGATION, PROMPT_MS as STEP_OWN_MS } from '../correlation/actions.js';
 import { transportCode } from '../navigation.js';
 import { Redactor } from '../privacy/redact.js';
 import { QualityEngine } from '../quality/engine.js';
@@ -175,18 +175,44 @@ export class Observer {
    * after it the first one started, and the status of the last that was answered. Undefined when it was not sent again.
    * A page that tries a failed call again and gets its data is another lead than one that gives up: the finding says
    * which. A scan of the retained requests, made only for a finding that is shown.
+   * A call that a later step of the test sent itself (the step's own navigation, or data it sent: the test sent the form
+   * again) is not the page trying again, and is not counted. One that only started while a later step was carried out
+   * (a read the page makes again while the test waits for a button, a call while a field is typed into, an association
+   * the correlator calls ambiguous) may be either: it is not counted as a try, and is said apart (`unsure`), so that a
+   * real retry is never hidden.
    */
-  sameCallAfter(id: string): { n: number; afterMs: number; status?: number } | undefined {
+  sameCallAfter(id: string): { n: number; afterMs: number; status?: number; unsure?: number } | undefined {
     const first = this.requests.get(id);
     if (!first) return undefined;
-    let n = 0; let afterMs = Infinity; let last: RequestRecord | undefined;
+    let n = 0; let unsure = 0; let afterMs = Infinity; let last: RequestRecord | undefined;
     for (const r of this.requests.values()) {
       if (r === first || r.startedMs <= first.startedMs || r.method !== first.method || r.origin !== first.origin || r.route !== first.route) continue;
+      const by = this.sentByLaterStep(r, first);
+      if (by === 'sends') continue;
+      if (by === 'unsure') { unsure++; continue; }
       n++;
       afterMs = Math.min(afterMs, r.startedMs - first.startedMs);
       if (r.status !== undefined && (!last || r.startedMs > last.startedMs)) last = r;
     }
-    return n ? { n, afterMs: Math.round(afterMs), status: last?.status } : undefined;
+    return n ? { n, afterMs: Math.round(afterMs), status: last?.status, ...(unsure ? { unsure } : {}) } : unsure ? { n: 0, afterMs: 0, unsure } : undefined;
+  }
+
+  /**
+   * `r` started while an interactive step other than the one `first` belongs to was being carried out, or within the
+   * moment after it returned that the correlator counts as the step's own (ActionTracker.associate, PROMPT_MS).
+   */
+  private sentByLaterStep(r: RequestRecord, first: RequestRecord): 'sends' | 'unsure' | undefined {
+    // an ambiguous association (another step still had requests in flight) names its steps as candidates: the first is
+    // the step that was being carried out or had just ended; which one sent it is not known
+    const a = this.actions.get(r.association.actionId ?? r.association.candidateActionIds?.[0]);
+    const own = first.association.actionId ?? first.association.candidateActionIds?.[0];
+    if (!a || !a.interactive || a.actionId === own) return undefined;
+    const until = a.executedMs ?? a.endedMs;
+    if (r.startedMs < a.startedMs || (until !== undefined && r.startedMs > until + STEP_OWN_MS)) return undefined;
+    // the step's own: its navigation (direct), or data sent while a step that sends by itself ran (a click, a key)
+    if (r.association.confidence === 'direct') return 'sends';
+    if (r.association.confidence === 'inferred' && !/^(GET|HEAD|OPTIONS)$/.test(r.method) && !/^(fill|type|hover|scroll|swipe)$/.test(a.do)) return 'sends';
+    return 'unsure';
   }
 
   /**

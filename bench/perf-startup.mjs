@@ -3,8 +3,8 @@
 // Usage: node bench/perf-startup.mjs [--samples=10] [--dist=dist/index.js] [--compare=<other dist/index.js>,...] [--json=out.json]
 //        [--contract=json|yaml]   configure the demo shop contract (JSON or YAML), with payload capture for its origin
 //        [--think=ms]             wait this long after tools/list before the first open, as a model does before its first call
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { Client } from "@modelcontextprotocol/client";
 import { execSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

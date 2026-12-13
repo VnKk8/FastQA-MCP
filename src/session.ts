@@ -12,6 +12,7 @@ import { oneLine } from './util/text.js';
 import { looksLikeSelector } from './util/selector.js';
 import type { PermissionCheck } from './permissions.js';
 import { install, launchHint, exePath, HEADLESS, INSTALL_WAIT_MS } from './browsers.js';
+import type { Entry } from './leads.js';
 
 /** value: what expect_value reads, a field or a control with a state or a number (a checkbox, a switch, a progress bar) */
 export type Intent = 'click' | 'fill' | 'any' | 'value';
@@ -155,6 +156,8 @@ export function warnLegacyTls() {
   console.error('fastqa: invalid HTTPS certificates are accepted (0.3 default). Add .fastqa/config.json to be secure by default, or set FASTQA_IGNORE_HTTPS_ERRORS.');
 }
 export const DEFAULT_TIMEOUT = Number(env.FASTQA_TIMEOUT_MS || 5000);
+/** Bytes of whole text a full snapshot asked for gives, over the page and its frames together (see snapshotInPage). */
+const WHOLE_BYTES = 8000;
 /** A page listing folds the lines shown before only when there are at least this many: a smaller saving is not worth a fold line. */
 const FOLD_MIN = 5;
 /** Lines that an open dialog or a frame on top of the page may still take once a listing is cut at its limit. */
@@ -277,8 +280,18 @@ export class Session {
   sentWith = new Map<string, Set<string>>();
   /** the values the agent itself wrote into fill and type steps: the only ones a result ever echoes from a form */
   typed = new Set<string>();
+  /** data leads said in this session (leads.ts), each once */
+  leadsSaid = new Set<string>();
+  /** values of the form whose write the site just accepted (leads.ts echoLeads): for the rest of the call only */
+  justSaved: Entry[] = [];
+  /** values entered and not yet sent and accepted (exec.ts moves them to justSaved) */
+  pendingEntries: Entry[] = [];
+  /** counts entries saved, so that a result knows a save happened in its batch */
+  entriesSaved = 0;
   /** the checks the user asked for, when the agent passed them on (plan.ts) */
   plan?: Plan;
+  /** steps a pause or a failed step left, for act {resume: id} (one batch's, once; any other act or open drops them) */
+  held?: { id: string; rest: Step[] };
   /** whether lastLines was cut at the line limit: what stood past it is not known */
   lastCut = false;
   /** per line of lastLines: listed after the cut, as part of what lies on top (a dialog, a frame over the screen) */
@@ -672,6 +685,7 @@ export class Session {
       await (maxMs === undefined ? closing : within(closing, maxMs));
     }
     this.context = undefined; this.page = undefined; this.inflight = 0; this.pending.clear(); this.loading.clear();
+    this.held = undefined;
     this.lastLines = []; this.lastCut = false; this.lastTop = []; this.lastMain = 0; this.hints.clear(); this.consentAsked.clear(); this.events = []; this.leftTo = undefined;
     this.dialogArm = undefined; // an armed prompt answer lives no longer than its context
     await removeMadeDirs(this.madeDirs.splice(0));
@@ -809,13 +823,13 @@ export class Session {
    * `o.over`: the screen part is read for a page of more lines than this, and holds at most this many (`items` is still
    * the page up to `max`, which a diff is made from).
    */
-  async snapshot(mode: 'interactive' | 'full' = 'interactive', root?: string, max = Number(env.FASTQA_MAX_LINES || 250), o: { screen?: boolean; over?: number; mark?: boolean } = {}) {
+  async snapshot(mode: 'interactive' | 'full' = 'interactive', root?: string, max = Number(env.FASTQA_MAX_LINES || 250), o: { screen?: boolean; over?: number; mark?: boolean; whole?: boolean } = {}) {
     const page = this.page!;
     // what lies on top of a long page (an open dialog, a frame over the middle of the screen) is listed after the cut too
     let extra = root ? 0 : ON_TOP_LINES;
     let res: Awaited<ReturnType<typeof snapshotInPage>> | undefined;
     for (let i = 0; i < 3 && !res; i++) {
-      try { res = await page.evaluate(snapshotInPage, { mode, root, max, base: this.refBase, extra, ...(o.mark && !root ? { mark: true } : {}), ...(o.screen && !root ? { screen: true, ...(o.over && o.over < max ? { screenOver: o.over } : {}) } : {}) }); }
+      try { res = await page.evaluate(snapshotInPage, { mode, root, max, base: this.refBase, extra, ...(o.whole ? { whole: WHOLE_BYTES } : {}),...(o.mark && !root ? { mark: true } : {}), ...(o.screen && !root ? { screen: true, ...(o.over && o.over < max ? { screenOver: o.over } : {}) } : {}) }); }
       catch (e) { if (!/context was destroyed|navigat/i.test(String(e))) throw e; await page.waitForLoadState('domcontentloaded').catch(() => {}); }
     }
     if (!res) throw new Error('Page kept navigating; could not take a snapshot');
@@ -826,6 +840,11 @@ export class Session {
     // How often a text stands is counted over the page and its frames together: a row that stands twice in a frame,
     // or once in the page and once in a frame, is not one. `framesCut`: the text of a frame could not be read (the
     // listing was cut before it, or it went away meanwhile), so the counts are not those of everything that is shown.
+    // whole text (a full snapshot asked for): one budget for the page and its frames, each frame given what is left
+    let wholeLeft = res.wholeLeft ?? 0; let wholeCut = !!res.wholeCut;
+    // also with nothing left: a frame line the cut shortens then says so through wholeCut
+    const whole = () => o.whole === true;
+    const takeWhole = (r: { wholeLeft?: number; wholeCut?: boolean }) => { if (r.wholeLeft !== undefined) wholeLeft = r.wholeLeft; if (r.wholeCut) wholeCut = true; };
     const counts = new Map<string, number>(res.repeats ?? []);
     let framesCut = false;
     const sayFrame = (r: { texts: string[]; repeats?: Array<[string, number]> }) => {
@@ -877,7 +896,8 @@ export class Session {
         try {
           let got: Awaited<ReturnType<typeof snapshotInPage>> | undefined;
           if (listed) {
-            const r = await fr.frame.evaluate(snapshotInPage, { mode, max: budget, base: this.refBase });
+            const r = await fr.frame.evaluate(snapshotInPage, { mode, max: budget, base: this.refBase, ...(whole() ? { whole: wholeLeft } : {}) });
+            takeWhole(r);
             got = r;
             this.refBase = Math.max(this.refBase, r.maxRef);
             // after a cut listing a frame's lines are new when its element was not in the page then (a payment form that
@@ -920,7 +940,8 @@ export class Session {
         const budget = max - items.length - 1;
         if (budget <= 0) { truncated = true; break; }
         try {
-          const r = await fr.frame.evaluate(snapshotInPage, { mode, max: budget, base: this.refBase });
+          const r = await fr.frame.evaluate(snapshotInPage, { mode, max: budget, base: this.refBase, ...(whole() ? { whole: wholeLeft } : {}) });
+          takeWhole(r);
           this.refBase = Math.max(this.refBase, r.maxRef);
           const indent = '  '.repeat(fr.chain.length);
           items.push({ line: `${'  '.repeat(fr.chain.length - 1)}frame ${JSON.stringify(fr.label)} [${fr.chain[fr.chain.length - 1]}]` });
@@ -932,7 +953,7 @@ export class Session {
     }
     // a control without a role of its own has no role a replay could check it by: its identity is not recorded
     for (const it of [...items, ...(screen?.items ?? [])]) if (it.ref && it.hint) this.hints.set(it.ref, { hint: it.hint, code: it.code, frame: it.frame, gen: this.docGen, id: it.plain ? undefined : identityOf(it.line), ...(it.dup ? { dup: it.dup } : {}) });
-    return { items, truncated, url: res.url, title: res.title, page: res.page, texts, repeats: counts.size ? [...counts] : undefined, order: res.order, framesCut, top, screen, pics: res.pics, fate: res.fate, main: res.items.length, rootProblem: undefined as 'missing' | 'invalid' | undefined };
+    return { items, truncated, url: res.url, title: res.title, page: res.page, texts, repeats: counts.size ? [...counts] : undefined, order: res.order, framesCut, top, screen, pics: res.pics, fate: res.fate, main: res.items.length, rootProblem: undefined as 'missing' | 'invalid' | undefined, wholeCut: wholeCut || undefined };
   }
 
   /** Whether a frame's element was in the page at the previous marked listing (1) or not (0); undefined: not known. */

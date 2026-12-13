@@ -23,6 +23,11 @@ export interface SnapOptions {
    * was then (`seen`), and per line of that listing what became of its element (`fate` in the result).
    */
   mark?: boolean;
+  /**
+   * A full listing the agent asked for (the snapshot tool): the bytes of whole text still to give. A text line that is cut at 100 characters is given whole
+   * (up to 2000 characters) while 8000 bytes of such longer text are not used up; past that, lines are cut as before.
+   */
+  whole?: number;
 }
 
 /** What lies on the screen of a page that a listing cuts: those lines, and how many lie outside it under which headings. */
@@ -48,7 +53,7 @@ export interface SnapItem {
   seen?: 0 | 1 | 2;
 }
 
-export function snapshotInPage(opts: SnapOptions): { items: SnapItem[]; truncated: boolean; url: string; title: string; maxRef: number; page: { forms: number; fields: number; required: number; botCheck?: string; captcha: boolean }; /** visible text lines of the page (not with `root`) */ texts: string[]; /** those of them that stand more than once, with how often (at most 100) */ repeats?: Array<[string, number]>; /** with repeats: the places in `texts` in the order the texts stand, repeats included (left out past 1000) */ order?: number[]; /** `root` was given and matched nothing, or is not a CSS selector */ rootProblem?: 'missing' | 'invalid'; /** lines of an open dialog listed after the cut */ onTop?: number; /** opts.screen on a page that was cut */ screen?: ScreenPart; /** opts.seek: lines searched and lines that match */ seek?: { searched: number; matched: number }; /** the large pictures on the screen (not with root or seek) */ pics?: Picture[];
+export function snapshotInPage(opts: SnapOptions): { items: SnapItem[]; truncated: boolean; url: string; title: string; maxRef: number; page: { forms: number; fields: number; required: number; tables?: number; botCheck?: string; captcha: boolean }; /** visible text lines of the page (not with `root`) */ texts: string[]; /** a full listing asked for in whole ran out of its budget of whole text (SnapOptions.whole), and what was left of it */ wholeCut?: boolean; wholeLeft?: number; /** those of them that stand more than once, with how often (at most 100) */ repeats?: Array<[string, number]>; /** with repeats: the places in `texts` in the order the texts stand, repeats included (left out past 1000) */ order?: number[]; /** `root` was given and matched nothing, or is not a CSS selector */ rootProblem?: 'missing' | 'invalid'; /** lines of an open dialog listed after the cut */ onTop?: number; /** opts.screen on a page that was cut */ screen?: ScreenPart; /** opts.seek: lines searched and lines that match */ seek?: { searched: number; matched: number }; /** the large pictures on the screen (not with root or seek) */ pics?: Picture[];
   /** opts.mark, after an earlier marked listing of this document: per line of that listing, what its element is now. 2 listed; 1 still shown, past this listing's cut; 0 gone (out of the page, hidden, or no line any more) */ fate?: Array<0 | 1 | 2> } {
   const w = window as any;
   w.__fq = w.__fq || { n: 0 };
@@ -64,6 +69,15 @@ export function snapshotInPage(opts: SnapOptions): { items: SnapItem[]; truncate
   const RECORD = 'tr,[role=row],li,[role=listitem],article,[role=article],dd';
   const TEXT = 'p,li,td,th,dt,dd,span,div,strong,em,small,b,i,code,pre,blockquote,figcaption,caption';
 
+  let wholeLeft = opts.whole ?? 0; let wholeCut = false; // bytes of whole text left for a full listing asked for (shared with its frames)
+  // a line the cut shortened, given whole (up to 2000 characters) while the budget lasts; its cost is the quoted line
+  const wholeOf = (cut: string, el: Element, own = ''): string => {
+    if (opts.whole === undefined || opts.mode !== 'full' || !cut.endsWith('…')) return cut;
+    const whole = clip((el as HTMLElement).innerText || own || el.textContent || '', 2000);
+    const cost = new TextEncoder().encode(JSON.stringify(whole)).length;
+    if (cost <= wholeLeft) { wholeLeft -= cost; return whole; }
+    wholeCut = true; return cut;
+  };
   const clip = (s: string, n = 60) => {
     s = (s || '').replace(/\s+/g, ' ').trim();
     return s.length > n ? s.slice(0, n - 1) + '…' : s;
@@ -498,7 +512,7 @@ export function snapshotInPage(opts: SnapOptions): { items: SnapItem[]; truncate
     }
     if (isInfo) {
       const role = roleOf(el);
-      const txt = clip((el as HTMLElement).innerText || el.textContent || '', 100);
+      const txt = wholeOf(clip((el as HTMLElement).innerText || el.textContent || '', 100), el);
       if (!txt) return null;
       const tag = el.tagName.toLowerCase();
       const label = /^h[1-3]$/.test(tag) ? tag : role === 'dialog' ? 'dialog' : role === 'alert' ? 'alert' : 'status';
@@ -524,7 +538,9 @@ export function snapshotInPage(opts: SnapOptions): { items: SnapItem[]; truncate
     // one character says little (a letter of an index, the number of a line) and is no line, as a dash or a bar alone.
     if (own.length < 2 && !(/^[\p{L}\p{N}]$/u.test(own) && el.matches('td,th,dd'))) return null;
     if (ctlAround(el) || el.closest(INFO)) return null;
-    const txt = clip((el as HTMLElement).innerText || own, 100);
+    let txt = clip((el as HTMLElement).innerText || own, 100);
+    // asked for in full: a line the cut would shorten is given whole while the budget of such text lasts
+    txt = wholeOf(txt, el, own);
     // a short value is listed every time it occurs: three products at one price are three prices, and a sort by price
     // is read from them. A longer text that repeats (a legal line in the header and the footer) is listed once.
     // Inside a record (a row of a table or a grid, a list item, an article, a definition) it is listed once in each
@@ -860,7 +876,7 @@ export function snapshotInPage(opts: SnapOptions): { items: SnapItem[]; truncate
   const heading = clip(document.querySelector('h1')?.textContent || '', 60);
   const botCheck = forms === 0 ? (BOT.test(document.title.trim()) ? clip(document.title, 60) : BOT.test(heading) ? heading : undefined) : undefined;
   const captcha = Array.from(document.querySelectorAll('iframe')).some((f) => /recaptcha\/api2\/(anchor|bframe)|hcaptcha\.com|challenges\.cloudflare\.com|turnstile/i.test(f.src) && !/size=invisible/i.test(f.src) && visible(f));
-  const page = { forms, fields, required, botCheck, captcha };
+  const page = { forms, fields, required, botCheck, captcha, tables: document.querySelectorAll('table').length };
 
   // The large pictures on the screen (<img>, also inside <picture>): at least 150 by 150 CSS pixels, at least half of
   // each side on the screen and inside every parent that cuts its content off (a carousel's frame), for at most 20.
@@ -889,7 +905,7 @@ export function snapshotInPage(opts: SnapOptions): { items: SnapItem[]; truncate
       pics.push({ alt: clip(img.alt || '', 60), file: clip(file, 60), src: src.slice(0, 300), x: Math.round(r.left + scrollX), y: Math.round(r.top + scrollY), w: Math.round(r.width), h: Math.round(r.height) });
     }
   }
-  return { items, truncated, url: location.href, title: document.title, maxRef: w.__fq.n, page, texts, ...(again.size ? { repeats: [...again] } : {}), ...(again.size && !orderCut ? { order } : {}), ...(onTop ? { onTop } : {}), ...(screen ? { screen } : {}), ...(pics ? { pics } : {}), ...(fate ? { fate } : {}) };
+  return { items, truncated, url: location.href, title: document.title, maxRef: w.__fq.n, page, texts, ...(wholeCut ? { wholeCut } : {}), ...(opts.whole !== undefined ? { wholeLeft } : {}), ...(again.size ? { repeats: [...again] } : {}), ...(again.size && !orderCut ? { order } : {}), ...(onTop ? { onTop } : {}), ...(screen ? { screen } : {}), ...(pics ? { pics } : {}), ...(fate ? { fate } : {}) };
 }
 
 // Resolves when the DOM has been quiet for `quietMs`, or after `maxMs`.

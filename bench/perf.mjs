@@ -1,8 +1,8 @@
 // Repeatable performance harness: cold + N warm samples of the standard journey over real MCP stdio.
 // Measures browser-side tool time, response sizes, tool schema size, replay time and server RSS.
 // Usage: node bench/perf.mjs [--samples=30] [--warmup=3] [--replays=10] [--json=out.json] [--dist=dist/index.js]
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { Client } from "@modelcontextprotocol/client";
 import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { execSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
