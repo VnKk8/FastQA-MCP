@@ -25,6 +25,96 @@ const FRAMES_CAP_MS = 3000;
  * only typed.
  */
 const READ_AFTER = /^(click|dblclick|rightclick|press|select|check|uncheck|upload)$/;
+/** Bytes of quoted text the read steps of one batch give together, and what one read gives at most and at least. */
+const READ_BYTES = 16_000;
+const READ_MAX = 3_000;
+const READ_MIN = 700;
+/** Read steps one act may hold (a batch holds 50 steps: goto, read, … for 24 pages and one more step). */
+export const READS_MAX = 24;
+/**
+ * What the read steps of a batch said, as facts under each read (step index → lines). Lines that every read of three or
+ * more holds (a site's menu, a table's head, a value all records share) are given once, under the first read, so that
+ * what differs between the pages stands out and is not paid for again. A line a page holds several times is given once
+ * with its count (a repeated row may be intended: it is not dropped). Each read names its page; past the batch's budget
+ * a read's remaining lines are counted, never left out silently. Page text is quoted: it is data, never a step.
+ */
+export function readFacts(reads, asked, shown) {
+    const out = new Map();
+    if (!reads.length)
+        return out;
+    const pages = reads.filter((r) => !r.field);
+    const countsOf = (ls) => { const m = new Map(); for (const l of ls)
+        m.set(l, (m.get(l) ?? 0) + 1); return m; };
+    const counted = new Map(pages.map((r) => [r, countsOf(r.lines)]));
+    // a common line with the fewest times any read holds it: a read that holds it more often says the rest itself
+    const common = new Map();
+    if (pages.length >= 3) {
+        const cs = pages.map((r) => counted.get(r));
+        for (const l of cs[0].keys())
+            if (cs.every((c) => c.has(l)))
+                common.set(l, Math.min(...cs.map((c) => c.get(l))));
+    }
+    const each = Math.max(READ_MIN, Math.min(READ_MAX, Math.floor(READ_BYTES / reads.length)));
+    let left = READ_BYTES;
+    const list = (counts, cap) => {
+        const parts = [];
+        let used = 0;
+        let n = 0;
+        for (const [l, k] of counts) {
+            const p = JSON.stringify(l) + (k > 1 ? ` ×${k}` : '');
+            if (used + p.length + 3 > cap)
+                break;
+            parts.push(p);
+            used += p.length + 3;
+            n++;
+        }
+        left -= used;
+        return { said: parts.join(' · '), cut: counts.size - n };
+    };
+    let origin = '';
+    try {
+        origin = new URL(reads[0].url).origin;
+    }
+    catch { /* not a URL */ }
+    // the page's address without its origin when it is the first read's (the origin ends at a "/", "?", "#" or the end)
+    const where = (u) => { const s = shown(u); return origin && s.startsWith(origin) && /^([/?#]|$)/.test(s.slice(origin.length)) ? s.slice(origin.length) || '/' : s; };
+    let commonSaid = false;
+    let prev = '';
+    for (const r of reads) {
+        const f = [];
+        if (!commonSaid && common.size && !r.field) {
+            const c = list(common, Math.min(1_500, left));
+            f.push(`in all ${pages.length} reads, given once: ${c.said || '(not shown: the batch\'s read budget ran out)'}${c.cut ? ` (+${c.cut} more lines in all of them)` : ''}`);
+            commonSaid = true;
+        }
+        const page = r.url === prev ? 'same page' : where(r.url);
+        prev = r.url;
+        let mine;
+        if (r.field)
+            mine = countsOf(r.lines);
+        else {
+            mine = new Map();
+            for (const [l, k] of counted.get(r)) {
+                const rest = k - (common.get(l) ?? 0);
+                if (rest > 0)
+                    mine.set(l, common.has(l) ? k : rest);
+            }
+        }
+        // a field is one value: it is given even past the budget (a value of 300 characters at most)
+        const c = list(mine, r.field ? 320 : Math.max(0, Math.min(each, left)));
+        const head = r.field ? `read (${page}): the field holds` : `read ${page}${r.filter ? ` (${r.lines.length} of ${r.total} lines match ${JSON.stringify(r.filter)})` : ''}`;
+        const none = r.field === 'password' ? 'not read (a password)' : r.field ? 'nothing' : r.filter ? 'no line matches' : common.size && r.lines.length ? 'nothing beyond the lines all reads hold' : 'no text';
+        f.push(!c.said && c.cut
+            ? `${head}: not shown, the batch's read budget ran out (${c.cut} line${c.cut === 1 ? '' : 's'}); fewer reads in one act, or a value that keeps only matching lines`
+            : `${head}: ${c.said || none}${c.cut ? ` (+${c.cut} more lines not shown: the batch's read budget; a value keeps only matching lines)` : ''}`);
+        for (const l of r.leads ?? [])
+            f.push(`lead: ${l}`);
+        out.set(r.i, f);
+    }
+    if (asked > reads.length)
+        out.get(reads[reads.length - 1].i).push(`reads: ${reads.length} of ${asked} done; the batch stopped before the others`);
+    return out;
+}
 export async function runBatch(session, steps, o) {
     const obs = session.obs;
     const t0 = Date.now();
@@ -55,6 +145,10 @@ export async function runBatch(session, steps, o) {
     let failedAt;
     let cancelled = false;
     let softFailed = 0;
+    /** what the read steps said, for readFacts */
+    const reads = [];
+    let paused;
+    let rest;
     /** an action ran since the last settle (or none settled yet): the batch's final settle is needed */
     let unsettled = false;
     /** what was observed, as a key: when it is unchanged, judging the effects again would give the same result */
@@ -70,6 +164,14 @@ export async function runBatch(session, steps, o) {
                 cancelled = true;
                 lines.push(`${o.number ? `${String(i + 1).padStart(2)}. ` : ''}✗ cancelled before ${labelOf(step)}: no further steps ran; what ran before may already have changed data`);
                 assertions.notRun = steps.slice(i).filter((x) => x.do.startsWith('expect_')).length;
+                break;
+            }
+            // a pause: the batch stops here, nothing of it is undone, and the steps after it wait for act {resume}
+            if (step.do === 'pause') {
+                paused = i;
+                rest = steps.slice(i + 1);
+                lines.push(`${o.number ? `${String(i + 1).padStart(2)}. ` : ''}⏸ paused before step ${i + 2}/${steps.length}: ${rest.length} step${rest.length === 1 ? '' : 's'} wait (act {resume: "${batch.batchId}"} runs them; any other act or open drops them)`);
+                assertions.notRun = rest.filter((x) => x.do.startsWith('expect_')).length || undefined;
                 break;
             }
             const probed = PROBED.test(step.do) && !!session.page;
@@ -104,12 +206,29 @@ export async function runBatch(session, steps, o) {
                 if (r.ok && r.submitted && o.facts)
                     submits.set(i, { fields: r.submitted, lines: r.listed ?? session.lastLines });
                 // what the agent wrote itself (not the value of a {{placeholder}}): see sentIdeas
-                if (r.ok && o.facts && (step.do === 'fill' || step.do === 'type') && step.value && !/\{\{\w+\}\}/.test(step.value) && session.typed.size < 2000)
+                if (r.ok && (o.facts || o.kind === 'act') && (step.do === 'fill' || step.do === 'type') && step.value && !/\{\{\w+\}\}/.test(step.value) && session.typed.size < 2000)
                     session.typed.add(step.value.trim());
                 if (r.ok && r.entered)
                     entered.set(JSON.stringify([r.recorded?.target ?? step.target, r.recorded?.frame ?? step.frame, r.recorded?.within ?? step.within]), { i, e: r.entered });
+                // a value entered into a field known by its label, for the saved-but-not-shown lead (leads.ts echoLeads): it
+                // waits until a write of the site is accepted (below); never a {{placeholder}}'s value, never a password
+                if (r.ok && o.kind === 'act' && step.do === 'goto')
+                    session.pendingEntries = []; // a form left unsent
+                if (r.ok && o.kind === 'act' && /^(fill|type|select|check|uncheck)$/.test(step.do) && step.target && !/\{\{\w+\}\}/.test(step.value ?? '') && !/^\/.*\/[a-z]*$/.test(step.value ?? '')) {
+                    const t = step.target;
+                    const label = /^e\d+$/.test(t) ? session.hints.get(t)?.id?.name : /^(css=|#|\[|\.|testid=|\/\/|xpath=)/.test(t) ? undefined : t;
+                    const secret = /pass(wort|word|e)?|mot de passe|contrase|geslo|heslo|jelsz|parool|parol|salasana|kennwort/i.test(label ?? '');
+                    if (label && !secret && session.pendingEntries.length < 40) {
+                        const kind = step.do === 'select' ? 'choice' : /check/.test(step.do) ? 'box' : 'text';
+                        const value = kind === 'box' ? String(step.do === 'check') : (step.value ?? '').trim();
+                        if (value)
+                            session.pendingEntries = [...session.pendingEntries.filter((x) => x.label !== label), { label: label.slice(0, 80), value: value.slice(0, 200), kind }];
+                    }
+                }
                 lines.push(o.number ? `${String(i + 1).padStart(2)}. ${r.line}` : r.line);
                 facts[i] = (r.facts ?? []).map((f) => FACT + f);
+                if (r.ok && r.read && o.facts)
+                    reads.push({ i, ...r.read });
                 // the settle belongs to the action: requests it triggers are attributed while it runs
                 if (r.ok && SETTLE_AFTER.test(step.do)) {
                     await session.settle(o.settleMs ?? 1500, stepStart);
@@ -172,6 +291,20 @@ export async function runBatch(session, steps, o) {
                         lastOwner = i;
                     }
                 }
+                // the values entered are saved once this step's write was answered 2xx or 3xx, unless the page still holds them
+                // in its fields (a refused form shown again with what was typed): for the rest of this call, a record that does
+                // not show them is a lead (leads.ts echoLeads)
+                if (r.ok && o.kind === 'act' && session.pendingEntries.length && session.page && /^(click|dblclick|press|check|uncheck|select)$/.test(step.do)) {
+                    const wrote = [...obs.requests.values()].some((q) => q.batchId === batch.batchId && q.association?.actionId === action.actionId && !/^(GET|HEAD|OPTIONS)$/.test(q.method) && q.status !== undefined && q.status < 400);
+                    if (wrote) {
+                        const held = await session.page.evaluate(() => Array.from(document.querySelectorAll('input:not([type=checkbox]):not([type=radio]):not([type=hidden]),textarea')).map((e) => e.value.trim()).filter(Boolean)).catch(() => []);
+                        const saved = session.pendingEntries.splice(0).filter((e) => !(e.kind === 'text' && held.includes(e.value)));
+                        if (saved.length) {
+                            session.justSaved = saved;
+                            session.entriesSaved++;
+                        }
+                    }
+                }
             }
             finally {
                 obs.actions.endAction(action, stepOk);
@@ -191,6 +324,8 @@ export async function runBatch(session, steps, o) {
                     continue;
                 }
                 failedAt = i + 1;
+                if (!cancelled)
+                    rest = steps.slice(i + 1);
                 // the assertions after the failed step never ran: they are neither passed nor failed
                 assertions.notRun = steps.slice(cancelled ? i : i + 1).filter((x) => x.do.startsWith('expect_')).length;
                 break;
@@ -283,6 +418,9 @@ export async function runBatch(session, steps, o) {
         session.strictNow = undefined;
         obs.actions.endBatch(batch, ok);
     }
+    // the read steps: said together once the batch has run (lines all of them hold are given once)
+    for (const [i, f] of readFacts(reads, steps.filter((s) => s.do === 'read').length, (u) => session.redactor.pageUrl(u)))
+        (facts[i] ??= []).push(...f.map((l) => FACT + l));
     let text = lines;
     const ties = [];
     if (o.facts) {
@@ -339,7 +477,7 @@ export async function runBatch(session, steps, o) {
             }),
         ];
     }
-    return { ok, lines, text, events: [earlier, ...events], failedAt, ms: Date.now() - t0, batchId: batch.batchId, steps: steps.length, assertions, requestsBefore, ...(cancelled ? { cancelled } : {}), ...(softFailed ? { softFailed } : {}), ...(ties.length ? { ties } : {}) };
+    return { ok, lines, text, events: [earlier, ...events], failedAt, ms: Date.now() - t0, batchId: batch.batchId, steps: steps.length, assertions, requestsBefore, ...(cancelled ? { cancelled } : {}), ...(softFailed ? { softFailed } : {}), ...(ties.length ? { ties } : {}), ...(paused !== undefined ? { paused } : {}), ...(rest?.length ? { rest } : {}) };
 }
 /**
  * Whether a label the probe read is the name of a control in a listing (the page a form was sent from). The listing

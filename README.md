@@ -22,7 +22,7 @@
 
 ---
 
-> **New in 1.0.15.** No new tool, argument or setting: what FastQA already sees is said so that an agent can use it · a list the server sorted, filtered or paged says its rows again, so the new order and the rows a filter kept are read from the result · a form the server refused is explained as the refused call, not as a missing page · the fold explanation, a page's form count and the ids of open leads are said once · a step on a page with four to eight iframes takes 9–13% less time. Measured with 1.0.14 on 28 public sites: [the same checks with 52–62% fewer tokens than Playwright MCP](#benchmark-the-same-bugs-found-for-less) · on 17 test cases: every bug caught at 28–42% lower cost. See the [changelog](CHANGELOG.md).
+> **New in 1.1.0.** Still eight tools. `act {script}` runs the agent's own Playwright-style JavaScript in one call (a loop over records, every option of a list, a whole journey with its checks) in a sandbox, every action through FastQA's runner and QA rules · `lead:` lines say what a page's own data shows wrong: a list sorted as text, a total that does not add up, a date in the wrong day/month order, an amount without its cents, a counter that contradicts its list, a value you entered shown cut or garbled · `read` and `pause` steps: one act reads many pages or records, and a paused or failed batch goes on with `act {resume}` · built on MCP SDK v2: the 2026-07-28 protocol and the earlier handshake from one server, long calls as tasks for clients that take them. Measured on 17 test cases: [every bug caught with 50–66% fewer tokens and 39–50% lower cost than Playwright MCP](#benchmark-the-same-bugs-found-for-less). See the [changelog](CHANGELOG.md).
 
 ## Why FastQA?
 
@@ -35,7 +35,7 @@ FastQA is a QA layer for your AI agent's browser tests, built on Playwright. Whi
 <td align="center" valign="top" width="33%">
 <h3>⚡</h3>
 <b>Fast by design</b>
-<br><sub>A whole test — fill, submit, assert — in one call. Targets by label or text, no snapshot first. Results return only what changed.</sub>
+<br><sub>A whole test — fill, submit, assert — in one call, or many records in one script. Targets by label or text, no snapshot first. Results return only what changed.</sub>
 </td>
 <td align="center" valign="top" width="33%">
 <h3>📡</h3>
@@ -145,10 +145,10 @@ When the failure arrives after the result has been returned, the result says the
 | 🎯 **Built for** | General web tasks, guided by the model | Flexible browser automation over MCP | QA: execution plus evidence and assessment |
 | 🔍 **What gets checked** | What the model decides to look at | What the agent asks for: snapshots, network and console tools, scripts | The agent's assertions, plus QA rules on every supported signal |
 | 📬 **How problems reach the agent** | The model's own interpretation | Telemetry and results the agent requests and interprets | A candidate, its evidence, attribution and a safe next check in the normal result |
-| 📦 **Batching** | Depends on the product | One action per tool, multi-field fill, or a script (`browser_run_code_unsafe`) | Up to 50 steps and assertions per `act` |
+| 📦 **Batching** | Depends on the product | One action per tool, multi-field fill, or a script (`browser_run_code_unsafe`) | Up to 50 steps and assertions per `act`, or one sandboxed script whose every action FastQA runs and watches |
 | 🔁 **Repeatability** | Depends on the workflow | Playwright scripts and the Playwright test runner | Saved flows replayed without a model; export to Playwright |
 
-Compared by default workflow, checked against `@playwright/mcp` 0.0.86 (its 25 tools include network, console, form fill and script tools). Playwright MCP and Playwright's test runner are excellent tools; general browser agents are useful for general tasks. FastQA does not replace them: it packages observation, evidence, assertions and replay for QA in eight tools, and it uses Playwright itself. It can run next to another browser tool; use FastQA for the QA journey, so one recorded journey does not span two browsers.
+Compared by default workflow, checked against `@playwright/mcp` (its 25 tools include network, console, form fill and script tools). Playwright MCP and Playwright's test runner are excellent tools; general browser agents are useful for general tasks. FastQA does not replace them: it packages observation, evidence, assertions and replay for QA in eight tools, and it uses Playwright itself. It can run next to another browser tool; use FastQA for the QA journey, so one recorded journey does not span two browsers.
 
 **Built-in browser vs. MCP server.** The browsers built into ChatGPT or Claude are features of those products. FastQA is a local MCP server (stdio) that an MCP client starts on your machine; the `npx` command is not a remote URL, and a listing in an MCP registry does not make it installable in a chat app. Use it from a local MCP client such as Claude Code, OpenCode, Claude Desktop, Cursor or VS Code.
 
@@ -347,7 +347,7 @@ The guide is advice for the model; what FastQA guarantees is the deterministic t
 | | Tool | What it does | Main inputs |
 | :---: | :--- | :--- | :--- |
 | 🌐 | `open` | Opens a page, returns a compact snapshot (`e4 textbox "Email" [required] type:email`) and starts recording | `url`, `fresh` (new isolated context), `device` ("iPhone 13"), `cookies` (`accept` / `reject` / `keep`), `motion` (`reduce`), `cpu` (4 = a slower phone CPU, with frames per action), `lane` |
-| ⚡ | `act` | Runs up to 50 steps in one call; returns pass/fail per step, what each action did and what the page says now (`↳` lines) and the page diff | `steps`, `snapshot` (`diff` / `full` / `none`), `strict` (no guessing on ambiguous targets), `keep_going` (a failed check does not stop the batch), `scope` (label for expected-error policies) |
+| ⚡ | `act` | Runs up to 50 steps in one call, or one script; returns pass/fail per step, what each action did and what the page says now (`↳` lines), data leads (`lead:`) and the page diff | `steps`, `script` (JavaScript with a Playwright-like `page`, instead of steps), `snapshot` (`diff` / `full` / `none`), `strict` (no guessing on ambiguous targets), `keep_going` (a failed check does not stop the batch), `scope` (label for expected-error policies), `resume` (the steps a pause or a failed step left) |
 | 📄 | `snapshot` | The page as compact lines | `mode` (`interactive` / `full`), `root` (CSS scope) |
 | 📸 | `screenshot` | JPEG of the page (scaled down to a pixel budget) or of an element at full size; filled password fields are covered, and the result says both | `target`, `full_page` |
 | ♿ | `audit` | axe-core WCAG 2.1 A/AA check of the page and its frames | – |
@@ -360,6 +360,7 @@ Every tool takes an optional `lane` ([parallel agents](#parallel-qa-agents)). **
 | Step kinds | |
 |---|---|
 | Actions | `goto` `back` `click` `dblclick` `rightclick` `hover` `swipe` `scroll` `fill` `type` `press` `select` `check` `uncheck` `wait` `cookies` `upload` `dialog` |
+| Reading | `read` (what the page says at that point of the batch: its text, table rows, or a field's value; up to 24 a call) `pause` (stops the batch; `act {resume}` runs the rest) |
 | Assertions | `expect_text` `expect_no_text` `expect_url` `expect_title` `expect_value` `expect_visible` `expect_hidden` `expect_enabled` `expect_disabled` `expect_count` `expect_request` (`"POST /api/orders"`, status `"2xx"`) `expect_no_errors` `expect_accessible` `expect_permission` (`"allowed"` / `"denied"`) |
 
 ```json
@@ -373,6 +374,14 @@ Every tool takes an optional `lane` ([parallel agents](#parallel-qa-agents)). **
   { "do": "expect_no_errors" }
 ] }
 ```
+
+**A script instead of steps.** When a test is a loop (every record of a list, every option, every variant of a form) or needs arithmetic, the agent writes it the way it already knows, against a Playwright-like `page`, and gets back what the script returns plus FastQA's QA line:
+
+```json
+{ "script": "const out = {}; for (const n of [1, 2, 3]) { await page.goto('/records/' + n); out[n] = await page.locator('#total').innerText(); } return out;" }
+```
+
+The script runs in a browser page of its own with every request refused: no network, no files, no Node, no access to the page under test. Each action and check it makes is a step of FastQA's runner, with the same targets, limits, QA rules, redaction and recording as `steps`; a script is bounded to 55 seconds and 600 operations.
 
 Every parameter and limit is in the [reference](docs/REFERENCE.md#tools).
 
@@ -404,7 +413,7 @@ Environment variables in the client's `env` / `environment` block. All optional.
 
 By default FastQA runs Playwright's own Chromium. It is the same version on every computer and makes no calls of its own, so a result repeats on your machine, a colleague's and in CI. Keep it for your own app, for local and staging servers and for CI.
 
-**FastQA keeps that browser on your computer by itself.** Every FastQA version runs one exact Chromium (Chromium 159 today). When your MCP client connects, FastQA looks whether that one is there:
+**FastQA keeps that browser on your computer by itself.** Every FastQA version runs one exact Chromium. When your MCP client connects, FastQA looks whether that one is there:
 
 - **It is missing** (a new computer), or **an older one is there** (you updated FastQA, for example through `fastqa-mcp@latest`): FastQA runs Playwright's own installer in the background. It is the same download as `npx playwright install chromium`: about 750 MB on disk, in the folder all Playwright installs share (`%LOCALAPPDATA%\ms-playwright`, `~/Library/Caches/ms-playwright` or `~/.cache/ms-playwright`). The installer also removes older versions that nothing on the computer uses any more.
 - **It is there:** nothing happens. The look costs no time and makes no request.
@@ -473,6 +482,7 @@ While steps run, FastQA watches the browser and applies deterministic rules (no 
 - **Negative tests.** An asserted error (`expect_request "POST /api/orders" "422"`) or a scoped policy is reported as an expected failure, not as a finding.
 - **Honest counts.** The QA line says which assertions passed, failed or never ran (`1/1 assertion passed, 2 not run`); steps without assertions are not a verified result.
 - **Facts instead of extra calls.** `↳` lines say what each action did (calls, navigation, messages that came and went, a blocked form, a field that kept a different value) and why a step failed (closest names, a covering element, empty required fields). Field lines show the rules the browser enforces (`maxlength:10 pattern:\d{10}`).
+- **Data leads.** A page FastQA arrives at is read for what its own data contradicts, each said once: `↳ lead: "Families", column "Balance" is in text order, not in number order: "-2,30 €" stands before "-6,80 €"`. Also a total row that does not add up to the rows above it, a date that cannot be one in the page's day/month order, an amount without the cents the others have, a counter that does not match the list it counts, and a value you entered that a page shows cut, garbled, as HTML entities or with a zero slipped into its decimals. No call failed and no error was logged for any of these.
 - **Privacy first.** Metadata only by default; query values, credentials and recognised secrets are removed from every output; page text is kept on one line so it can never forge a result line.
 
 **Safe targeting.** `"Delete" within "Invoice 1001"` acts in that row only; `within` is never widened (a match in another row is refused) and works in frames. A destructive label (Delete, Remove, Pay, Place order, Submit, Confirm…) that matches several elements is **not clicked**: the step lists the candidates with their rows. Of several other matches, the one in view is taken when the first is out of view (another slide of a carousel), and the step says so. A click on a ref in one of several rows is recorded with that row's stable id, so a replay never changes another record; without one, the replay refuses.
@@ -516,24 +526,24 @@ FastQA saves model turns by running a whole test per call, finding targets witho
 
 ### Benchmark: the same bugs found, for less
 
-**Every bug caught, at 28–42% lower cost than Playwright MCP.** The same 17 test cases on a public practice shop for every setup: Claude Opus 5.5 and Sonnet 5.5 at medium effort, each with Playwright MCP, Playwright CLI and FastQA, three runs per setup, 36 runs in all. Every run gave the right verdict on every test case: all 11 bugs found, no false alarm. So the comparison is about what the same result costs.
+**Every bug caught, at 39–50% lower cost than Playwright MCP.** The same 17 test cases on a public practice shop for every setup: Claude Opus 5.5 and Sonnet 5.5 at medium effort, each with Playwright MCP, Playwright CLI and FastQA, three runs per setup, 36 runs in all. Every run gave the right verdict on every test case: all 11 bugs found, no false alarm. So the comparison is about what the same result costs.
 
 <table>
 <tr>
 <td align="center" width="25%"><h3>11 / 11</h3><sub>bugs caught in every run,<br>no false alarms</sub></td>
-<td align="center" width="25%"><h3>28–42%</h3><sub>lower cost per run<br>than Playwright MCP</sub></td>
-<td align="center" width="25%"><h3>29–58%</h3><sub>fewer tokens<br>than Playwright MCP</sub></td>
-<td align="center" width="25%"><h3>62%</h3><sub>lower cost: Sonnet + FastQA<br>against Opus + Playwright MCP</sub></td>
+<td align="center" width="25%"><h3>39–50%</h3><sub>lower cost per run<br>than Playwright MCP</sub></td>
+<td align="center" width="25%"><h3>50–66%</h3><sub>fewer tokens<br>than Playwright MCP</sub></td>
+<td align="center" width="25%"><h3>69%</h3><sub>lower cost: Sonnet + FastQA<br>against Opus + Playwright MCP</sub></td>
 </tr>
 </table>
 
 <p align="center">
   <a href="https://htmlpreview.github.io/?https://github.com/VnKk8/FastQA-MCP/blob/main/docs/benchmarks/qa-benchmark.html">
-    <img src="docs/benchmarks/qa-benchmark-dark.png" width="960" alt="Two dot charts, one per model, of cost per run against minutes per run for the same 17 test cases. Opus 5.5 (Medium): Playwright MCP $0.76 and 4.4 minutes, Playwright CLI $0.89 and 6.1 minutes, FastQA $0.55 and 2.3 minutes. Sonnet 5.5 (Medium): Playwright MCP $0.50 and 3.0 minutes, Playwright CLI $0.32 and 5.0 minutes, FastQA $0.29 and 2.7 minutes. Every setup found all 11 bugs.">
+    <img src="docs/benchmarks/qa-benchmark-dark.png" width="960" alt="Two dot charts, one per model, of cost per run against minutes per run for the same 17 test cases. Opus 5.5 (Medium): Playwright MCP $0.85 and 6.2 minutes, Playwright CLI $0.89 and 6.1 minutes, FastQA $0.50 and 2.8 minutes. Sonnet 5.5 (Medium): Playwright MCP $0.52 and 3.9 minutes, Playwright CLI $0.32 and 5.0 minutes, FastQA $0.26 and 2.1 minutes. Every setup found all 11 bugs.">
   </a>
 </p>
 
-A test case here is a small test of its own, not a single assertion: it says where to go, what to do and what should happen, and the agent has to find its way through the shop, do the steps and judge what the shop answers (Playwright MCP needed 60 to 72 tool calls for the 17, FastQA 35 to 39). Against Playwright CLI: 9–43% lower cost, 46–67% less time, 15–48% fewer tokens, 22–39% fewer tool calls. One shop and three runs per setup: a measurement of the same fixed work, not a promise for every site, and not of open-ended exploration.
+A test case here is a small test of its own, not a single assertion: it says where to go, what to do and what should happen, and the agent has to find its way through the shop, do the steps and judge what the shop answers (Playwright MCP needed 58 to 68 tool calls for the 17, FastQA 29 to 33). Against Playwright CLI: 18–52% lower cost, 54–66% less time, 27–65% fewer tokens, 26–55% fewer tool calls. One shop and three runs per setup: a measurement of the same fixed work, not a promise for every site, and not of open-ended exploration.
 
 **On real sites: the same lists of checks with 52–62% fewer tokens than Playwright MCP.** 120 runs on 28 public sites in English, Bulgarian, German and French, look and navigate only, every FAIL then checked by hand.
 
@@ -568,6 +578,7 @@ One small fixture on one machine (Ryzen 7 7800X3D, Windows 11, Node 24, Chromium
 
 - Never put real passwords in prompts or committed configs: use `{{password}}` and set `FASTQA_VAR_password` from a local or CI secret store (`export FASTQA_VAR_password='…'`, or `setx` on Windows).
 - Run only against applications you are allowed to test, with test accounts, and do not let an agent repeat purchases or other irreversible operations unattended. `browser.allowedOrigins` blocks a navigation that would leave your test site before its request is sent, and stops the batch (top-level and popup navigations only: not a network sandbox).
+- A script (`act {script}`) is the agent's code, run in a browser page of its own (about:blank, every request of it refused), never in Node: it cannot read files, reach the network, start a process or touch the page under test except through FastQA's own steps, which keep their limits (allowed origins, strict targets for actions, redaction, no password or hidden field read back).
 - Chromium only; closed shadow roots are unreachable; one page per session is active at a time. Lanes isolate browser sessions, not application data, and are not an access control between agents on one connection. Feedback rules read a message's meaning from its classes and a short word list and stay silent on pages they cannot read. Accessibility checks do not replace a manual audit. All limits: [reference](docs/REFERENCE.md#limitations).
 
 ## Develop and contribute

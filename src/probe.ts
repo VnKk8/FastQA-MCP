@@ -273,12 +273,35 @@ export function probeInit() {
     for (let x: Element | null = el, i = 0; x && i < 3; x = x.parentElement, i++) {
       if (!x.id) continue;
       try {
-        const by = document.querySelectorAll(`[aria-errormessage~="${CSS.escape(x.id)}"],[aria-describedby~="${CSS.escape(x.id)}"]`);
+        const id = CSS.escape(x.id);
+        // an id two elements share names neither of them: what points to it says nothing, and where the message stands decides
+        if (document.querySelectorAll(`#${id}`).length > 1) continue;
+        const by = document.querySelectorAll(`[aria-errormessage~="${id}"],[aria-describedby~="${id}"]`);
+        // Whose message it is by the page's own pointers: one field, or one group (a fieldset, the radios or checkboxes
+        // of one name). When more than one points to it (the two dates of a range), the page says it is theirs
+        // together: it is said with none of them, and where it stands does not make it one field's either. A field
+        // that is not shown (a second layout the page keeps hidden) is none of them while another one is shown.
+        let owner: Element | undefined; let group = false; let owners = 0; const names = new Map<string, Element>();
+        let unseen: Element | undefined;
         for (let j = 0; j < by.length && j < 5; j++) {
-          if (by[j].matches(FIELD)) return by[j];
-          // a group that points to it (a date of three fields, a choice of radios): the message is about its fields
-          if (by[j].matches('fieldset,[role=group],[role=radiogroup]')) { const f = fieldsIn(by[j]); if (f.length) { if (why) why.group = true; return f[0]; } }
+          const b = by[j] as any;
+          if (b.matches(FIELD)) {
+            if (!shown(b) && !Array.from((b.labels ?? []) as ArrayLike<Element>).some((l) => shown(l))) { unseen ??= b; continue; }
+            if ((b.type === 'radio' || b.type === 'checkbox') && b.name) {
+              const k = `${b.type}|${b.name}`; const first = names.get(k);
+              if (first) { several.add(first); continue; } // the others of its name: one group, as in fieldsIn
+              names.set(k, b);
+            }
+            owners++; owner ??= b;
+          } else if (b.matches('fieldset,[role=group],[role=radiogroup]')) {
+            // a group that points to it (a date of three fields, a choice of radios): the message is about its fields
+            const f = fieldsIn(b);
+            if (f.length) { owners++; if (!owner) { owner = f[0]; group = true; } }
+          }
         }
+        if (owners > 1) return undefined;
+        if (owner) { if (group && why) why.group = true; return owner; }
+        if (unseen) return unseen; // only fields that are not shown point to it: the first of them, as before
       } catch { /* an id no selector can name */ }
     }
     const own = fieldsIn(el);
@@ -365,15 +388,18 @@ export function probeInit() {
   let came = new WeakSet<Element>(); let held = new WeakSet<Element>();
   const freshen = (el: Element | null) => { if (!el) return; came.add(el); if (el.parentElement) held.add(el.parentElement); };
   const isFresh = (el: Element) => { if (held.has(el)) return true; for (let x: Element | null = el, i = 0; x && i < 3; x = x.parentElement, i++) if (came.has(x)) return true; return false; };
-  /** the descriptions said for fields marked invalid, as they stood at the last drain: each is said once */
-  let describedBefore = new Map<Element, string>();
+  /**
+   * the descriptions said for fields marked invalid, as they stood at the last drain, each with its field: each is said
+   * once, and again when the same element with the same words is tied to another field (a message that moved)
+   */
+  let describedBefore = new Map<Element, { text: string; field: Element }>();
   /**
    * See ProbeData.described. `tied`: the elements a recognized error message was told with a field for in this drain,
    * `tiedFields` those fields: what they said is not said again, and a field with its message does not get its hint too.
    * Where some of a field's descriptions came with this window and others stood before it, only the new ones are said.
    */
   const describedNow = (tied: Element[], tiedFields: Set<Element>): NonNullable<ProbeData['described']> => {
-    const out: NonNullable<ProbeData['described']> = []; const now = new Map<Element, string>();
+    const out: NonNullable<ProbeData['described']> = []; const now = new Map<Element, { text: string; field: Element }>();
     const inv = document.querySelectorAll('[aria-invalid="true"]');
     // how many elements point to each id, counted once a drain and only when a field marked invalid points somewhere;
     // null on a page with more pointing elements than are counted: nothing is said there, as sharing cannot be ruled out
@@ -410,8 +436,9 @@ export function probeInit() {
           if (d === c || d.contains(c) || d.querySelector(FIELD) || !shown(d) || mine.some((m) => m.el === d)) continue;
           const text = textOf(d);
           if (!/\p{L}{2}/u.test(text)) continue;
-          now.set(d, text);
-          if (describedBefore.get(d) === text || tied.some((x) => x === d || x.contains(d) || d.contains(x))) continue;
+          now.set(d, { text, field: c });
+          const was = describedBefore.get(d);
+          if ((was && was.text === text && was.field === c) || tied.some((x) => x === d || x.contains(d) || d.contains(x))) continue;
           mine.push({ el: d, text, by });
         }
       }
@@ -546,6 +573,32 @@ export function probeInit() {
       }
     }
   }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+
+  // A change inside an open shadow root is a reaction of the page like any other: it is counted, so that a click whose
+  // only effect is inside a web component is not called a click without effect. The observer above does not see into
+  // shadow roots, and nothing tells when one is attached: the roots are looked for when a trusted pointer or click
+  // event starts (the capture phase, before the page's own handlers), by a bounded walk of the page and of the roots
+  // found. Only the count is taken: what stands in a shadow root is read by the listing, and a message in one is not
+  // a message here, as before. A closed root cannot be reached and stays unwatched.
+  const inShadow = new MutationObserver((records) => { win.mutations += records.length; });
+  const watched = new WeakSet<Node>();
+  let walked = -1000;
+  const watchShadows = () => {
+    walked = performance.now();
+    const roots: Array<Document | ShadowRoot> = [document];
+    for (let i = 0, seen = 0; i < roots.length && i < 200 && seen < 20000; i++) {
+      const all = roots[i].querySelectorAll('*');
+      for (let j = 0; j < all.length && seen < 20000; j++, seen++) {
+        const sr = all[j].shadowRoot;
+        if (!sr) continue;
+        roots.push(sr);
+        if (!watched.has(sr)) { watched.add(sr); inShadow.observe(sr, { subtree: true, childList: true, characterData: true, attributes: true }); }
+      }
+    }
+  };
+  addEventListener('pointerdown', (e) => { if (e.isTrusted) watchShadows(); }, true);
+  // a click without a pointer before it (a key on a button): the same look, once
+  addEventListener('click', (e) => { if (e.isTrusted && performance.now() - walked > 300) watchShadows(); }, true);
 
   // The browser fires "invalid" for every option of a required radio group: report the group once, by its legend or name.
   addEventListener('invalid', (e) => {

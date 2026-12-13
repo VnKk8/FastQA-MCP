@@ -70,7 +70,8 @@ for (const old of legacyTools) {
   };
   const changed = Object.keys(oldProps).filter((k) => !curProps[k] || !same(oldProps[k], curProps[k]));
   check(`${old.name}: every 1.0.7 parameter keeps its name and type`, changed.length === 0, `changed or removed: ${changed.join(', ')}`);
-  check(`${old.name}: no new required parameter`, JSON.stringify(cur?.inputSchema.required ?? []) === JSON.stringify(old.inputSchema.required ?? []), JSON.stringify(cur?.inputSchema.required));
+  // a parameter that was required may become optional (act steps, with resume): an old call stays valid; a new required one would not
+  check(`${old.name}: no new required parameter`, (cur?.inputSchema.required ?? []).every((k) => (old.inputSchema.required ?? []).includes(k)), JSON.stringify(cur?.inputSchema.required));
   check(`${old.name}: the 1.0.7 description is still the start of the description`, (cur?.description ?? '').startsWith((REWORDED[old.name] ?? String)(old.description).slice(0, 60)), cur?.description);
 }
 

@@ -334,7 +334,13 @@ export async function exportFlow(name, strict = false, r = redactor) {
             'automatic QA findings and strict policy (fastqa replay only)',
             'the bounded settle after each action (replay waits up to 1.5 s for pending requests after every click; the spec does so only inside expectNoErrors)',
         ] };
+    // a read step only brings back what a page says (act results): there is nothing in it to run or to check
+    const reads = flow.steps.filter((s) => s.do === 'read').length;
+    if (reads)
+        parity.notExported.push(`${reads} read step${reads === 1 ? '' : 's'} (what a page said in the session; nothing to run or check)`);
     const lines = flow.steps.map((s, i) => {
+        if (s.do === 'read')
+            return `  // step ${i + 1}: read (what the page said; nothing to run or check)`;
         const code = stepCode(s);
         if (!code || /^\/\//.test(code)) {
             const reason = /fastqa:unsupported/.test(code ?? '') ? 'semantic target cannot be exported faithfully' : code ? 'recorded without executable code' : 'no code recorded';

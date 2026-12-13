@@ -2,8 +2,8 @@
 // run through 1, 2 and 4 lanes of one server over one MCP connection. Measures wall time, journeys per second and server
 // memory. Usage: node bench/perf-lanes.mjs [--rounds=3] [--jobs=8] [--lanes=1,2,4] [--json=out.json] [--dist=dist/index.js]
 // (--lanes=1,2,4,8 adds eight lanes: the whole browser session budget)
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { Client } from "@modelcontextprotocol/client";
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { execSync } from 'node:child_process';
 import { tmpdir } from 'node:os';

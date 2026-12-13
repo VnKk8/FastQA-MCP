@@ -12,6 +12,21 @@ export function snapshotInPage(opts) {
     // One record of a list of records: what it says belongs to it, also when another record says the same.
     const RECORD = 'tr,[role=row],li,[role=listitem],article,[role=article],dd';
     const TEXT = 'p,li,td,th,dt,dd,span,div,strong,em,small,b,i,code,pre,blockquote,figcaption,caption';
+    let wholeLeft = opts.whole ?? 0;
+    let wholeCut = false; // bytes of whole text left for a full listing asked for (shared with its frames)
+    // a line the cut shortened, given whole (up to 2000 characters) while the budget lasts; its cost is the quoted line
+    const wholeOf = (cut, el, own = '') => {
+        if (opts.whole === undefined || opts.mode !== 'full' || !cut.endsWith('…'))
+            return cut;
+        const whole = clip(el.innerText || own || el.textContent || '', 2000);
+        const cost = new TextEncoder().encode(JSON.stringify(whole)).length;
+        if (cost <= wholeLeft) {
+            wholeLeft -= cost;
+            return whole;
+        }
+        wholeCut = true;
+        return cut;
+    };
     const clip = (s, n = 60) => {
         s = (s || '').replace(/\s+/g, ' ').trim();
         return s.length > n ? s.slice(0, n - 1) + '…' : s;
@@ -573,7 +588,7 @@ export function snapshotInPage(opts) {
         }
         if (isInfo) {
             const role = roleOf(el);
-            const txt = clip(el.innerText || el.textContent || '', 100);
+            const txt = wholeOf(clip(el.innerText || el.textContent || '', 100), el);
             if (!txt)
                 return null;
             const tag = el.tagName.toLowerCase();
@@ -606,7 +621,9 @@ export function snapshotInPage(opts) {
             return null;
         if (ctlAround(el) || el.closest(INFO))
             return null;
-        const txt = clip(el.innerText || own, 100);
+        let txt = clip(el.innerText || own, 100);
+        // asked for in full: a line the cut would shorten is given whole while the budget of such text lasts
+        txt = wholeOf(txt, el, own);
         // a short value is listed every time it occurs: three products at one price are three prices, and a sort by price
         // is read from them. A longer text that repeats (a legal line in the header and the footer) is listed once.
         // Inside a record (a row of a table or a grid, a list item, an article, a definition) it is listed once in each
@@ -915,8 +932,18 @@ export function snapshotInPage(opts) {
     // A text that stands more than once is one line of `texts`: how often it stands is kept beside it, so that two rows
     // that say the same are not read as one, and a step that adds one more of them is not read as doing nothing.
     const again = new Map();
+    // The order in which the texts stand, repeats included, as places in `texts`: "A, B, A" and "A, A, B" are the same
+    // texts with the same counts, and only this tells them apart (rows that change places among equal rows). Kept while
+    // it is short (1000 places); a page with more is given without it, and nothing is said of its order.
+    const order = [];
+    let orderCut = false;
     if (!opts.root) {
-        const said = new Set();
+        const said = new Map(); // a text -> its place in `texts` (-1: said, and taken out again)
+        const place = (i) => { if (i < 0)
+            return; if (order.length < 1000)
+            order.push(i);
+        else
+            orderCut = true; };
         const covered = new Set(); // elements whose whole text is in a line already: their descendants add nothing
         // One character is a value when it is a letter or a digit (a count of "0", a size "M", a grade "A"): it is said. A
         // symbol alone (×, ›, •, |, an arrow, an icon font's glyph) is decoration and is not.
@@ -925,13 +952,16 @@ export function snapshotInPage(opts) {
         const say = (s) => {
             if (!worth(s))
                 return;
-            if (said.has(s)) {
+            const at = said.get(s);
+            if (at !== undefined) {
                 if (again.has(s) || again.size < 100)
                     again.set(s, (again.get(s) ?? 1) + 1);
+                place(at);
                 return;
             }
             if (texts.length < 400) {
-                said.add(s);
+                said.set(s, texts.length);
+                place(texts.length);
                 texts.push(s);
             }
         };
@@ -1021,8 +1051,14 @@ export function snapshotInPage(opts) {
             if (ONE.test(one)) {
                 covered.add(el);
                 const label = labelOf(el);
-                if (label && texts[texts.length - 1] === label)
+                if (label && texts[texts.length - 1] === label) {
                     texts.pop();
+                    said.set(label, -1);
+                    // the line that takes its place gets the same number: the places of the one taken out go with it
+                    for (let k = order.length - 1; k >= 0; k--)
+                        if (order[k] === texts.length)
+                            order.splice(k, 1);
+                }
                 say(label ? `${label} ${one}` : one);
                 continue;
             }
@@ -1065,7 +1101,7 @@ export function snapshotInPage(opts) {
     const heading = clip(document.querySelector('h1')?.textContent || '', 60);
     const botCheck = forms === 0 ? (BOT.test(document.title.trim()) ? clip(document.title, 60) : BOT.test(heading) ? heading : undefined) : undefined;
     const captcha = Array.from(document.querySelectorAll('iframe')).some((f) => /recaptcha\/api2\/(anchor|bframe)|hcaptcha\.com|challenges\.cloudflare\.com|turnstile/i.test(f.src) && !/size=invisible/i.test(f.src) && visible(f));
-    const page = { forms, fields, required, botCheck, captcha };
+    const page = { forms, fields, required, botCheck, captcha, tables: document.querySelectorAll('table').length };
     // The large pictures on the screen (<img>, also inside <picture>): at least 150 by 150 CSS pixels, at least half of
     // each side on the screen and inside every parent that cuts its content off (a carousel's frame), for at most 20.
     // Their place is in document coordinates, so a page that scrolled shows the same picture at the same place. What one
@@ -1111,7 +1147,7 @@ export function snapshotInPage(opts) {
             pics.push({ alt: clip(img.alt || '', 60), file: clip(file, 60), src: src.slice(0, 300), x: Math.round(r.left + scrollX), y: Math.round(r.top + scrollY), w: Math.round(r.width), h: Math.round(r.height) });
         }
     }
-    return { items, truncated, url: location.href, title: document.title, maxRef: w.__fq.n, page, texts, ...(again.size ? { repeats: [...again] } : {}), ...(onTop ? { onTop } : {}), ...(screen ? { screen } : {}), ...(pics ? { pics } : {}), ...(fate ? { fate } : {}) };
+    return { items, truncated, url: location.href, title: document.title, maxRef: w.__fq.n, page, texts, ...(wholeCut ? { wholeCut } : {}), ...(opts.whole !== undefined ? { wholeLeft } : {}), ...(again.size ? { repeats: [...again] } : {}), ...(again.size && !orderCut ? { order } : {}), ...(onTop ? { onTop } : {}), ...(screen ? { screen } : {}), ...(pics ? { pics } : {}), ...(fate ? { fate } : {}) };
 }
 // Resolves when the DOM has been quiet for `quietMs`, or after `maxMs`.
 /**

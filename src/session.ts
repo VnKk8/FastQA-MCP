@@ -12,6 +12,7 @@ import { oneLine } from './util/text.js';
 import { looksLikeSelector } from './util/selector.js';
 import type { PermissionCheck } from './permissions.js';
 import { install, launchHint, exePath, HEADLESS, INSTALL_WAIT_MS } from './browsers.js';
+import type { Entry } from './leads.js';
 
 /** value: what expect_value reads, a field or a control with a state or a number (a checkbox, a switch, a progress bar) */
 export type Intent = 'click' | 'fill' | 'any' | 'value';
@@ -155,6 +156,8 @@ export function warnLegacyTls() {
   console.error('fastqa: invalid HTTPS certificates are accepted (0.3 default). Add .fastqa/config.json to be secure by default, or set FASTQA_IGNORE_HTTPS_ERRORS.');
 }
 export const DEFAULT_TIMEOUT = Number(env.FASTQA_TIMEOUT_MS || 5000);
+/** Bytes of whole text a full snapshot asked for gives, over the page and its frames together (see snapshotInPage). */
+const WHOLE_BYTES = 8000;
 /** A page listing folds the lines shown before only when there are at least this many: a smaller saving is not worth a fold line. */
 const FOLD_MIN = 5;
 /** Lines that an open dialog or a frame on top of the page may still take once a listing is cut at its limit. */
@@ -277,8 +280,18 @@ export class Session {
   sentWith = new Map<string, Set<string>>();
   /** the values the agent itself wrote into fill and type steps: the only ones a result ever echoes from a form */
   typed = new Set<string>();
+  /** data leads said in this session (leads.ts), each once */
+  leadsSaid = new Set<string>();
+  /** values of the form whose write the site just accepted (leads.ts echoLeads): for the rest of the call only */
+  justSaved: Entry[] = [];
+  /** values entered and not yet sent and accepted (exec.ts moves them to justSaved) */
+  pendingEntries: Entry[] = [];
+  /** counts entries saved, so that a result knows a save happened in its batch */
+  entriesSaved = 0;
   /** the checks the user asked for, when the agent passed them on (plan.ts) */
   plan?: Plan;
+  /** steps a pause or a failed step left, for act {resume: id} (one batch's, once; any other act or open drops them) */
+  held?: { id: string; rest: Step[] };
   /** whether lastLines was cut at the line limit: what stood past it is not known */
   lastCut = false;
   /** per line of lastLines: listed after the cut, as part of what lies on top (a dialog, a frame over the screen) */
@@ -672,6 +685,7 @@ export class Session {
       await (maxMs === undefined ? closing : within(closing, maxMs));
     }
     this.context = undefined; this.page = undefined; this.inflight = 0; this.pending.clear(); this.loading.clear();
+    this.held = undefined;
     this.lastLines = []; this.lastCut = false; this.lastTop = []; this.lastMain = 0; this.hints.clear(); this.consentAsked.clear(); this.events = []; this.leftTo = undefined;
     this.dialogArm = undefined; // an armed prompt answer lives no longer than its context
     await removeMadeDirs(this.madeDirs.splice(0));
@@ -809,13 +823,13 @@ export class Session {
    * `o.over`: the screen part is read for a page of more lines than this, and holds at most this many (`items` is still
    * the page up to `max`, which a diff is made from).
    */
-  async snapshot(mode: 'interactive' | 'full' = 'interactive', root?: string, max = Number(env.FASTQA_MAX_LINES || 250), o: { screen?: boolean; over?: number; mark?: boolean } = {}) {
+  async snapshot(mode: 'interactive' | 'full' = 'interactive', root?: string, max = Number(env.FASTQA_MAX_LINES || 250), o: { screen?: boolean; over?: number; mark?: boolean; whole?: boolean } = {}) {
     const page = this.page!;
     // what lies on top of a long page (an open dialog, a frame over the middle of the screen) is listed after the cut too
     let extra = root ? 0 : ON_TOP_LINES;
     let res: Awaited<ReturnType<typeof snapshotInPage>> | undefined;
     for (let i = 0; i < 3 && !res; i++) {
-      try { res = await page.evaluate(snapshotInPage, { mode, root, max, base: this.refBase, extra, ...(o.mark && !root ? { mark: true } : {}), ...(o.screen && !root ? { screen: true, ...(o.over && o.over < max ? { screenOver: o.over } : {}) } : {}) }); }
+      try { res = await page.evaluate(snapshotInPage, { mode, root, max, base: this.refBase, extra, ...(o.whole ? { whole: WHOLE_BYTES } : {}),...(o.mark && !root ? { mark: true } : {}), ...(o.screen && !root ? { screen: true, ...(o.over && o.over < max ? { screenOver: o.over } : {}) } : {}) }); }
       catch (e) { if (!/context was destroyed|navigat/i.test(String(e))) throw e; await page.waitForLoadState('domcontentloaded').catch(() => {}); }
     }
     if (!res) throw new Error('Page kept navigating; could not take a snapshot');
@@ -823,6 +837,24 @@ export class Session {
     this.refBase = Math.max(this.refBase, res.maxRef);
     const items: SnapItem[] = [...res.items];
     const texts: string[] = [...res.texts];
+    // How often a text stands is counted over the page and its frames together: a row that stands twice in a frame,
+    // or once in the page and once in a frame, is not one. `framesCut`: the text of a frame could not be read (the
+    // listing was cut before it, or it went away meanwhile), so the counts are not those of everything that is shown.
+    // whole text (a full snapshot asked for): one budget for the page and its frames, each frame given what is left
+    let wholeLeft = res.wholeLeft ?? 0; let wholeCut = !!res.wholeCut;
+    // also with nothing left: a frame line the cut shortens then says so through wholeCut
+    const whole = () => o.whole === true;
+    const takeWhole = (r: { wholeLeft?: number; wholeCut?: boolean }) => { if (r.wholeLeft !== undefined) wholeLeft = r.wholeLeft; if (r.wholeCut) wholeCut = true; };
+    const counts = new Map<string, number>(res.repeats ?? []);
+    let framesCut = false;
+    const sayFrame = (r: { texts: string[]; repeats?: Array<[string, number]> }) => {
+      const own = r.repeats?.length ? new Map(r.repeats) : undefined;
+      for (const t of r.texts) {
+        const n = own?.get(t) ?? 1;
+        if (texts.includes(t)) { if (counts.has(t) || counts.size < 100) counts.set(t, (counts.get(t) ?? 1) + n); }
+        else if (texts.length < 400) { texts.push(t); if (n > 1 && counts.size < 100) counts.set(t, n); }
+      }
+    };
     let truncated = res.truncated;
     const top: string[] = res.onTop ? ['dialog'] : [];
     extra -= res.onTop ?? 0;
@@ -854,23 +886,24 @@ export class Session {
         let listed = true;
         if (over) {
           truncated = true;
-          if (extra < 2) { if (!screen) break; listed = false; }
+          if (extra < 2) { framesCut = true; if (!screen) break; listed = false; }
           else {
             if (onTop === null) onTop = await this.frameOnTop();
-            if (!onTop || fr.chain[0] !== onTop) { if (!screen) continue; listed = false; }
+            if (!onTop || fr.chain[0] !== onTop) { framesCut = true; if (!screen) continue; listed = false; }
             budget = extra - 1; // its own frame line is one of them
           }
         }
         try {
           let got: Awaited<ReturnType<typeof snapshotInPage>> | undefined;
           if (listed) {
-            const r = await fr.frame.evaluate(snapshotInPage, { mode, max: budget, base: this.refBase });
+            const r = await fr.frame.evaluate(snapshotInPage, { mode, max: budget, base: this.refBase, ...(whole() ? { whole: wholeLeft } : {}) });
+            takeWhole(r);
             got = r;
             this.refBase = Math.max(this.refBase, r.maxRef);
             // after a cut listing a frame's lines are new when its element was not in the page then (a payment form that
             // came in), and came back within the cut when it was. One evaluation, only then.
             block(items, fr, r, over, o.mark && this.lastCut && !over && fr.chain.length === 1 ? await this.frameWas(fr.frame) : undefined);
-            for (const t of r.texts) if (texts.length < 400 && !texts.includes(t)) texts.push(t);
+            sayFrame(r);
             truncated ||= r.truncated;
             if (over) { extra -= 1 + r.items.length; if (!top.includes('frame')) top.push('frame'); }
             if (screen && mine >= 0 && mine === budget) { block(screen.items, fr, r, over); onScreen = false; }
@@ -891,7 +924,7 @@ export class Session {
               if (!screen.top.includes('frame')) screen.top.push('frame');
             } else screen.cutFrames++;
           }
-        } catch { /* frame navigated or detached mid-snapshot */ }
+        } catch { framesCut = true; /* frame navigated or detached mid-snapshot */ }
       }
     } else if (await page.evaluate((r) => { try { const el = document.querySelector(r); return !!el && (el.tagName === 'IFRAME' || !!el.querySelector('iframe')); } catch { return false; } }, root).catch(() => false)) {
       // a root that is a frame or holds one (a consent form in a frame, in a box of the page): the frame's lines, as the
@@ -907,19 +940,20 @@ export class Session {
         const budget = max - items.length - 1;
         if (budget <= 0) { truncated = true; break; }
         try {
-          const r = await fr.frame.evaluate(snapshotInPage, { mode, max: budget, base: this.refBase });
+          const r = await fr.frame.evaluate(snapshotInPage, { mode, max: budget, base: this.refBase, ...(whole() ? { whole: wholeLeft } : {}) });
+          takeWhole(r);
           this.refBase = Math.max(this.refBase, r.maxRef);
           const indent = '  '.repeat(fr.chain.length);
           items.push({ line: `${'  '.repeat(fr.chain.length - 1)}frame ${JSON.stringify(fr.label)} [${fr.chain[fr.chain.length - 1]}]` });
           for (const it of r.items) items.push({ ...it, line: indent + it.line, frame: fr.chain });
-          for (const t of r.texts) if (texts.length < 400 && !texts.includes(t)) texts.push(t);
+          sayFrame(r);
           truncated ||= r.truncated;
-        } catch { /* frame navigated or detached mid-snapshot */ }
+        } catch { framesCut = true; /* frame navigated or detached mid-snapshot */ }
       }
     }
     // a control without a role of its own has no role a replay could check it by: its identity is not recorded
     for (const it of [...items, ...(screen?.items ?? [])]) if (it.ref && it.hint) this.hints.set(it.ref, { hint: it.hint, code: it.code, frame: it.frame, gen: this.docGen, id: it.plain ? undefined : identityOf(it.line), ...(it.dup ? { dup: it.dup } : {}) });
-    return { items, truncated, url: res.url, title: res.title, page: res.page, texts, repeats: res.repeats, top, screen, pics: res.pics, fate: res.fate, main: res.items.length, rootProblem: undefined as 'missing' | 'invalid' | undefined };
+    return { items, truncated, url: res.url, title: res.title, page: res.page, texts, repeats: counts.size ? [...counts] : undefined, order: res.order, framesCut, top, screen, pics: res.pics, fate: res.fate, main: res.items.length, rootProblem: undefined as 'missing' | 'invalid' | undefined, wholeCut: wholeCut || undefined };
   }
 
   /** Whether a frame's element was in the page at the previous marked listing (1) or not (0); undefined: not known. */
@@ -1021,7 +1055,7 @@ export class Session {
   /** Lines given to the agent in this session, without their refs. A new page folds them (renderFolded). */
   private shownLines = new Set<string>();
   /** What the page said at the end of the previous result. */
-  private lastTexts?: { url: string; lines: Set<string>; order: string[]; counts?: Map<string, number> };
+  private lastTexts?: { url: string; lines: Set<string>; order: string[]; counts?: Map<string, number>; seq?: number[]; framesCut?: true };
   /**
    * Every text line a page of this session has said, with the page that said it (its address without query and hash;
    * '*' once two pages did): what a new page repeats (header, sidebar, footer) is not news.
@@ -1119,7 +1153,7 @@ export class Session {
    * or the next page of a list makes it) is asked for to read what it lists now: its rows were mostly said before, in
    * another order or on another page of the list, so there only what other pages of the site say as well is left out.
    */
-  textFacts(url: string, texts: string[], listed?: { items: SnapItem[]; truncated: boolean; repeats?: Array<[string, number]> }): { same: boolean; first?: boolean; view?: boolean; lines: string[]; was?: Map<string, string>; times?: Map<string, string>; order?: true } | undefined {
+  textFacts(url: string, texts: string[], listed?: { items: SnapItem[]; truncated: boolean; repeats?: Array<[string, number]>; order?: number[]; framesCut?: boolean }): { same: boolean; first?: boolean; view?: boolean; lines: string[]; was?: Map<string, string>; times?: Map<string, string>; order?: true } | undefined {
     const page = url.split('#')[0];
     const path = page.split('?')[0];
     const prev = this.lastTexts;
@@ -1137,22 +1171,35 @@ export class Session {
     // with both counts, and when nothing else changed but the order of the texts, the part that moved is given in its
     // new order (`order`). Counted facts of two listings: whether equal rows are a duplicate, or the order is the
     // right one, is for the reader. Only with a listing to count from (`listed`).
+    // The counts are of the page and its frames together (Session.snapshot). Where the text of a frame could not be
+    // read, in this listing or the one before (`framesCut`), a count may be short of a frame: it is then not compared
+    // with the count before, so that a frame left out of one listing is never said as rows that went or came.
     const counts = listed ? new Map((listed.repeats ?? []).filter((r) => Array.isArray(r) && typeof r[0] === 'string' && Number.isFinite(r[1]))) : undefined;
+    // the places of the page's own texts in the order they stand, repeats included (snapshot.ts): only with repeats
+    const seq = listed && Array.isArray(listed.order) && listed.order.every((k) => Number.isInteger(k) && k >= 0 && k < texts.length) ? listed.order : undefined;
     let lines = fresh; let times: Map<string, string> | undefined; let moved = false;
     if (counts) {
       for (const t of fresh) { const n = counts.get(t); if (n) (times ??= new Map()).set(t, `×${n}`); }
       if (same && prev?.counts) {
-        const changed = texts.filter((t) => prev.lines.has(t) && (counts.get(t) ?? 1) !== (prev.counts!.get(t) ?? 1));
+        const changed = listed?.framesCut || prev.framesCut ? [] : texts.filter((t) => prev.lines.has(t) && (counts.get(t) ?? 1) !== (prev.counts!.get(t) ?? 1));
         for (const t of changed) (times ??= new Map()).set(t, `×${counts.get(t) ?? 1}, was ×${prev.counts.get(t) ?? 1}`);
         if (changed.length) lines = [...fresh, ...changed];
         else if (!fresh.length && texts.length === prev.order.length) {
           let i = 0; while (i < texts.length && texts[i] === prev.order[i]) i++;
           let j = texts.length - 1; while (j > i && texts[j] === prev.order[j]) j--;
           if (i < texts.length) { lines = texts.slice(i, j + 1); moved = true; }
+          // The same texts, each first standing where it stood, as often as before: rows may still have changed
+          // places among equal rows ("A, B, A" is "A, A, B" now). Told by the places with repeats, of the page's own
+          // texts; the part that moved is given in its new order, as above.
+          else if (seq && prev.seq && seq.length === prev.seq.length) {
+            let x = 0; while (x < seq.length && seq[x] === prev.seq[x]) x++;
+            let y = seq.length - 1; while (y > x && seq[y] === prev.seq[y]) y--;
+            if (x < seq.length) { lines = seq.slice(x, y + 1).map((k) => texts[k]); moved = true; }
+          }
         }
       }
     }
-    this.lastTexts = { url: page, lines: new Set(texts), order: texts, ...(counts ? { counts } : {}) };
+    this.lastTexts = { url: page, lines: new Set(texts), order: texts, ...(counts ? { counts } : {}), ...(seq ? { seq } : {}), ...(listed?.framesCut ? { framesCut: true as const } : {}) };
     if (this.textSeen.size > 20_000) this.textSeen.clear();
     for (const t of texts) { const at = this.textSeen.get(t); if (at !== path) this.textSeen.set(t, at === undefined ? path : '*'); }
     if (this.viewOf.size > 2_000) this.viewOf.clear();

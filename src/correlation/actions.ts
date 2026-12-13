@@ -9,7 +9,7 @@ export const OWN_NAVIGATION = 'navigation requested by the action';
 
 const MAX_ACTIONS = 1000;
 /** A request that starts while the step itself executes, or this soon after it returned, is driven by that step. */
-const PROMPT_MS = 100;
+export const PROMPT_MS = 100;
 
 /**
  * Tracks batch and action scopes and decides, at the moment a request starts, which action it belongs to.

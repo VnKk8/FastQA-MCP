@@ -79,7 +79,7 @@ export function presentationOrder(findings: Finding[], again: Set<string>): Find
 }
 
 /** The same call sent again after a failed one, for its finding: undefined when the page did not send it again. */
-function retried(obs: Observer, f: Finding): { n: number; afterMs: number; status?: number } | undefined {
+function retried(obs: Observer, f: Finding): { n: number; afterMs: number; status?: number; unsure?: number } | undefined {
   return /^NET-(5XX|4XX|FAIL)$/.test(f.ruleId) && f.requestIds.length ? obs.sameCallAfter(f.requestIds[0]) : undefined;
 }
 const afterText = (ms: number) => (ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1).replace(/\.0$/, '')}s`);
@@ -91,7 +91,9 @@ export function findingLine(obs: Observer, f: Finding, again = false): string {
   // a failed call the page sent again: said with what came back, since a page that got its data on a second try is
   // another lead than one that gave up
   const r = retried(obs, f);
-  const title = r ? `${base} · sent again ${afterText(r.afterMs)} later and ${r.status === undefined ? 'not answered yet' : `answered ${r.status}`}${r.n > 1 ? ` (${r.n} more tries, the last answer)` : ''}` : base;
+  // a call while a later step ran may be that step's or the page's: said as such, never as a try
+  const unsure = r?.unsure ? ` · the same call came ${r.unsure === 1 ? 'once' : `${r.unsure} times`} while a later step of the test ran: sent by that step or by the page, not known` : '';
+  const title = (r?.n ? `${base} · sent again ${afterText(r.afterMs)} later and ${r.status === undefined ? 'not answered yet' : `answered ${r.status}`}${r.n > 1 ? ` (${r.n} more tries, the last answer)` : ''}` : base) + unsure;
   return `${f.id} ${f.severity.toUpperCase()} ${f.ruleId} ${title} — ${where} — ${f.evidenceIds.slice(-2).join(',') || 'no event retained'}${f.occurrences > 1 ? ` ×${f.occurrences}` : ''}${again ? ' (again)' : ''}`;
 }
 
@@ -113,7 +115,9 @@ export function explainFinding(obs: Observer, f: Finding): Explanation {
   // not read as "it worked". An error that was logged (an uncaught one is a JS-EXCEPTION) is a finding of its own.
   // a read that failed and was answered when the page sent it again: the page most likely has its data after all
   const r = retried(obs, f);
-  if (r && r.status !== undefined && r.status >= 200 && r.status < 300 && f.endpoint && /^(GET|HEAD)$/.test(f.endpoint.method)) {
+  // the same call while a later step ran: the page may have tried again, or the step sent it; not known, and said
+  if (r?.unsure && !r.n) e.impact += `; the same call came again while a later step of the test ran (sent by that step or by the page, not known${r.unsure > 1 ? `, ${r.unsure} times` : ''})`;
+  if (r?.n && r.status !== undefined && r.status >= 200 && r.status < 300 && f.endpoint && /^(GET|HEAD)$/.test(f.endpoint.method)) {
     e.impact = `the server failed ${f.endpoint.method} ${f.endpoint.path ?? f.endpoint.route} once and answered ${r.status} when the page sent it again: the page most likely has its data (not verified)`;
   }
   if (f.ruleId === 'NET-UNPARSED' && !errorAfter(obs, f.firstSequence)) e.impact = `no error was logged after it (a caught parse error leaves the console clean); ${e.impact}`;
@@ -163,7 +167,7 @@ export function summarize(obs: Observer, o: { requestsBefore?: number; final?: b
   // whose tiles loaded said "0 requests observed"
   const observed = obs.stats.requests - (o.requestsBefore ?? 0);
   // interactive: what this result shows (new and recurring); final: every candidate of the session
-  const policy = q.policy({ findings: o.final ? undefined : [...fresh, ...recurring], pending, dropped: live.dropped, final: !!o.final });
+  const policy = q.policy({ findings: o.final ? undefined : [...fresh, ...recurring], pending, dropped: live.dropped, final: !!o.final, lost: q.takeSevereDropped() });
   const nNew = shown.filter((f) => !again.has(f.id)).length;
   const nAgain = shown.length - nNew;
   const describe = (a: Association) => obs.actions.describe(a);

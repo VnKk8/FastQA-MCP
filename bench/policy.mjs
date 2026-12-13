@@ -97,7 +97,8 @@ const newDir = (p) => mkdtempSync(path.join(tmpdir(), p));
   has('HTML: steps and QA findings are separate sections', html, 'Steps and assertions <span class="ms">all passed</span>', 'QA findings', 'leads to verify, not confirmed defects', 'QA policy (strict): FAILED');
   r = await cli(`run hidden --var=base=${base} --mode=off`, env);
   has('CLI off: exit 0', `exit=${r.code}`, 'exit=0');
-  lacks('CLI off: nothing is evaluated', r.stdout, 'QA', 'F-001');
+  // the report paths name a temporary folder with a random suffix, which can hold the letters "QA" (fq-pol-3-LhF1QA)
+  lacks('CLI off: nothing is evaluated', r.stdout.replace(/^\s*(report|junit):.*$/gm, ''), 'QA', 'F-001');
   r = await cli(`run late --var=base=${base} --mode=strict`, env);
   has('strict finalization: a failure that arrives after the last step still fails the run', `exit=${r.code}\n${r.stdout}`, 'exit=1', 'NET-5XX POST /api/notifications returned 500');
   r = await cli(`run late --var=base=${base}`, env);
@@ -229,7 +230,9 @@ const newDir = (p) => mkdtempSync(path.join(tmpdir(), p));
   r = await cli(`run history --var=base=${base} --var=slow=900 --baseline=check`, env);
   has('baseline check: a much slower response is a low candidate with both numbers', r.stdout, /LOW PERF-BASELINE GET \/api\/slow took \d+ms, baseline median \d+ms/);
   r = await cli(`run history --var=base=${base} --var=slow=900 --baseline=check --env=prod`, env);
-  lacks('baseline check: another environment label is another scope, never compared', r.stdout, 'PERF-BASELINE');
+  lacks('baseline check: another environment label is another scope, never compared', r.stdout, 'LOW PERF-BASELINE', 'baseline median');
+  // …and the run says that the check it was asked for did not run, and why (a passed replay says a check that did not run)
+  has('baseline check: a scope without a baseline says that the check did not run', r.stdout, '1 check not evaluated (PERF-BASELINE: no response-time baseline recorded for', 'env prod');
   r = await cli(`run history --var=base=${base} --var=slow=900`, env);
   lacks('baseline is only compared when asked', r.stdout, 'PERF-BASELINE');
   // migration: a 1.0 file (schema 1, no scope) is still compared, with a warning; recording keeps it as "legacy"

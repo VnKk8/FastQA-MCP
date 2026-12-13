@@ -1,7 +1,7 @@
 // One Observer per browser context (= one session). It turns Playwright events into sanitized, bounded observations,
 // keeps each request's lifecycle, and feeds the quality engine. It never blocks an action: capture failures are recorded, not thrown.
 import { createHash, randomBytes } from 'node:crypto';
-import { ActionTracker, NAVIGATES, OWN_NAVIGATION } from '../correlation/actions.js';
+import { ActionTracker, NAVIGATES, OWN_NAVIGATION, PROMPT_MS as STEP_OWN_MS } from '../correlation/actions.js';
 import { transportCode } from '../navigation.js';
 import { QualityEngine } from '../quality/engine.js';
 import { endpointMatches, normalizePath, shapeOf } from '../util/paths.js';
@@ -135,6 +135,8 @@ export class Observer {
     nFrame = 0;
     /** tracked first-party requests without a response yet */
     pending = new Set();
+    /** answered requests whose body is still being read for the rules that judge it (captureBody): not judged yet */
+    reading = new Set();
     bodyReaders = 0;
     capturedBytes = 0;
     firstParty = new Set();
@@ -188,23 +190,57 @@ export class Observer {
      * after it the first one started, and the status of the last that was answered. Undefined when it was not sent again.
      * A page that tries a failed call again and gets its data is another lead than one that gives up: the finding says
      * which. A scan of the retained requests, made only for a finding that is shown.
+     * A call that a later step of the test sent itself (the step's own navigation, or data it sent: the test sent the form
+     * again) is not the page trying again, and is not counted. One that only started while a later step was carried out
+     * (a read the page makes again while the test waits for a button, a call while a field is typed into, an association
+     * the correlator calls ambiguous) may be either: it is not counted as a try, and is said apart (`unsure`), so that a
+     * real retry is never hidden.
      */
     sameCallAfter(id) {
         const first = this.requests.get(id);
         if (!first)
             return undefined;
         let n = 0;
+        let unsure = 0;
         let afterMs = Infinity;
         let last;
         for (const r of this.requests.values()) {
             if (r === first || r.startedMs <= first.startedMs || r.method !== first.method || r.origin !== first.origin || r.route !== first.route)
                 continue;
+            const by = this.sentByLaterStep(r, first);
+            if (by === 'sends')
+                continue;
+            if (by === 'unsure') {
+                unsure++;
+                continue;
+            }
             n++;
             afterMs = Math.min(afterMs, r.startedMs - first.startedMs);
             if (r.status !== undefined && (!last || r.startedMs > last.startedMs))
                 last = r;
         }
-        return n ? { n, afterMs: Math.round(afterMs), status: last?.status } : undefined;
+        return n ? { n, afterMs: Math.round(afterMs), status: last?.status, ...(unsure ? { unsure } : {}) } : unsure ? { n: 0, afterMs: 0, unsure } : undefined;
+    }
+    /**
+     * `r` started while an interactive step other than the one `first` belongs to was being carried out, or within the
+     * moment after it returned that the correlator counts as the step's own (ActionTracker.associate, PROMPT_MS).
+     */
+    sentByLaterStep(r, first) {
+        // an ambiguous association (another step still had requests in flight) names its steps as candidates: the first is
+        // the step that was being carried out or had just ended; which one sent it is not known
+        const a = this.actions.get(r.association.actionId ?? r.association.candidateActionIds?.[0]);
+        const own = first.association.actionId ?? first.association.candidateActionIds?.[0];
+        if (!a || !a.interactive || a.actionId === own)
+            return undefined;
+        const until = a.executedMs ?? a.endedMs;
+        if (r.startedMs < a.startedMs || (until !== undefined && r.startedMs > until + STEP_OWN_MS))
+            return undefined;
+        // the step's own: its navigation (direct), or data sent while a step that sends by itself ran (a click, a key)
+        if (r.association.confidence === 'direct')
+            return 'sends';
+        if (r.association.confidence === 'inferred' && !/^(GET|HEAD|OPTIONS)$/.test(r.method) && !/^(fill|type|hover|scroll|swipe)$/.test(a.do))
+            return 'sends';
+        return 'unsure';
     }
     /**
      * The requests that started from `fromMs` to `toMs` (this observer's clock), other than the action's own calls to the
@@ -714,6 +750,7 @@ export class Observer {
             return skip('capture-budget');
         rec.body = { state: 'pending' };
         this.bodyReaders++;
+        this.reading.add(rec);
         let settled = false;
         let raw;
         const done = () => {
@@ -723,6 +760,7 @@ export class Observer {
             clearTimeout(timer);
             if (!this.disposed)
                 rules(raw);
+            this.reading.delete(rec);
             if (rec.endedMs !== undefined)
                 this.finish(rec);
         };
@@ -820,13 +858,16 @@ export class Observer {
     /**
      * Bounded drain of the requests that are pending right now (later traffic, e.g. polling, is not waited for).
      * Never an unbounded network-idle wait: it returns at the deadline and reports what was still open.
+     * Open is a request without an answer, and one whose answer's body the rules have not read yet: a rule that judges
+     * the body has not judged it, so a run that ends there is as incomplete as one that waits for the answer itself.
      */
     async drain(timeoutMs) {
-        const waiting = [...this.pending];
+        const waiting = [...this.pending, ...this.reading];
+        const open = (r) => this.pending.has(r) || this.reading.has(r);
         const end = Date.now() + timeoutMs;
-        while (Date.now() < end && (waiting.some((r) => this.pending.has(r)) || this.bodyReaders > 0))
+        while (Date.now() < end && (waiting.some(open) || this.bodyReaders > 0))
             await new Promise((r) => setTimeout(r, 25));
-        return { pending: waiting.filter((r) => this.pending.has(r)) };
+        return { pending: waiting.filter(open) };
     }
     dispose() {
         if (this.disposed)
@@ -835,5 +876,6 @@ export class Observer {
         this.disposed = true;
         this.endedAt = new Date();
         this.pending.clear();
+        this.reading.clear();
     }
 }

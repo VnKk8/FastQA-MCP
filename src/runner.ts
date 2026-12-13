@@ -11,6 +11,7 @@ import { pointerAct } from './moving.js';
 import { navigate } from './navigation.js';
 import { reachInPage, reachLine } from './reach.js';
 import { heldInPage, type Held } from './kept.js';
+import { pageLeads } from './leads.js';
 
 /** How long an upload step waits for the file picker once its click on an element that is not a file input has landed. */
 const CHOOSER_WAIT_MS = 2000;
@@ -24,7 +25,7 @@ const NO_VALUE = /^(click|dblclick|rightclick|hover|check|uncheck)$/;
 const MENU_LATE_MS = 250;
 
 export const STEP_KINDS = [
-  'goto', 'click', 'dblclick', 'rightclick', 'hover', 'fill', 'type', 'press', 'select', 'check', 'uncheck', 'wait', 'cookies', 'upload', 'dialog', 'swipe', 'scroll', 'back',
+  'goto', 'click', 'dblclick', 'rightclick', 'hover', 'fill', 'type', 'press', 'select', 'check', 'uncheck', 'wait', 'cookies', 'upload', 'dialog', 'swipe', 'scroll', 'back', 'read', 'pause',
   'expect_text', 'expect_no_text', 'expect_url', 'expect_title', 'expect_value',
   'expect_visible', 'expect_hidden', 'expect_enabled', 'expect_disabled', 'expect_count',
   'expect_request', 'expect_no_errors', 'expect_accessible', 'expect_permission',
@@ -49,6 +50,8 @@ export interface StepResult {
   submitted?: Array<{ ref: string; v: string }>;
   /** …and the listing that names those fields, when one had to be taken for them (the form had not been listed). */
   listed?: string[];
+  /** read: what the page (or a field) said, line by line, redacted; `total` lines before the filter (see exec.ts readFacts) */
+  read?: { url: string; lines: string[]; total: number; filter?: string; field?: string; leads?: string[] };
 }
 
 /** How long a control that was set is read for again at the end of its batch: it is there or it is not. */
@@ -427,6 +430,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
   let exact: string | undefined;
   let submitted: StepResult['submitted'];
   let listed: StepResult['listed'];
+  let read: StepResult['read'];
   let target: Locator | undefined; // the element the step acted on, to explain a failure
   // the container limit and the recorded identity go with every target lookup, and back into the recording
   const opt = { within: s.within, identity: s.id };
@@ -528,6 +532,47 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
         if (bot) note = note ? `${note}; ${bot}` : bot;
         // an exported spec decides as the step does, when it runs: the open address is loaded again
         recorded.code = hash ? `await (page.url() === ${q(abs)} ? page.reload() : page.goto(${q(url)}));` : `await page.goto(${q(url)});`;
+        break;
+      }
+      case 'read': {
+        // What the page says at this point of the batch, so that one batch can go to several pages, records or states
+        // and bring back what each says: a result otherwise gives the page as it is when the batch ends. Reads only: no
+        // click, no value set, no script of the caller, nothing outside the page as it is shown. No target: the main
+        // content (and an open dialog), as rendered (innerText: hidden text is not in it). A field: the value it holds
+        // (never a password, a file or a hidden field). value keeps the lines with that text or /pattern/. A table row
+        // is one line, its cells apart (" | "). The lines go to the batch, which says them together (exec.ts readFacts).
+        const filter = s.value?.trim() ? s.value.trim() : undefined;
+        if (filter) validPattern(filter);
+        let loc: Locator;
+        if (s.target?.trim()) {
+          const r = await resolve(s.target, 'any', timeout, s.frame, opt); loc = r.loc; target = r.loc;
+          const held = await r.loc.evaluate(heldInPage, undefined, { timeout: HELD_READ_MS }).catch(() => null);
+          if (held) read = { url: page.url(), lines: [held.v.length > 300 ? held.v.slice(0, 299) + '…' : held.v], total: 1, field: held.kind };
+          else if (await r.loc.evaluate((e) => (e as HTMLInputElement).type === 'password' || !!(e as HTMLLabelElement).control?.matches?.('[type=password]')).catch(() => false)) {
+            read = { url: page.url(), lines: [], total: 0, field: 'password' };
+          }
+        } else {
+          // the main content that is shown: a hidden <main> (a view the page keeps for later) gives its text to innerText
+          const main = page.locator('main:visible, [role=main]:visible').first(); loc = (await main.count()) ? main : page.locator('body');
+        }
+        if (!read) {
+          let raw = await loc.innerText({ timeout });
+          // a modal dialog stands outside the main content on most pages (a dialog element, or a fixed box moved to the
+          // body): what it says is read with it, once (a dialog inside what was read is in its text already)
+          if (!s.target?.trim()) {
+            raw += '\n' + await loc.evaluate((root) => Array.from(document.querySelectorAll('dialog[open], [role=dialog][aria-modal=true], [role=alertdialog]'))
+              .filter((d) => !root.contains(d) && !d.parentElement?.closest('dialog[open], [role=dialog], [role=alertdialog]') && ((d as any).checkVisibility?.() ?? d.getClientRects().length > 0))
+              .map((d) => (d as HTMLElement).innerText).join('\n')).catch(() => '');
+          }
+          const all = raw.split('\n').map((l) => session.redactor.text(l.replace(/\t+/g, ' | ').replace(/\s+/g, ' ').trim())).filter(Boolean)
+            .map((l) => (l.length > 300 ? l.slice(0, 299) + '…' : l));
+          // text in any case, as snapshot seek finds it; a /pattern/ as expect_text reads one
+          const low = filter && !isRe(filter) ? oneSpace(filter).trim().toLowerCase() : undefined;
+          const kept = filter ? all.filter((l) => (low !== undefined ? oneSpace(l).toLowerCase().includes(low) : textMatches(l, filter))) : all;
+          const leads = await pageLeads(page, session.leadsSaid, undefined, { typed: session.typed, entries: session.justSaved });
+          read = { url: page.url(), lines: kept, total: all.length, ...(filter ? { filter } : {}), ...(leads.length ? { leads } : {}) };
+        }
+        recorded.code = `// read ${q(s.target ?? 'main')}`;
         break;
       }
       case 'back': {
@@ -781,8 +826,20 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
             throw new Error(`no option ${q(value)} in this list${opts.list.length ? `. It has: ${names}${opts.list.length > 12 ? ` (+${opts.list.length - 12} more)` : ''}` : ': it has no options'}`);
           }
           if (pick) {
-            // the option is chosen by its place, and what the list then holds is checked: one drawn again in between fails
-            const got = await r.loc.selectOption({ index: pick.i }, { timeout });
+            // The option is chosen by what it is: its value and its label as they were read, and its place as well
+            // when another option has both. The browser selects, in one step in the page, only an option that matches
+            // all of them. So a list the page drew again between the read and the choice cannot give another option:
+            // one that moved is still the one chosen, and one that is gone is waited for until the step's time is
+            // over, and then nothing is chosen and the page gets no change event.
+            const twin = opts!.list.some((o) => o !== pick && o.value === pick!.value && o.raw === pick!.raw);
+            let got: string[];
+            try { got = await r.loc.selectOption({ value: pick.value, label: pick.raw, ...(twin ? { index: pick.i } : {}) }, { timeout }); }
+            catch (e: any) {
+              if (!/did not find some options/.test(String(e?.message))) throw e;
+              const now = await optionsOf(r.loc);
+              const names = now?.list.length ? `. It has now: ${now.list.slice(0, 12).map((o) => q(cut(o.label))).join(' | ')}${now.list.length > 12 ? ` (+${now.list.length - 12} more)` : ''}` : '';
+              throw new Error(`the list was drawn again before the choice and no longer has the option ${q(cut(pick.label))} as it was read${pick.value ? ` (value ${q(cut(pick.value))})` : ''}: nothing was chosen${names}`);
+            }
             if (got.length !== 1 || got[0] !== pick.value) throw new Error(`the list was drawn again before the choice: the option at the place of ${q(cut(pick.label))} is now ${got.length ? q(cut(got[0])) : 'none'} (its value), which was chosen`);
             // the export names the option as Playwright reads it: the step's own value when it is the option's label or
             // value as the browser gives them, else the browser's label (a label with no-break spaces, or a pattern), else
@@ -1297,7 +1354,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
     }
     // a value read from the target (expect_text with no value) is kept as recorded above
     if (recorded && exact === undefined && tmpl?.value !== undefined && tmpl.value !== '' && s.do !== 'dialog') recorded.value = tmpl.value;
-    return { ok: true, ms: Date.now() - t0, line: `✓ ${label}${tookPart(took)}${taken}${nth ?? ''}${whole}${note ? ' — ' + note : ''} (${Date.now() - t0}ms)`, recorded, facts, after, ...(entered ? { entered } : {}), ...(submitted ? { submitted } : {}), ...(listed ? { listed } : {}) };
+    return { ok: true, ms: Date.now() - t0, line: `✓ ${label}${tookPart(took)}${taken}${nth ?? ''}${whole}${note ? ' — ' + note : ''} (${Date.now() - t0}ms)`, recorded, facts, after, ...(entered ? { entered } : {}), ...(submitted ? { submitted } : {}), ...(read ? { read } : {}), ...(listed ? { listed } : {}) };
   } catch (e: any) {
     const full = String(e?.message || e);
     const msg = full.split('\n')[0].replace(/^(?:locator|elementHandle)\.\w+: /, '');

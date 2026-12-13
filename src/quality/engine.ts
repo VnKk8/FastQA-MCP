@@ -128,6 +128,12 @@ export class QualityEngine {
   private expectedMarks = new Set<string>();
   /** findings beyond the cap are counted, not stored: one finding per distinct endpoint or message must stay bounded */
   findingsDropped = 0;
+  /**
+   * Of those, the ones that would have been candidates at or above `failOnSeverity`: they cannot be listed, and a
+   * strict policy still fails on them (see policy). Counted as they happen; a suppressed or expected one is not one.
+   */
+  severeDropped = 0; private severeDroppedShown = 0;
+  private severeLost = new Set<string>();
   private calls = new Map<string, number>();
   stateChecks: StateCheck[] = [];
   contract?: ContractChecker;
@@ -449,6 +455,8 @@ export class QualityEngine {
 
   /** Findings over the bound that were not kept since the last result. */
   takeDropped(): number { const n = this.findingsDropped - this.findingsDroppedShown; this.findingsDroppedShown = this.findingsDropped; return n; }
+  /** Of them, the candidates at or above failOnSeverity since the last result: what the policy of one result fails on. */
+  takeSevereDropped(): number { const n = this.severeDropped - this.severeDroppedShown; this.severeDroppedShown = this.severeDropped; return n; }
 
 
   // ---------------------------------------------------------------- lifecycle
@@ -473,7 +481,15 @@ export class QualityEngine {
       const conf = d.confidence ?? confidenceOf(d.association);
       if (confRank[conf] < confRank[f.confidence]) f.confidence = conf;
     } else {
-      if (this.findings.length >= MAX_FINDINGS) { this.findingsDropped++; return undefined; }
+      if (this.findings.length >= MAX_FINDINGS) {
+        this.findingsDropped++;
+        // one that happens again is the same finding: counted once (the first 200 of them are told apart)
+        if (policy.status === 'candidate' && sevRank(d.severity) >= sevRank(this.cfg.failOnSeverity) && !this.severeLost.has(fp)) {
+          if (this.severeLost.size < 200) this.severeLost.add(fp);
+          this.severeDropped++;
+        }
+        return undefined;
+      }
       const batchId = rec?.batchId ?? d.ev?.batchId;
       f = {
         schemaVersion: 1, id: `F-${String(++this.n).padStart(3, '0')}`, ruleId: d.ruleId, ruleVersion: ruleVersion(d.ruleId),
@@ -597,11 +613,18 @@ export class QualityEngine {
     return { fresh: fresh.sort(byImportance), recurring: recurring.sort(byImportance), expected, earlier };
   }
 
-  policy(o: { findings?: Finding[]; pending: number; dropped: number; final: boolean }): PolicyOutcome {
+  /**
+   * `findings`: the findings of one result (interactive); without them the whole session is judged. `lost`: the
+   * candidates at or above failOnSeverity that the limit of findings did not keep in that one result; for the session
+   * it is the session's count. They cannot be listed, and they fail a strict policy like the ones that can.
+   */
+  policy(o: { findings?: Finding[]; pending: number; dropped: number; final: boolean; lost?: number }): PolicyOutcome {
     if (!this.cfg.enforce) return { outcome: 'not_enforced', failing: [], reasons: [] };
     const pool = (o.findings ?? this.findings).filter((f) => f.status === 'candidate');
     const failing = pool.filter((f) => sevRank(f.severity) >= sevRank(this.cfg.failOnSeverity)).sort(byImportance);
     const reasons = failing.length ? [`${failing.length} finding(s) at or above "${this.cfg.failOnSeverity}"`] : [];
+    const lost = o.findings ? o.lost ?? 0 : this.severeDropped;
+    if (lost) reasons.push(`${lost} finding(s) at or above "${this.cfg.failOnSeverity}" over the limit of ${MAX_FINDINGS} findings (not kept)`);
     if (o.final && o.pending > 0 && this.cfg.onIncomplete === 'fail') reasons.push(`observation incomplete: ${o.pending} request(s) still pending at finalization`);
     if (reasons.length) return { outcome: 'failed', failing, reasons };
     if (!o.final && o.pending > 0) return { outcome: 'provisional', failing, reasons: [`${o.pending} request(s) still pending`] };

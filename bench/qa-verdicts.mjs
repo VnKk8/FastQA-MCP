@@ -137,5 +137,65 @@ const LEGACY = '⚠';
   await s.close();
 }
 
+// ---------------------------------------------------------------- the text and the structured content say the same (FQA-121)
+// One result, read twice: each thing the text says of the steps, the assertions, the findings, the coverage and the
+// policy is in the structured fields too, and the verdict a CI job derives from the documented fields alone (the
+// example in docs/REFERENCE.md) agrees with the text. quality.status is one of these dimensions, never the verdict.
+{
+  const ciVerdict = (sc) => {
+    const why = [];
+    if (sc.execution.status !== 'passed') why.push('steps');
+    if (sc.assertions.failed) why.push('assertions');
+    const q = sc.quality;
+    if (q) {
+      if (q.policyOutcome === 'failed') why.push('policy');
+      if (q.status === 'findings') why.push('findings');
+      if (q.coverage !== 'complete') why.push('coverage');
+      if (q.rulesNotEvaluated) why.push('not evaluated');
+    }
+    return why.join(', ') || 'ok';
+  };
+  const row = async (name, s, args, want) => {
+    const r = await s.raw('act', args);
+    const t = r.content.map((x) => x.text ?? '').join('\n'); const sc = r.structuredContent; const q = sc?.quality;
+    const said = {
+      steps: /^PASSED/.test(t) ? 'passed' : /^Cancelled/.test(t) ? 'cancelled' : 'failed',
+      assertionsFailed: Number(/(\d+) of \d+ assertions? failed/.exec(t)?.[1] ?? 0),
+      newFindings: Number(/(\d+) new candidate finding/.exec(t)?.[1] ?? 0),
+      partial: /coverage partial/.test(t),
+      policy: /QA policy \(\w+\): FAILED/.test(t) ? 'failed' : /QA policy \(\w+\): passed/.test(t) ? 'passed' : /QA policy \(\w+\): provisional/.test(t) ? 'provisional' : 'not_enforced',
+      notEvaluated: Number(/(\d+) checks? not evaluated/.exec(t)?.[1] ?? 0),
+    };
+    const same = sc?.execution?.status === said.steps && (sc?.assertions?.failed ?? 0) === said.assertionsFailed
+      && (!q || ((q.newCount ?? 0) === said.newFindings && (q.coverage === 'partial') === said.partial && q.policyOutcome === said.policy && (q.rulesNotEvaluated ?? 0) === said.notEvaluated));
+    check(`parity: ${name}: the structured fields say what the text says`, same, `${JSON.stringify(said)}\n${JSON.stringify({ execution: sc?.execution, assertions: sc?.assertions, quality: q && { status: q.status, policyOutcome: q.policyOutcome, coverage: q.coverage, newCount: q.newCount, rulesNotEvaluated: q.rulesNotEvaluated } })}\n${t}`);
+    check(`parity: ${name}: the verdict from the documented fields is "${want}"`, sc && ciVerdict(sc) === want, sc ? ciVerdict(sc) : 'no structured content');
+    return { t, sc };
+  };
+  const env = { FASTQA_STRUCTURED: 'true' };
+  const fresh = (s, q = 'notify=off') => s.call('open', { url: `${base}/orders?${q}`, fresh: true });
+  let s = await connect({ prefix: 'fq-verdict-par-', env });
+  await fresh(s); await row('assertion passes, nothing found', s, { steps: place }, 'ok');
+  await fresh(s); await row('an assertion fails and stops the batch', s, { steps: [{ do: 'expect_text', value: 'No such text', timeout: 300 }, { do: 'click', target: 'Place order' }] }, 'steps, assertions');
+  await fresh(s); await row('a check fails, the batch goes on', s, { keep_going: true, steps: [{ do: 'expect_text', value: 'No such text', timeout: 300 }, { do: 'expect_text', value: 'Place order' }] }, 'steps, assertions');
+  await fresh(s); await row('a step that is not a check fails', s, { steps: [{ do: 'click', target: 'No such button', timeout: 300 }] }, 'steps');
+  await fresh(s, 'notify=500'); await row('a new finding beside a passing assertion', s, { steps: place }, 'findings');
+  const later = await row('a quiet batch after it: judged on its own', s, { steps: [{ do: 'expect_text', value: 'Thank you' }] }, 'ok');
+  has('parity: …the text names the earlier candidate; the structured content of this result does not carry it', later.t, '1 earlier candidate still open');
+  await fresh(s, 'notify=500&notifyDelay=4200'); await row('a request still pending', s, { steps: place }, 'coverage');
+  await s.close();
+  s = await connect({ prefix: 'fq-verdict-par-s-', env, config: { quality: { mode: 'strict', expectedResponses: [{ method: 'POST', path: '/api/orders', statuses: [422], scope: 'neg', reason: 'negative test' }] } } });
+  await fresh(s, 'notify=500'); await row('strict: the steps pass and the policy fails', s, { steps: place }, 'policy, findings');
+  await fresh(s); await row('strict: an expected failure is no finding', s, { scope: 'neg', steps: [{ do: 'fill', target: 'Quantity', value: '0' }, { do: 'click', target: 'Place order' }, { do: 'expect_text', value: 'Quantity must be at least 1' }] }, 'ok');
+  await s.close();
+  s = await connect({ prefix: 'fq-verdict-par-n-', env, config: { quality: { businessRules: [{ id: 'ORDER-OK', method: 'POST', path: '/api/orders', jsonPointer: '/success', equals: true }] } } });
+  await fresh(s); await row('a configured check that could not run', s, { steps: place }, 'not evaluated');
+  await s.close();
+  s = await connect({ prefix: 'fq-verdict-par-o-', env: { ...env, FASTQA_QUALITY: 'off' } });
+  await fresh(s, 'notify=500'); const off = await row('QA off: steps and assertions only', s, { steps: place }, 'ok');
+  check('parity: QA off: no quality object and no QA line', off.sc && !off.sc.quality && !/^QA/m.test(off.t), off.t);
+  await s.close();
+}
+
 srv.close();
 process.exit(done() ? 1 : 0);
