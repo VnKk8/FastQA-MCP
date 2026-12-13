@@ -49,6 +49,9 @@ function target(t: string | undefined, names: Map<string, string>): string {
   }
   return JSON.stringify(t);
 }
+/** A target, and a step from the step itself, as a person reads them: for the bug reports (marks.ts). */
+export const targetWords = (t: string, names: Map<string, string>) => target(t, names);
+export const stepWords = (kind: string, t: string | undefined, v: string | undefined, names: Map<string, string>) => stepSentence(kind, [t, v].filter((x): x is string => x !== undefined), names);
 /** Refs inside a free text (a note under a step) become names, or go. */
 const noRefs = (s: string, names: Map<string, string>) => s.replace(/\b(e\d+)\b(?: )?/g, (all, r: string) => { const n = names.get(r); return n ? `${n} ` : ''; }).trim();
 
@@ -195,6 +198,7 @@ export function humanResult(text: string, names: Map<string, string>): ViewModel
     if (note) {
       const body = note[2];
       if (/^(go on: |the script asks the person: )/.test(body)) continue; // hints for the agent: the view has the buttons and the question
+      if (/^C-\d+ /.test(body)) continue; // a failed check's id and counts: the view has them with its buttons (actView)
       if (/^lead: /.test(body)) { v.leads.push(noRefs(body.slice(6), names)); continue; }
       const last = v.steps[v.steps.length - 1];
       // what a read step brought back ("read /: "…"", "read /cart (dialog): "…"")

@@ -38,6 +38,9 @@ function target(t, names) {
     }
     return JSON.stringify(t);
 }
+/** A target, and a step from the step itself, as a person reads them: for the bug reports (marks.ts). */
+export const targetWords = (t, names) => target(t, names);
+export const stepWords = (kind, t, v, names) => stepSentence(kind, [t, v].filter((x) => x !== undefined), names);
 /** Refs inside a free text (a note under a step) become names, or go. */
 const noRefs = (s, names) => s.replace(/\b(e\d+)\b(?: )?/g, (all, r) => { const n = names.get(r); return n ? `${n} ` : ''; }).trim();
 /** Steps whose one quoted part is the value (the others: the target). */
@@ -239,6 +242,8 @@ export function humanResult(text, names) {
             const body = note[2];
             if (/^(go on: |the script asks the person: )/.test(body))
                 continue; // hints for the agent: the view has the buttons and the question
+            if (/^C-\d+ /.test(body))
+                continue; // a failed check's id and counts: the view has them with its buttons (actView)
             if (/^lead: /.test(body)) {
                 v.leads.push(noRefs(body.slice(6), names));
                 continue;

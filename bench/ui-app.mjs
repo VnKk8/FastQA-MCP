@@ -41,7 +41,7 @@ const c = await client({ ui: true, modern: true });
 const tools = (await c.listTools()).tools;
 const act = tools.find((t) => t.name === 'act');
 check('act names the run view (_meta.ui.resourceUri)', act?._meta?.ui?.resourceUri === VIEW, JSON.stringify(act?._meta));
-check('…and no other tool does', tools.filter((t) => t.name !== 'act').every((t) => !t._meta?.ui), tools.filter((t) => t._meta?.ui).map((t) => t.name).join(', '));
+check('…close names it too (the summary at the end), and no other tool does', tools.filter((t) => t.name !== 'act' && t.name !== 'close').every((t) => !t._meta?.ui) && tools.find((t) => t.name === 'close')?._meta?.ui?.resourceUri === VIEW, tools.filter((t) => t._meta?.ui).map((t) => t.name).join(', '));
 check('still eight tools', tools.length === 8, String(tools.length));
 const listed = (await c.listResources()).resources.find((r) => r.uri === VIEW);
 check('the view is listed as a resource of the MCP Apps type', listed?.mimeType === MIME, JSON.stringify(listed));
@@ -184,6 +184,67 @@ await page.evaluate(([r]) => document.getElementById('app').contentWindow.postMe
 await app.locator('#leads li').first().waitFor({ timeout: 5000 }).catch(() => {});
 const row = await page.frames()[1].evaluate(() => { const li = document.querySelector('#leads li'); if (!li) return null; const r = li.getBoundingClientRect(); return { h: Math.round(r.height), lefts: [...li.querySelectorAll('.v')].map((x) => Math.round(x.getBoundingClientRect().left - r.left)) }; });
 check('a lead with quoted values reads as one sentence on its row, the values beside the text', !!row && row.lefts.length === 2 && row.lefts.every((x) => x > 20) && row.h < 40, JSON.stringify(row));
+const post = (r) => page.evaluate((x) => document.getElementById('app').contentWindow.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: x }, '*'), r);
+const inFrame = (fn, arg) => page.frames()[1].evaluate(fn, arg);
+const reviewOf = async () => textOf(await c.callTool({ name: 'evidence', arguments: { view: 'review' } }));
+
+// what the person decides about a failed check, in the panel: its count, the page at the failure, the verdict
+const failed2 = await c.callTool({ name: 'act', arguments: { steps: [{ do: 'expect_text', value: 'Shipping is free', timeout: 300 }] } });
+const cid = /↳ (C-\d+) · failed 1 of 1/.exec(textOf(failed2))?.[1] ?? 'C-?';
+await post(failed2);
+const judged = await app.getByRole('button', { name: 'Real bug' }).waitFor({ timeout: 8000 }).then(() => true, () => false);
+check('a failed check in the panel: how often it failed, Run again, and "Is this a bug?" with three answers', judged && /failed 1 of 1 time in this session/.test(await app.locator('.again').first().innerText()) && (await app.getByRole('button', { name: 'Run again' }).count()) === 1 && (await app.getByRole('button', { name: 'Expected' }).count()) === 1 && (await app.getByRole('button', { name: 'Not sure' }).count()) === 1, cid);
+check('…and the page at the failure, as a picture', await inFrame(() => { const i = document.querySelector('figure.shot img'); return !!i && i.src.startsWith('data:image/jpeg;base64,') && i.complete && i.naturalWidth > 100; }), '');
+const rest = await inFrame(() => { const b = [...document.querySelectorAll('button')].find((x) => x.textContent.startsWith('Real bug')); return getComputedStyle(b).backgroundColor; });
+check('…buttons have no colour at rest (the brush paints it on hover)', rest === 'rgba(0, 0, 0, 0)', rest);
+paint = await brushed(app.getByRole('button', { name: 'Real bug' }));
+check('…and "Real bug" paints the brush on hover', paint.ok, JSON.stringify(paint));
+await app.getByRole('button', { name: 'Real bug' }).click();
+let ok2 = await app.locator('.marked', { hasText: 'REAL BUG' }).waitFor({ timeout: 8000 }).then(() => true, () => false);
+check('Real bug marks it in FastQA, the panel says so with the painted mark', ok2 && new RegExp(`bug\\s+${cid} `).test(await reviewOf()), await reviewOf());
+check('…and tells the model, where the host lets the panel', (await page.evaluate(() => window.contextUpdates)).some((u) => JSON.stringify(u).includes(`marked ${cid} a bug`)), '');
+await app.locator('.marked').getByRole('button', { name: 'Undo' }).click();
+ok2 = await app.getByRole('button', { name: 'Real bug' }).waitFor({ timeout: 8000 }).then(() => true, () => false);
+check('Undo takes the mark back: the question is asked again', ok2 && new RegExp(`not marked ${cid} `).test(await reviewOf()), '');
+await app.getByRole('button', { name: 'Not sure' }).click();
+await app.getByRole('textbox', { name: 'What should happen' }).fill('Free shipping starts at 50 €');
+await app.getByRole('button', { name: 'Tell the agent' }).click();
+ok2 = await app.locator('.marked', { hasText: 'QUESTION' }).waitFor({ timeout: 8000 }).then(() => true, () => false);
+// (before the review below: a review lists every mark, so it empties what the next result would say)
+const nextAct = await c.callTool({ name: 'act', arguments: { steps: [{ do: 'read', target: '#evil' }] } });
+has('the agent reads the marks made in the panel in its next result', textOf(nextAct), `↳ marked since the last result: ${cid} question ("Free shipping starts at 50 €")`);
+const againAct = await c.callTool({ name: 'act', arguments: { steps: [{ do: 'read', target: '#evil' }] } });
+check('…once', !/marked since the last result/.test(textOf(againAct)), textOf(againAct).slice(-200));
+check('Not sure asks what should happen, and makes it a question for the owner with those words', ok2 && /question\s+C-\d+ .*the person: "Free shipping starts at 50 €"/.test(await reviewOf()), await reviewOf());
+await post(failed2);
+await app.getByRole('button', { name: 'Run again' }).waitFor({ timeout: 8000 });
+await app.getByRole('button', { name: 'Run again' }).click();
+ok2 = await app.locator('.again', { hasText: 'failed 2 of 2 times' }).waitFor({ timeout: 10000 }).then(() => true, () => false);
+check('Run again runs the check again on the page (act {recheck}) and shows the new count', ok2, await inFrame(() => document.querySelector('main').innerText.slice(0, 300)));
+
+// the summary (the review, or close): grouped by the person's marks, quick marks, and the bug reports
+await c.callTool({ name: 'evidence', arguments: { mark: { id: cid, as: 'bug' } } });
+await post(await c.callTool({ name: 'evidence', arguments: { view: 'review' } }));
+ok2 = await titled('1 BUG', '1 bug', 8000);
+check('the review in the panel: a painted count of bugs, the failures grouped', ok2 && /Bugs · 1/i.test(await app.locator('#board').innerText()), await inFrame(() => document.querySelector('main').innerText.slice(0, 300)));
+const openRows = await app.locator('#board .rows li', { has: app.locator('.quick') }).count();
+check('…what is not marked yet has quick marks on its line', openRows >= 1, String(openRows));
+await app.locator('#board .quick').first().getByRole('button', { name: /^Expected/ }).click();
+ok2 = await app.locator('#board h2', { hasText: /Expected · 1/i }).waitFor({ timeout: 8000 }).then(() => true, () => false);
+check('…a quick mark moves it to its group, and FastQA has it', ok2 && /expected\s+C-\d+/.test(await reviewOf()), '');
+await app.getByRole('button', { name: 'Draft 1 bug report' }).click();
+ok2 = await app.locator('#who', { hasText: `bug report ${cid}` }).waitFor({ timeout: 10000 }).then(() => true, () => false);
+const rep = await app.locator('#board').innerText();
+check('Draft writes the report and shows it in the usual shape: severity, steps, expected, actual, where it is saved', ok2 && /SEVERITY/i.test(rep) && /STEPS/i.test(rep) && /EXPECTED/i.test(rep) && /ACTUAL/i.test(rep) && /saved: .*\.md/.test(rep), rep.slice(0, 400));
+await app.getByRole('button', { name: 'Copy as Markdown' }).click();
+const copied = await app.locator('#board .saved', { hasText: /copied|copy it with Ctrl\+C/ }).waitFor({ timeout: 5000 }).then(() => true, () => false);
+check('Copy as Markdown copies it, or selects it where the host does not let the panel copy', copied, '');
+held = await heldText();
+check('…and nothing in the summary or the report is the agent\'s text', !/\be\d+\b|--- [a-z ]+ ---|"do"/.test(held.replace(/```[\s\S]*?```/g, '')), agentLine(held));
+const closedRes = await c.callTool({ name: 'close', arguments: {} });
+await post(closedRes);
+ok2 = await titled('1 BUG', 'expected', 8000);
+check('close gives the summary at the end, in the panel', ok2 && /session summary/.test(await app.locator('#who').innerText()), await inFrame(() => document.querySelector('main').innerText.slice(0, 200)));
 await browser.close();
 
 await c.callTool({ name: 'close', arguments: {} }); await c.close();

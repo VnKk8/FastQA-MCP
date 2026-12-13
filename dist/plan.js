@@ -23,6 +23,7 @@ function ranges(ns) {
     return out.join(', ');
 }
 export class Plan {
+    /** verdict: what the last batch that checked it found (a failed check is a verdict even when it stopped the batch) */
     items;
     untaggedSaid = false;
     constructor(texts) { this.items = texts.map((t) => ({ text: clip(t, 200), run: false, checked: false })); }
@@ -51,7 +52,7 @@ export class Plan {
      * verdict, a failed action is not a run); `checked`: a check of it passed or failed (an expect_ step, or the open
      * itself). Returns the line to add to the result, or '' when the plan stands as it stood.
      */
-    note(item, ran, checked = false) {
+    note(item, ran, checked = false, failed = false) {
         if (item === undefined) {
             const left = this.left();
             if (!left || this.untaggedSaid)
@@ -62,12 +63,18 @@ export class Plan {
         const it = this.items[item - 1];
         if (!it)
             return `plan: no item ${item}, the plan has ${this.items.length}`;
+        if (checked && (ran || failed))
+            it.verdict = failed ? 'failed' : 'passed';
         if (ran && checked)
             it.checked = true;
         if (it.run || !ran)
             return '';
         it.run = true;
         return `plan: ${this.left() || this.done()}`;
+    }
+    /** Each item and where it stands, for the review and the run view: open, run without a check, passed or failed. */
+    scope() {
+        return this.items.map((x, i) => ({ n: i + 1, text: x.text, state: x.verdict ?? (x.run ? 'run' : 'open') }));
     }
 }
 /** For a session that has no plan: an item named anyway is said, a batch without one says nothing. */

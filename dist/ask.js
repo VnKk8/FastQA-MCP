@@ -53,23 +53,30 @@ export function answerOf(r, q) {
 }
 /** One-time codes of the questions that wait for a resent call: what waits → its code. */
 const waiting = new Map();
-const STATE = /^fq1:(run|batch):([\w-]{1,64}):([\w-]{1,64}):([a-f0-9]{24})$/;
+const STATE = /^fq1:(run|batch|review):([\w-]{1,64}):([\w-]{1,64}):([a-f0-9]{24})$/;
 /** The input_required answer of a call that asks, and the request state that brings the answer back to `what`. */
 export function askLater(kind, lane, what, q) {
+    return askFormLater(kind, lane, what, formOf(q));
+}
+/** The same with a form of its own (the review asks one choice per failure). */
+export function askFormLater(kind, lane, what, form) {
     const code = randomBytes(12).toString('hex');
     const key = `${kind}:${lane || '-'}:${what}`;
     waiting.set(key, code);
     if (waiting.size > 64)
         waiting.delete(waiting.keys().next().value);
-    return inputRequired({ inputRequests: { ask: inputRequired.elicit(formOf(q)) }, requestState: `fq1:${kind}:${lane || '-'}:${what}:${code}` });
+    return inputRequired({ inputRequests: { ask: inputRequired.elicit(form) }, requestState: `fq1:${kind}:${lane || '-'}:${what}:${code}` });
 }
-/** A resent call's answer: what it is for, if its state names something that waits with this code (taken once). */
-export function takeAnswer(ctx, lane) {
+/**
+ * A resent call's answer: what it is for, if its state names something that waits with this code (taken once). Only
+ * the kinds the calling tool asks for are taken: a review's answer is never taken by act, nor a run's by evidence.
+ */
+export function takeAnswer(ctx, lane, kinds = ['run', 'batch']) {
     if (!ctx?.state)
         return undefined;
     const m = STATE.exec(ctx.state);
-    if (!m)
-        return undefined; // not a state of this server's questions
+    if (!m || !kinds.includes(m[1]))
+        return undefined; // not a state of this tool's questions
     const [, kind, l, what, code] = m;
     const key = `${kind}:${l}:${what}`;
     if (l !== (lane || '-') || waiting.get(key) !== code)

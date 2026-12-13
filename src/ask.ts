@@ -60,28 +60,37 @@ export function answerOf(r: unknown, q: Question): Answer {
 
 /** One-time codes of the questions that wait for a resent call: what waits → its code. */
 const waiting = new Map<string, string>();
-const STATE = /^fq1:(run|batch):([\w-]{1,64}):([\w-]{1,64}):([a-f0-9]{24})$/;
+/** What waits: a run at a checkpoint, a batch at a step, or the review's form (evidence {view: "review", ask: true}). */
+export type Waits = 'run' | 'batch' | 'review';
+const STATE = /^fq1:(run|batch|review):([\w-]{1,64}):([\w-]{1,64}):([a-f0-9]{24})$/;
 
 /** The input_required answer of a call that asks, and the request state that brings the answer back to `what`. */
-export function askLater(kind: 'run' | 'batch', lane: string, what: string, q: Question): Record<string, unknown> {
+export function askLater(kind: Waits, lane: string, what: string, q: Question): Record<string, unknown> {
+  return askFormLater(kind, lane, what, formOf(q));
+}
+/** The same with a form of its own (the review asks one choice per failure). */
+export function askFormLater(kind: Waits, lane: string, what: string, form: Record<string, unknown>): Record<string, unknown> {
   const code = randomBytes(12).toString('hex');
   const key = `${kind}:${lane || '-'}:${what}`;
   waiting.set(key, code);
   if (waiting.size > 64) waiting.delete(waiting.keys().next().value as string);
-  return inputRequired({ inputRequests: { ask: inputRequired.elicit(formOf(q) as never) }, requestState: `fq1:${kind}:${lane || '-'}:${what}:${code}` }) as never;
+  return inputRequired({ inputRequests: { ask: inputRequired.elicit(form as never) }, requestState: `fq1:${kind}:${lane || '-'}:${what}:${code}` }) as never;
 }
 
-/** A resent call's answer: what it is for, if its state names something that waits with this code (taken once). */
-export function takeAnswer(ctx: AskContext | undefined, lane: string): { kind: 'run' | 'batch'; what: string; reply: unknown } | { refused: string } | undefined {
+/**
+ * A resent call's answer: what it is for, if its state names something that waits with this code (taken once). Only
+ * the kinds the calling tool asks for are taken: a review's answer is never taken by act, nor a run's by evidence.
+ */
+export function takeAnswer(ctx: AskContext | undefined, lane: string, kinds: readonly Waits[] = ['run', 'batch']): { kind: Waits; what: string; reply: unknown } | { refused: string } | undefined {
   if (!ctx?.state) return undefined;
   const m = STATE.exec(ctx.state);
-  if (!m) return undefined; // not a state of this server's questions
+  if (!m || !kinds.includes(m[1] as Waits)) return undefined; // not a state of this tool's questions
   const [, kind, l, what, code] = m;
   const key = `${kind}:${l}:${what}`;
   if (l !== (lane || '-') || waiting.get(key) !== code) return { refused: `The answer came for ${what}, which does not wait for one in this lane (it was answered, ended or expired). Nothing ran.` };
   waiting.delete(key);
-  return { kind: kind as 'run' | 'batch', what, reply: ctx.responses?.ask };
+  return { kind: kind as Waits, what, reply: ctx.responses?.ask };
 }
 
 /** Whether `what` waits for a resent call. */
-export const waitsForAnswer = (kind: 'run' | 'batch', lane: string, what: string) => waiting.has(`${kind}:${lane || '-'}:${what}`);
+export const waitsForAnswer = (kind: Waits, lane: string, what: string) => waiting.has(`${kind}:${lane || '-'}:${what}`);

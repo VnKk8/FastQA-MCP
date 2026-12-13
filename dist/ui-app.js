@@ -87,15 +87,36 @@ const PAGE = `<!doctype html>
   .row { display: flex; flex-wrap: wrap; gap: 8px; }
   input[type="text"] { flex: 1 1 180px; min-width: 0; font: 400 13px/1.4 var(--sans); padding: 7px 9px; border: 1px solid var(--rule); border-radius: 4px; background: var(--bg); color: var(--ink); }
   button { position: relative; isolation: isolate; font: 600 13px/1 var(--sans); padding: 8px 13px; border-radius: 4px; border: 1px solid var(--rule); background: transparent; color: var(--ink); cursor: pointer; }
-  button.go { background: var(--paint); border-color: var(--paint); color: var(--on-paint); }
-  /* on hover a button is painted with the stamp's brush stroke: green for an answer or Resume, ink for the others */
+  /* no colour at rest: the main action has an ink border; the brush paints the colour on hover */
+  button.go { border-color: var(--ink); }
+  /* on hover a button is painted with the stamp's brush stroke: green for the main action, red for a bug, ink for the others */
   .paint { position: absolute; left: -6px; top: -4px; width: calc(100% + 12px); height: calc(100% + 8px); z-index: -1; overflow: visible; pointer-events: none; clip-path: inset(0 100% 0 0); }
   .paint path { fill: var(--ink); } button.go .paint path { fill: var(--paint); }
   button:hover:not(:disabled), button:focus-visible { border-color: transparent; background: transparent; color: var(--bg); }
   button.go:hover:not(:disabled), button.go:focus-visible { color: var(--on-paint); }
   button:hover:not(:disabled) .paint, button:focus-visible .paint { clip-path: inset(0 0 0 0); }
-  /* Details and Less: the painted rule under the word */
-  .toggle .paint { left: 0; top: auto; bottom: -4px; width: 100%; height: 5px; } .toggle .paint path { fill: var(--paint); }
+  button.bug .paint path { fill: var(--bug); } button.bug:hover:not(:disabled), button.bug:focus-visible { color: var(--on-paint); }
+  /* Details and Less, and the text actions (Run again, Check this): the painted rule under the word */
+  .toggle .paint, .link .paint { left: 0; top: auto; bottom: -4px; width: 100%; height: 5px; } .toggle .paint path, .link .paint path { fill: var(--paint); }
+  .link { padding: 0 1px; border: 0; border-radius: 0; background: none; font: 600 11px/1.6 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--ink); box-shadow: inset 0 -1px 0 var(--rule); }
+  .link:hover:not(:disabled), .link:focus-visible { color: var(--ink); background: none; box-shadow: none; }
+  /* a failed check: how often it failed, the page at the failure, the person's verdict */
+  .again { grid-column: 2 / 4; display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline; margin-top: 7px; font: 400 11px/1.6 var(--mono); color: var(--muted); }
+  figure.shot { grid-column: 2 / 4; margin: 10px 0 0; } figure.shot img { display: block; width: 100%; border: 1px solid var(--rule); }
+  figure.shot figcaption { margin-top: 5px; font: 400 11px/1.4 var(--mono); color: var(--muted); }
+  .judge { grid-column: 2 / 4; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 14px; } .judge > span { font-weight: 600; margin-right: 2px; }
+  .judge .row { flex-basis: 100%; }
+  .marked { grid-column: 2 / 4; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-top: 12px; color: var(--muted); }
+  .mini { font-size: 10px; padding: 5px 7px 4px; } .mini svg { left: -5px; top: -4px; width: calc(100% + 10px); height: calc(100% + 8px); }
+  .what.open { color: var(--muted); }
+  .sent { margin-left: 8px; font: 400 11px/1.6 var(--mono); color: var(--muted); }
+  /* the summary and the reports */
+  .rows li { display: grid; grid-template-columns: 44px 1fr auto; column-gap: 10px; align-items: center; padding: 6px 0; border-top: 1px solid var(--rule); } .rows li:first-child { border-top: 0; }
+  .fid { font: 600 11px/1.9 var(--mono); color: var(--muted); } .n { font: 400 11px/1.6 var(--mono); color: var(--muted); white-space: nowrap; } .quick { display: flex; gap: 14px; }
+  .rep dl { display: grid; grid-template-columns: 120px 1fr; gap: 6px 14px; margin: 4px 0 0; } .rep dt { font: 600 11px/1.9 var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+  .rep dd { margin: 0; overflow-wrap: anywhere; } .rep ol { list-style: decimal; padding-left: 20px; } .rep ol li { padding: 1px 0; }
+  .saved { margin-top: 10px; font: 400 11px/1.6 var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+  textarea.copy { width: 100%; min-height: 140px; margin-top: 10px; font: 400 11px/1.5 var(--mono); background: var(--sunk); color: var(--ink); border: 1px solid var(--rule); padding: 8px; }
   button:focus-visible, input:focus-visible { outline: 2px solid var(--paint); outline-offset: 2px; }
   button:disabled { opacity: .45; cursor: default; }
   .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
@@ -106,7 +127,7 @@ const PAGE = `<!doctype html>
     .paint { transition: clip-path .3s var(--ease); }
     @keyframes paint { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
   }
-  @media (max-width: 380px) { main { padding: 12px; } .diff li { grid-template-columns: 1fr; } .sum { display: none; } }
+  @media (max-width: 380px) { main { padding: 12px; } .diff li { grid-template-columns: 1fr; } .sum { display: none; } .rep dl { grid-template-columns: 1fr; } .rows li { grid-template-columns: 40px 1fr; } .rows .n, .rows .quick { grid-column: 2; } }
 </style>
 </head>
 <body>
@@ -134,9 +155,11 @@ const PAGE = `<!doctype html>
     <div class="note" id="note"></div>
   </div>
   <div id="changesbox" hidden><h2>On the page</h2><ul id="changes" class="diff"></ul></div>
+  <div id="scopebox" hidden><h2 id="scopehead">Scope</h2><ol id="scope" class="timeline"></ol></div>
   <div id="leadsbox" hidden><h2>Worth checking</h2><ul id="leads" class="leads"></ul></div>
   <div id="notesbox" hidden><h2>Also seen</h2><ul id="notes" class="plain"></ul></div>
   <div id="valuebox" hidden><h2 id="valuehead">Checkpoint data</h2><div id="value" class="value"></div></div>
+  <div id="board" hidden></div>
   <div id="facts" class="facts" hidden></div>
   </div>
 </main>
@@ -217,6 +240,221 @@ const PAGE = `<!doctype html>
   function mark(ok) { return el("span", ok === true ? "mark ok" : ok === false ? "mark bad" : "mark dot", ok === true ? "\\u2713" : ok === false ? "\\u2717" : ""); }
   function list(box, id, items, draw) { var ul = $(id); ul.textContent = ""; (items || []).forEach(function (x) { ul.appendChild(draw(x)); }); $(box).hidden = !(items && items.length); }
 
+  // ---- what the person decides about what failed (marks): the panel's buttons call FastQA through the host ----
+  var said = [], lastMeta = {}, reports = null;
+  var MARK_WORD = { bug: ["REAL BUG", "bad"], expected: ["EXPECTED", "plain"], question: ["QUESTION", "plain"] };
+  var MARK_SAID = { bug: "a bug", expected: "expected", question: "a question for the owner" };
+  function btn(text, cls) { var b = brush(el("button", cls || "", text)); b.type = "button"; return b; }
+  function linkBtn(text) { var b = brush(el("button", "link", text), "svg.rule"); b.type = "button"; return b; }
+  function miniStamp(word, cls) { var s = el("span", "stamp mini " + cls); s.appendChild(document.querySelector("#stamp svg").cloneNode(true)); s.appendChild(el("span", "", word)); return s; }
+  function stamp(word, cls) { $("word").textContent = word; $("stamp").className = "stamp " + cls; }
+  function call(name, args) { return send("tools/call", { name: name, arguments: args }); }
+  function metaOf(r) { return (r && r._meta && r._meta[KEY]) || {}; }
+  /** the lane of the result, and the session id once its lane is closed */
+  function scoped(a, meta) { meta = meta || lastMeta; if (meta.lane && !meta.closed) a.lane = meta.lane; if (meta.session) a.session = meta.session; return a; }
+  /** tells the model what the person did here, when the host lets the panel (FastQA keeps the marks either way) */
+  function tell(line) {
+    said.push(line);
+    if (!host.updateModelContext) return Promise.resolve(false);
+    return send("ui/update-model-context", { content: [{ type: "text", text: "In the FastQA run view the person " + said.join("; ") + "." }] }).then(function () { return true; }, function () { return false; });
+  }
+  /** writes in the chat as the person, when the host lets the panel */
+  function say(text) { return send("ui/message", { role: "user", content: [{ type: "text", text: text }] }).then(function () { return true; }, function () { return false; }); }
+  function sent(ok) { return el("span", "sent", ok ? "sent to the agent \\u2713" : "this host does not let the panel write in the chat: ask the agent"); }
+
+  function markedLine(id, as, li, told) {
+    var done = el("div", "marked"), w = MARK_WORD[as] || MARK_WORD.question;
+    done.appendChild(miniStamp(w[0], w[1]));
+    done.appendChild(el("span", "", id + " \\u00b7 marked by you \\u00b7 " + (told ? "the agent was told" : "FastQA keeps it for the agent")));
+    if (host.serverTools) { var undo = linkBtn("Undo"); undo.addEventListener("click", function () { unmark(id, done, li); }); done.appendChild(undo); }
+    return done;
+  }
+  function judge(c, li) {
+    var box = el("div", "judge");
+    box.appendChild(el("span", "", "Is this a bug?"));
+    var bug = btn("Real bug", "bug"), exp = btn("Expected"), ns = btn("Not sure");
+    bug.addEventListener("click", function () { markIt(c.id, "bug", undefined, box, li); });
+    exp.addEventListener("click", function () { markIt(c.id, "expected", undefined, box, li); });
+    ns.addEventListener("click", function () { notSure(c, box, li); });
+    box.appendChild(bug); box.appendChild(exp); box.appendChild(ns);
+    return box;
+  }
+  function notSure(c, box, li) {
+    touched = true;
+    box.textContent = "";
+    box.appendChild(el("span", "", "What should the page show?"));
+    var row = el("div", "row"), input = el("input"), go = btn("Tell the agent", "go");
+    input.type = "text"; input.maxLength = 500; input.setAttribute("aria-label", "What should happen");
+    var answer = function () { markIt(c.id, "question", input.value.trim() || undefined, box, li); };
+    go.addEventListener("click", answer); input.addEventListener("keydown", function (e) { if (e.key === "Enter") answer(); });
+    row.appendChild(input); row.appendChild(go); box.appendChild(row);
+    box.appendChild(el("div", "note", "A question for the owner, not a bug: the agent checks again against what you say."));
+    input.focus();
+  }
+  function markIt(id, as, note, box, li) {
+    touched = true;
+    var m = { id: id, as: as }; if (note) m.note = note;
+    box.querySelectorAll("button").forEach(function (b) { b.disabled = true; });
+    call("evidence", scoped({ mark: m })).then(function (r) {
+      if (!(metaOf(r).marked && metaOf(r).marked.mark)) { box.appendChild(el("div", "note", textOf(r) || "Not marked.")); box.querySelectorAll("button").forEach(function (b) { b.disabled = false; }); return; }
+      return tell("marked " + id + " " + MARK_SAID[as] + (note ? " (" + JSON.stringify(note) + ")" : "")).then(function (told) { box.replaceWith(markedLine(id, as, li, told)); });
+    }, function (e) { box.appendChild(el("div", "note", "Could not mark: " + e.message)); box.querySelectorAll("button").forEach(function (b) { b.disabled = false; }); });
+  }
+  function unmark(id, done, li) {
+    touched = true;
+    call("evidence", scoped({ mark: { id: id, as: "none" } })).then(function () {
+      tell("took back the mark of " + id);
+      done.replaceWith(judge({ id: id }, li));
+    });
+  }
+  function again(c, b) {
+    touched = true; b.disabled = true;
+    call("act", scoped({ recheck: c.id })).then(function (r) { show(r); touched = true; tell("ran " + c.id + " again: " + (textOf(r).split("\\n")[0] || "")); }, function () { b.disabled = false; });
+  }
+  function picture(src) {
+    var fig = el("figure", "shot"), img = el("img");
+    img.alt = "The page when the step failed"; img.src = src; img.addEventListener("error", function () { fig.remove(); });
+    fig.appendChild(img); fig.appendChild(el("figcaption", "", "The page when the step failed"));
+    return fig;
+  }
+  /** under a failed check: how often it failed, Run again, the page at the failure and the verdict (or the mark it has) */
+  function extras(meta) {
+    var lis = $("steps").children, pictured = false;
+    (meta.checks || []).forEach(function (c) {
+      var li = lis[c.at]; if (!li) return;
+      var line = el("div", "again", c.ok ? "passed this time \\u00b7 failed " + c.fails + " of " + c.runs + " times" : "failed " + c.fails + " of " + c.runs + (c.runs === 1 ? " time" : " times") + " in this session");
+      if (!c.ok && c.again && host.serverTools) { var b = linkBtn("Run again"); b.addEventListener("click", function () { again(c, b); }); line.appendChild(b); }
+      li.appendChild(line);
+      if (c.ok) return;
+      if (meta.shot && !pictured) { pictured = true; li.appendChild(picture(meta.shot)); }
+      if (c.mark) li.appendChild(markedLine(c.id, c.mark.as, li, false));
+      else if (host.serverTools) li.appendChild(judge(c, li));
+    });
+    // a failed step that is not a check (a click that found nothing): the picture under it
+    if (meta.shot && !pictured) { var bad = [].filter.call(lis, function (x) { return !!x.querySelector(".mark.bad"); })[0]; if (bad) bad.appendChild(picture(meta.shot)); }
+    scopeBox(meta.scope);
+    [].forEach.call($("leads").children, function (li) {
+      var text = li.textContent, b = linkBtn("Check this");
+      b.addEventListener("click", function () { touched = true; b.disabled = true; say("Check this lead FastQA found: " + text).then(function (ok) { b.replaceWith(sent(ok)); }); });
+      li.firstChild.appendChild(document.createTextNode(" ")); li.firstChild.appendChild(b);
+    });
+  }
+  function tested(scope) { return scope.filter(function (s) { return s.state !== "open"; }).length; }
+  function scopeList(ol, scope) {
+    ol.textContent = "";
+    scope.forEach(function (s) {
+      var li = el("li");
+      li.appendChild(mark(s.state === "passed" ? true : s.state === "failed" ? false : null));
+      li.appendChild(el("span", s.state === "open" ? "what open" : "what", s.text));
+      li.appendChild(el("span", "took", s.state === "open" ? "open" : s.state === "run" ? "no check" : "item " + s.n));
+      ol.appendChild(li);
+    });
+  }
+  function scopeBox(scope) {
+    $("scopebox").hidden = !(scope && scope.length);
+    if (!scope || !scope.length) return;
+    $("scopehead").textContent = "Scope \\u00b7 " + tested(scope) + " of " + scope.length + " tested";
+    scopeList($("scope"), scope);
+  }
+  var ACT_BOXES = ["where", "stepsbox", "runbox", "askbox", "changesbox", "scopebox", "leadsbox", "notesbox", "valuebox"];
+  function boardMode(on) { if (on) ACT_BOXES.forEach(function (id) { $(id).hidden = true; }); else $("board").textContent = ""; $("board").hidden = !on; }
+
+  /** the summary (close, or the review): what failed, grouped by the person's marks, the scope, what was not tested */
+  function renderReview(meta) {
+    boardMode(true);
+    var R = meta.review || {}, items = R.items || [], scope = R.scope || [];
+    var by = function (as) { return items.filter(function (i) { return i.mark && i.mark.as === as; }); };
+    var open = items.filter(function (i) { return !i.mark; }), bugs = by("bug"), qs = by("question"), ex = by("expected");
+    $("who").textContent = "FastQA \\u00b7 session summary";
+    stamp(bugs.length ? bugs.length + (bugs.length === 1 ? " BUG" : " BUGS") : open.length ? "TO REVIEW" : items.length ? "REVIEWED" : "DONE", bugs.length ? "bad" : items.length ? "plain" : "ok");
+    var parts = [], counts = [];
+    if (scope.length) parts.push("Scope " + tested(scope) + " of " + scope.length + " tested");
+    if (bugs.length) counts.push(bugs.length + (bugs.length === 1 ? " bug" : " bugs"));
+    if (qs.length) counts.push(qs.length + (qs.length === 1 ? " question" : " questions"));
+    if (ex.length) counts.push(ex.length + " expected");
+    if (open.length) counts.push(open.length + " not marked");
+    parts.push(items.length ? counts.join(", ") : "nothing failed");
+    $("title").textContent = parts.join(" \\u00b7 ");
+    var b = $("board"); b.textContent = "";
+    var group = function (head, list, quick) {
+      if (!list.length) return;
+      b.appendChild(el("h2", "", head + " \\u00b7 " + list.length));
+      var ol = el("ol", "rows");
+      list.forEach(function (i) {
+        var li = el("li");
+        li.appendChild(el("span", "fid", i.id));
+        li.appendChild(sentence(el("span"), i.title + (i.mark && i.mark.note ? " \\u00b7 you: \\u201c" + i.mark.note + "\\u201d" : "")));
+        var right = el("span", quick && host.serverTools ? "quick" : "n");
+        if (quick && host.serverTools) [["Bug", "bug"], ["Expected", "expected"], ["?", "question"]].forEach(function (q) { var x = linkBtn(q[0]); x.setAttribute("aria-label", q[1] === "question" ? "Not sure: " + i.id : q[0] + ": " + i.id); x.addEventListener("click", function () { quickMark(meta, i, q[1]); }); right.appendChild(x); });
+        else right.textContent = i.count;
+        li.appendChild(right); ol.appendChild(li);
+      });
+      b.appendChild(ol);
+    };
+    group("Bugs", bugs); group("Questions for the owner", qs); group("Not marked yet", open, true); group("Expected", ex);
+    if (scope.length) { b.appendChild(el("h2", "", "Scope \\u00b7 " + tested(scope) + " of " + scope.length + " tested")); var sol = el("ol", "timeline"); scopeList(sol, scope); b.appendChild(sol); }
+    var left = scope.filter(function (s) { return s.state === "open"; });
+    if (left.length) { b.appendChild(el("h2", "", "Not tested")); var ul = el("ul", "plain"); left.forEach(function (s) { ul.appendChild(el("li", "", s.text)); }); b.appendChild(ul); }
+    var acts = el("div", "actions");
+    if (bugs.length && host.serverTools) { var d = btn("Draft " + bugs.length + " bug report" + (bugs.length === 1 ? "" : "s"), "go"); d.addEventListener("click", function () { drafts(meta, d); }); acts.appendChild(d); }
+    if (left.length) { var t = btn("Test the " + left.length + " open item" + (left.length === 1 ? "" : "s")); t.addEventListener("click", function () { touched = true; say("Test the open items of the plan: " + left.map(function (s) { return s.n + ". " + s.text; }).join("; ")).then(function (ok) { t.replaceWith(sent(ok)); }); }); acts.appendChild(t); }
+    if (acts.children.length) b.appendChild(acts);
+    b.appendChild(el("div", "note", ""));
+    $("facts").hidden = true;
+  }
+  function quickMark(meta, item, as) {
+    touched = true;
+    call("evidence", scoped({ mark: { id: item.id, as: as } }, meta)).then(function (r) {
+      var mk = metaOf(r).marked && metaOf(r).marked.mark;
+      if (!mk) return;
+      item.mark = mk;
+      tell("marked " + item.id + " " + MARK_SAID[as]);
+      renderReview(meta);
+    });
+  }
+  function drafts(meta, d) {
+    touched = true; d.disabled = true;
+    call("evidence", scoped({ view: "review", report: true }, meta)).then(function (r) {
+      var m2 = metaOf(r);
+      if (m2.reports && m2.reports.length) { m2.closed = meta.closed; reports = { list: m2.reports, files: m2.files || [], i: 0, back: m2 }; renderReport(); tell("drafted " + m2.reports.length + " bug report" + (m2.reports.length === 1 ? "" : "s")); }
+      else { d.disabled = false; $("board").lastChild.textContent = textOf(r).split("\\n")[0]; }
+    }, function (e) { d.disabled = false; $("board").lastChild.textContent = "Could not draft: " + e.message; });
+  }
+  /** one bug report at a time, in the usual shape */
+  var TOP_FIELDS = ["Severity", "Status", "Reproduced", "Environment", "Found with", "Precondition"];
+  function renderReport() {
+    boardMode(true);
+    var R = reports, rep = R.list[R.i], n = R.list.length;
+    $("who").textContent = "FastQA \\u00b7 bug report " + rep.id;
+    $("lane").textContent = (R.i + 1) + " of " + n;
+    stamp("BUG", "bad"); $("title").textContent = rep.title;
+    var b = $("board"); b.textContent = "";
+    var box = el("div", "rep"), dl = el("dl");
+    var get = function (k) { var f = rep.fields.filter(function (x) { return x[0] === k; })[0]; return f ? f[1] : ""; };
+    var field = function (k, v) { dl.appendChild(el("dt", "", k)); var dd = el("dd"); if (typeof v === "string") sentence(dd, v); else dd.appendChild(v); dl.appendChild(dd); };
+    TOP_FIELDS.forEach(function (k) { if (get(k)) field(k, get(k)); });
+    var ol = el("ol"); rep.steps.forEach(function (s) { ol.appendChild(sentence(el("li"), s)); }); field("Steps", ol);
+    ["Expected", "Actual", "Evidence", "Notes"].forEach(function (k) { if (get(k)) field(k, get(k)); });
+    box.appendChild(dl); b.appendChild(box);
+    var acts = el("div", "actions");
+    if (n > 1) { var nx = btn("Next report", "go"); nx.addEventListener("click", function () { touched = true; R.i = (R.i + 1) % n; renderReport(); }); acts.appendChild(nx); }
+    var cp = btn("Copy as Markdown"); cp.addEventListener("click", function () { touched = true; copy(rep); }); acts.appendChild(cp);
+    var ed = linkBtn("Edit with the agent"); ed.addEventListener("click", function () { touched = true; say("Improve the wording of bug report " + rep.id + " (" + (R.files[R.i] || "") + "): keep every fact, the steps and the expected and actual results as they are.").then(function (ok) { ed.replaceWith(sent(ok)); }); }); acts.appendChild(ed);
+    if (R.back && R.back.review) { var bk = linkBtn("Back to the summary"); bk.addEventListener("click", function () { reports = null; $("lane").textContent = ""; renderReview(R.back); }); acts.appendChild(bk); }
+    b.appendChild(acts);
+    if (R.files[R.i]) b.appendChild(el("div", "saved", "saved: " + R.files[R.i]));
+    $("facts").hidden = true;
+  }
+  function copy(rep) {
+    var md = rep.markdown || "";
+    var done = function (ok) {
+      if (ok) { $("board").appendChild(el("div", "saved", "copied")); return; }
+      var ta = el("textarea", "copy"); ta.value = md; ta.readOnly = true; $("board").appendChild(ta); ta.focus(); ta.select();
+      $("board").appendChild(el("div", "saved", "this host does not let the panel copy: the report is selected, copy it with Ctrl+C"));
+    };
+    try { navigator.clipboard.writeText(md).then(function () { done(true); }, function () { done(false); }); } catch (e) { done(false); }
+  }
+
   function compact(on) {
     document.querySelector("main").classList.toggle("compact", on);
     $("sum").hidden = !on;
@@ -236,8 +474,13 @@ const PAGE = `<!doctype html>
 
   function show(r) {
     var meta = (r._meta && r._meta[KEY]) || {}, v = meta.view;
+    lastMeta = meta;
     $("lane").textContent = meta.lane ? "lane " + meta.lane : "";
-    if (v) { render(v); decide(v, meta); }
+    // the reports, or the summary (close, the review): drawn on the board, never folded
+    if (meta.reports && meta.reports.length) { stop(); run = null; reports = { list: meta.reports, files: meta.files || [], i: 0, back: meta.review ? meta : null }; renderReport(); wake(); return; }
+    if (meta.review) { stop(); run = null; reports = null; renderReview(meta); wake(); return; }
+    boardMode(false); reports = null;
+    if (v) { render(v); extras(meta); decide(v, meta); }
     else { bare(r); wake(); }
     if (meta.run) follow(meta);
     else { stop(); run = null; $("runbox").hidden = true; $("askbox").hidden = true; $("who").textContent = "FastQA \\u00b7 act"; }
@@ -250,7 +493,7 @@ const PAGE = `<!doctype html>
     var words = { passed: "The steps passed", failed: "The call failed", paused: "The script is paused", cancelled: "The run was cancelled", done: "Done" };
     title(status, status === "failed" && at ? "Failed at step " + at[1] + " of " + at[2] : words[status]);
     ["where", "steps", "changes", "leads", "notes", "value"].forEach(function (id) { $(id).textContent = ""; });
-    ["where", "stepsbox", "changesbox", "leadsbox", "notesbox", "valuebox"].forEach(function (id) { $(id).hidden = true; });
+    ["where", "stepsbox", "changesbox", "scopebox", "leadsbox", "notesbox", "valuebox"].forEach(function (id) { $(id).hidden = true; });
     var f = $("facts"); f.textContent = "The agent's reply has the details."; f.hidden = false;
   }
 

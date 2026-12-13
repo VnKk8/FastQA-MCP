@@ -43,6 +43,8 @@ export interface BatchOptions {
   finalSettleMs?: number;
   number?: boolean;
   onRecorded?: (r: RecordedStep) => void;
+  /** a check (an expect_ step) ended: i is its index in the steps, line what the batch said of it (marks.ts counts it) */
+  onChecked?: (step: Step, ok: boolean, line: string, i: number) => void;
   /** add the fact lines ("  ↳ …") after the steps they belong to (act results; not replays and reports) */
   facts?: boolean;
   /** act keep_going: a failed expect_* step is a verdict and the next steps still run; a failed action still stops the batch */
@@ -303,7 +305,7 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
         if (!stepOk && session.signal?.aborted) cancelled = true;
         // FQA-22: only now is the step's result final. A step a guard failed is neither recorded for replay nor counted
         // as a passed assertion.
-        if (step.do.startsWith('expect_') && !cancelled) assertions[stepOk ? 'passed' : 'failed']++;
+        if (step.do.startsWith('expect_') && !cancelled) { assertions[stepOk ? 'passed' : 'failed']++; o.onChecked?.(step, stepOk, lines[lines.length - 1] ?? '', i); }
         if (stepOk && r.recorded) o.onRecorded?.(r.recorded);
         // the window since the last drain is the wait itself (plus what the page still did after the step before it)
         if (r.ok && fixedWait) waited = await drain(lastOwner, 'gap');

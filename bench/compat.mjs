@@ -26,9 +26,11 @@ const baseline = stable(slashes(readFileSync('bench/fixtures/legacy/responses-1.
 //  - 1.0.12: a failed expect_text on the whole page names the nearest lines of the page ("Nearest on the page: …") in
 //    place of the start of its text ("Visible text starts: …"); on both sides the line is compared up to "not found."
 //  - 1.0.13: the "↳ page: …" line names up to three of its test ideas with their values (", e.g. …"); compared without them
+//  - 1.2.0: a failed check's id and count ("↳ C-1 · failed 1 of 1 time …", "↳ C-1 passed this time …"), the marks
+//    since the last result, and close's line of what failed and how much of it is marked ("review: …")
 const now = await runContractScript({ FASTQA_FOLD: 'off' });
 const EXAMPLES = /^(↳ page: .* test ideas? in evidence view "forms"), e\.g\. .*$/;
-const ADDED = /^\s*↳ (text|layout) /;
+const ADDED = /^\s*↳ (text|layout) |^↳ C-\d+ (·|passed this time)|^↳ marked since the last result: |^review: \d+ failed checks?, /;
 const CLOCK = /^(QA: .*) · session time (\d+m)?\d+s$/;
 const COVERS = /^QA: clean \(no failed request to the site, no JS or console error; whether the content is right is not checked\) · /;
 const NEAR = / not found\. (?:Visible text starts|Nearest on the page): .*$/gm;

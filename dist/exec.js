@@ -309,8 +309,10 @@ export async function runBatch(session, steps, o) {
                     cancelled = true;
                 // FQA-22: only now is the step's result final. A step a guard failed is neither recorded for replay nor counted
                 // as a passed assertion.
-                if (step.do.startsWith('expect_') && !cancelled)
+                if (step.do.startsWith('expect_') && !cancelled) {
                     assertions[stepOk ? 'passed' : 'failed']++;
+                    o.onChecked?.(step, stepOk, lines[lines.length - 1] ?? '', i);
+                }
                 if (stepOk && r.recorded)
                     o.onRecorded?.(r.recorded);
                 // the window since the last drain is the wait itself (plus what the page still did after the step before it)
