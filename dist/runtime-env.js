@@ -3,34 +3,78 @@
  * .env.<NODE_ENV>, .env.local) and Node does not; `bunx --bun --no-env-file` does not pass the flag on. A project's .env
  * would then set what FastQA reads (FASTQA_*, {{variables}}) and what Playwright reads (PLAYWRIGHT_DOWNLOAD_HOST: where
  * the browser FastQA runs is downloaded from), on Bun only. Loaded first (index.ts imports it before anything else): on
- * Bun, unless --no-env-file was given, a variable whose value is the one such a file gives is removed, and stderr says
- * which ones, once. On Node it does nothing.
+ * Bun, unless --no-env-file was given (on the command line or in BUN_OPTIONS), a variable the process was not started
+ * with is removed, and stderr says which ones (names only), once. Which ones it was started with is read from the
+ * operating system, not guessed from values (FQA-223): Bun adds what it reads from .env files to its own view of the
+ * environment only, never to the process's environment block, and a started-with variable keeps its value (Bun lets it
+ * win over a file's). So a variable the MCP client set is kept even when a .env file gives the same value, and one a
+ * file builds from another (${VAR}) is removed like any other. Where the system does not let FastQA read that, nothing
+ * is removed and stderr says how to run as on Node (BUN_OPTIONS=--no-env-file). On Node it does nothing.
  *
  * Also on Bun only: fs.promises.rm honours `maxRetries` as Node does. Playwright removes the browser's profile folder with
  * rm({ maxRetries: 10 }); on Windows a file another program holds for a moment (antivirus, indexer) fails the first try,
  * and Node tries again with a linear backoff. Bun 1.4.5 ignores the option and gives up at once (EBUSY), so every such
  * close left a profile folder in the temp folder.
  */
-import fs, { readFileSync } from 'node:fs';
+import fs, { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
-/** KEY=VALUE lines as dotenv writes them (comments, `export `, quotes); no expansion. */
-function parse(text) {
-    const out = new Map();
-    for (const raw of text.split(/\r?\n/)) {
-        const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*(.*?)\s*$/.exec(raw);
-        if (!m)
-            continue;
-        let v = m[2];
-        const q = v[0];
-        if ((q === '"' || q === "'" || q === '`') && v.endsWith(q) && v.length >= 2)
-            v = v.slice(1, -1);
-        else
-            v = v.replace(/\s+#.*$/, '');
-        if (q === '"')
-            v = v.replace(/\\n/g, '\n');
-        out.set(m[1], v);
+/**
+ * The names of the variables this process was started with, as the operating system holds them (Bun's process.env
+ * also holds what it read from .env files): Linux /proc/self/environ, Windows the process's environment block, macOS
+ * the C library's environment (bun:ffi). Upper case on Windows, where names are case-insensitive. undefined when it
+ * cannot be read here.
+ */
+function startedWith() {
+    try {
+        if (process.platform === 'linux') {
+            const names = new Set();
+            for (const e of readFileSync('/proc/self/environ', 'utf8').split('\0')) {
+                const i = e.indexOf('=');
+                if (i > 0)
+                    names.add(e.slice(0, i));
+            }
+            return names;
+        }
+        const req = import.meta.require;
+        if (!req)
+            return undefined;
+        const ffi = req('bun:ffi');
+        if (process.platform === 'win32') {
+            const k = ffi.dlopen('kernel32.dll', { GetEnvironmentStringsW: { args: [], returns: 'ptr' }, FreeEnvironmentStringsW: { args: ['ptr'], returns: 'i32' } });
+            const p = k.symbols.GetEnvironmentStringsW();
+            if (!p) {
+                k.close();
+                return undefined;
+            }
+            const names = new Set();
+            let cur = '';
+            // NUL-terminated UTF-16 entries, the block ending in an empty one ("=C:=C:\\x" entries have no name)
+            for (let off = 0; off < 1 << 23; off += 2) {
+                const ch = ffi.read.u16(p, off);
+                if (ch) {
+                    cur += String.fromCharCode(ch);
+                    continue;
+                }
+                if (!cur)
+                    break;
+                const i = cur.indexOf('=', 1);
+                if (i > 0)
+                    names.add(cur.slice(0, i).toUpperCase());
+                cur = '';
+            }
+            k.symbols.FreeEnvironmentStringsW(p);
+            k.close();
+            return names;
+        }
+        if (process.platform === 'darwin') {
+            const c = ffi.dlopen('/usr/lib/libSystem.B.dylib', { getenv: { args: ['cstring'], returns: 'ptr' } });
+            const names = new Set(Object.keys(process.env).filter((n) => !!c.symbols.getenv(Buffer.from(`${n}\0`))));
+            c.close();
+            return names;
+        }
     }
-    return out;
+    catch { /* not readable here */ }
+    return undefined;
 }
 const bun = process.versions.bun;
 if (bun) {
@@ -104,26 +148,32 @@ if (bun) {
         }
     };
 }
-if (bun && !process.execArgv.includes('--no-env-file')) {
-    const env = process.env.NODE_ENV || 'development';
-    const removed = [];
-    for (const name of ['.env', `.env.${env}`, ...(env === 'test' ? [] : ['.env.local'])]) {
-        let text = '';
-        try {
-            text = readFileSync(path.join(process.cwd(), name), 'utf8');
-        }
-        catch {
-            continue;
-        }
-        for (const [k, v] of parse(text))
-            if (process.env[k] === v) {
-                delete process.env[k];
-                if (!removed.includes(k))
-                    removed.push(k);
-            }
+/** Bun was told not to read .env files, or to read the ones named: what it loaded is then what was asked for. */
+const flag = (re) => process.execArgv.some((a) => re.test(a)) || re.test(` ${process.env.BUN_OPTIONS ?? ''} `.replace(/\s+/g, '  '));
+const envFilesAsked = bun ? flag(/(^|\s)--(no-env-file|env-file)(=|\s|$)/) : true;
+// only when a .env file is here at all: an ordinary start reads nothing more
+let envFiles = [];
+if (bun && !envFilesAsked) {
+    try {
+        envFiles = readdirSync(process.cwd()).filter((n) => /^\.env(\.[\w.-]+)?$/.test(n));
     }
-    if (removed.length) {
-        const shown = removed.slice(0, 8).join(', ') + (removed.length > 8 ? ` and ${removed.length - 8} more` : '');
-        console.error(`fastqa: on Bun, ${removed.length} variable${removed.length === 1 ? '' : 's'} that Bun loaded from .env files of ${process.cwd()} ${removed.length === 1 ? 'is' : 'are'} ignored (${shown}): Bun reads .env by itself and Node does not. Give FastQA what it needs in the MCP client's env.`);
+    catch {
+        envFiles = [];
+    }
+}
+if (envFiles.length) {
+    const os = startedWith();
+    if (os) {
+        const win = process.platform === 'win32';
+        const removed = Object.keys(process.env).filter((k) => !os.has(win ? k.toUpperCase() : k));
+        for (const k of removed)
+            delete process.env[k];
+        if (removed.length) {
+            const shown = removed.slice(0, 8).join(', ') + (removed.length > 8 ? ` and ${removed.length - 8} more` : '');
+            console.error(`fastqa: on Bun, ${removed.length} variable${removed.length === 1 ? '' : 's'} that Bun loaded from .env files of ${process.cwd()} ${removed.length === 1 ? 'is' : 'are'} ignored (${shown}): Bun reads .env by itself and Node does not. Give FastQA what it needs in the MCP client's env.`);
+        }
+    }
+    else {
+        console.error(`fastqa: on Bun, FastQA cannot tell on this system which variables Bun took from ${envFiles.join(', ')} in ${process.cwd()}, so it keeps them (Node would not read them). To run as on Node, set BUN_OPTIONS=--no-env-file in the MCP client's env.`);
     }
 }

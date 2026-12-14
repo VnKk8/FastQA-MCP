@@ -755,7 +755,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
         const r = await resolve(need(s, 'target'), 'fill', timeout, s.frame, opt);
         // A placeholder value typed into a password-like field is a secret: hide it wherever it shows up later.
         const used = boundVars.get(s);
-        if (used?.length && s.do !== 'select' && (/pass|pwd|secret|token/i.test(s.target || '') || await r.loc.evaluate((el) => (el as HTMLInputElement).type === 'password').catch(() => false))) {
+        if (used?.length && s.do !== 'select' && (/pass|pwd|secret|token/i.test(s.target || '') || await r.loc.evaluate((el) => (el as HTMLInputElement).type === 'password').catch(() => true))) { // fail closed: a field that cannot be told is a password
           for (const [k, v] of used) session.redactor.addSecret(v, k);
         }
         // fill and select act through the page, not with the pointer: whether a pointer could have got to the field is

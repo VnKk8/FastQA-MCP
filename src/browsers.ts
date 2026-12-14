@@ -184,7 +184,7 @@ let saidVia = false;
  */
 function runInstaller(): Promise<{ code: number; tail: string }> {
   const { file, args, via } = installCommand();
-  if (via && !saidVia) { saidVia = true; console.error(`fastqa: on Bun, Playwright's browser download runs with Node (${file}): Playwright's installer does not run on Bun here. The server stays on Bun.`); }
+  if (via && !saidVia) { saidVia = true; console.error(`fastqa: on Bun, Playwright's browser download runs with the Node on the PATH (${file}); the server stays on Bun.`); }
   return new Promise((resolve, reject) => {
     const child = spawn(file, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let tail = '';

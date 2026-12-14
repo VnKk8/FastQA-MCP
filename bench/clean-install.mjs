@@ -2,6 +2,7 @@
 // Node on the PATH when the runtime under test is Bun (FQA-203). The server downloads the browser it runs by itself
 // (browsers.ts, Playwright's installer run by the runtime FastQA runs on) and then serves a page.
 //   FASTQA_TEST_RUNTIME=<bun.exe> node bench/clean-install.mjs
+// FASTQA_CLEAN_BROWSERS=<folder> starts from a cache an earlier run filled (the case "Bun alone, browser already there").
 import http from 'node:http';
 import { mkdtempSync, readdirSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,7 +14,8 @@ import { suite, server, RUNTIME, processExe, runtimeOf } from './lib.mjs';
 const srv = http.createServer((q, s) => { s.writeHead(200, { 'content-type': 'text/html' }); s.end('<!doctype html><title>Clean</title><h1>Clean install</h1>'); });
 await new Promise((r) => srv.listen(0, '127.0.0.1', r));
 const { check, has, done } = suite('clean-install');
-const browsers = mkdtempSync(path.join(tmpdir(), 'fq-browsers-'));
+const given = process.env.FASTQA_CLEAN_BROWSERS;
+const browsers = given || mkdtempSync(path.join(tmpdir(), 'fq-browsers-'));
 // the PATH holds the runtime's own folder and the system's, never a Node
 const sys = (process.env.PATH ?? '').split(path.delimiter).filter((p) => /windows|system32|\/usr\/bin|\/bin$/i.test(p) && !/node/i.test(p));
 // FASTQA_CLEAN_WITH_NODE=1 adds the Node that runs the tests (the Bun case where a Node is on the PATH)
@@ -27,10 +29,17 @@ await c.connect(t);
 check(`the server runs on ${RUNTIME.bun ? 'bun' : 'node'}`, runtimeOf(processExe(t.pid)) === (RUNTIME.bun ? 'bun' : 'node'), processExe(t.pid));
 const r = await c.callTool({ name: 'open', arguments: { url: `http://127.0.0.1:${srv.address().port}/` } }, { timeout: 600_000 });
 const text = r.content.map((x) => x.text ?? '').join('\n');
-has('open works after the browser was downloaded into the empty cache', text, 'title: Clean');
-const got = readdirSync(browsers);
-check('…the Chromium it runs is now in the cache', got.some((d) => /^chromium/.test(d)), got.join(', '));
-check('…and it says it downloaded it', /downloaded first|was not on this computer/.test(text) || /download/i.test(err), text.split('\n').filter((l) => /browser/.test(l)).join(' | ') || err.slice(0, 300));
+const said = text.split('\n').filter((l) => /browser/.test(l)).join(' | ') || err.slice(0, 300);
+if (given) {
+  has('open works with the browser already in the cache', text, 'title: Clean');
+  check('…it runs that Chromium, with nothing downloaded', !/installed Chrome|downloaded first|was not on this computer/.test(text) && !/download/i.test(err), said || '(no browser line)');
+} else {
+  has('open works after the browser was downloaded into the empty cache', text, 'title: Clean');
+  const got = readdirSync(browsers);
+  check('…the Chromium it runs is now in the cache', got.some((d) => /^chromium/.test(d)), got.join(', '));
+  check('…and it says it downloaded it', /downloaded first|was not on this computer/.test(text) || /download/i.test(err), said);
+}
+console.log(`browser: ${said}\nstderr: ${err.replace(/\s+/g, ' ').slice(0, 600)}\ncache: ${browsers}`);
 const nodeOnPath = PATH.split(path.delimiter).some((d) => d && (existsSync(path.join(d, 'node.exe')) || existsSync(path.join(d, 'node'))));
 console.log(`(${Math.round((Date.now() - t0) / 1000)} s; a Node on the PATH: ${nodeOnPath})`);
 await c.callTool({ name: 'close', arguments: {} }).catch(() => {}); await c.close();

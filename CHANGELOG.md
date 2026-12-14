@@ -2,6 +2,24 @@
 
 All notable changes to `fastqa-mcp`. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.2.1 (2026-12-14)
+
+Still eight tools and six runtime dependencies. A reliability release: each fault below was first shown on 1.2.0 with a page or a client built for it, then fixed, and its test fails on 1.2.0 and passes now.
+
+### Fixed
+
+- **A script run has one verdict.** A run over several segments answered `PASSED` when its last segment was clean, after a check had failed in an earlier one and the script had caught it. A caught check that could not be evaluated left a script `PASSED`. A paused run counted its plan item as run, and a failed script set no plan verdict. Now a check that failed in any segment, or could not be evaluated (`✗ not evaluated`), fails the run. A later segment's answer counts the whole run (`2 checks passed, 1 failed over 2 segments (this one: …)`), and a paused run that already has a failure says it does not pass. The plan item gets its verdict when the run ends, and the review's scope says how many passed and failed.
+- **A failed check in a script gets its id.** Only a batch's failed checks got `C-1` and a count, so a script's were missing from the review and the bug reports. They now get both, and one screenshot a call.
+- **A check is the same check only on the same record.** The same check on `/customer?id=101` and on `?id=102` was counted as one check failing twice, and `act {recheck}` ran it on the other record. The whole address now tells checks apart (its query and fragment, without tracking parameters such as `utm_*`), and a recheck on another record runs nothing.
+- **One command id is one resume.** A resume sent again with the same `command` and another value got the earlier answer, as if it had run. It is now refused, and nothing runs.
+- **A run control acts on its own run.** Run ids began at `R-1` in each session and process. So a run view control that the host sent to another FastQA process (Claude Desktop runs one per connection), or that came after the lane was opened again, resumed another run, and a journal read showed another run. The view now names its run's session with every control and read. Run ids are not used again in a process, and such a call is refused with nothing run.
+- **Marks made at once in two processes are both kept, and a mark that was not kept is not said to be made.** Two processes marking the same session's review file at the same moment lost one of the marks in about half of the tries, and a mark that could not be written was answered as made. The file is now written under a lock, each process adding only what it changed, and a failed write says `Nothing was marked`.
+- **A mark says where it came from.** Every mark read "by the person", also one the agent passed in a call. A mark answered in the client's form is now the person's (`marked a bug by the person in the client's form`), and one passed in a call says so (`as the call said (FastQA did not see who decided)`), in the result, the review and the bug report.
+- **A task that asks the person waits for the answer.** With the Tasks extension, a task whose script asked the person ended `completed` with the question as its result, `tasks/update` was refused, and the run waited until it expired. The task now waits as `input_required` with the question, `tasks/update` answers it and the run goes on once, and `tasks/cancel` ends the run that waits.
+- **On Bun, a variable is kept or removed by where it came from.** FastQA removed a variable when its value was the one a `.env` file gives: a value the MCP client set was dropped when a file gave the same, and one a file built from another (`${VAR}`) stayed. FastQA now reads from the operating system which variables the process was started with and removes the others. `BUN_OPTIONS=--no-env-file` in the client's `env` stops Bun from reading `.env` at all.
+- **A script cannot read a password field the page disguises.** A script's read asked a field for its `type` property, which the page's own script can redefine: a password field the page had filled in and made to say `text` gave its value to the script. The read now takes the field's `type` attribute and refuses a password or hidden field. A field whose kind cannot be read in time counts as one too, for a script's read and for the redaction of a placeholder typed into it.
+- **On Bun, the browser download note says what happens.** When Node is on the PATH it runs Playwright's download, and the note said Playwright's installer does not run on Bun. Bun's own installer did download Chromium with no Node on the PATH (checked twice on Windows 11 with Bun 1.4.5), so the note now only says which Node ran it. The README says the same.
+
 ## 1.2.0 (2026-12-13)
 
 Still eight tools and six runtime dependencies.

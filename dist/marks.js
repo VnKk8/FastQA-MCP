@@ -4,6 +4,9 @@
  * the same page path. A QA finding keeps its own id (F-001). The person marks either as a bug, as expected (kept apart
  * from bugs) or as a question for the owner, with what should happen. A mark comes from the run view's buttons, from the
  * client's form (evidence {view: "review", ask: true}) or from the agent passing the person's words (evidence {mark}).
+ * Where a mark came from is kept with it and said wherever it is shown (FQA-221): an answer in the client's form is the
+ * person's own (the host asked them); a mark passed in a call (the agent, or the run view through its host) is said to
+ * be passed as the person's, since FastQA cannot see who decided it.
  *
  * Bug reports are drawn from what the session recorded, in the usual shape: a title, the environment, the precondition,
  * steps to reproduce, the expected and the actual result, the evidence. Nothing in them is written by a model, nothing
@@ -16,7 +19,7 @@ export const NOTE_MAX = 500;
 const CHECKS_MAX = 200;
 const KEYS_MAX = 2000;
 export const STEPS_MAX = 15;
-/** A page address without its query and fragment: the same check on /cart?x=1 and /cart is the same check. */
+/** A page address without its query and fragment. */
 export function pagePath(url) {
     try {
         const u = new URL(url);
@@ -26,9 +29,30 @@ export function pagePath(url) {
         return url.split(/[?#]/)[0];
     }
 }
-/** The key that makes two runs the same check. */
+/** Query parameters that only say where a visit came from: they never make another page. */
+const TRACKING = /^(utm_[a-z]+|gclid|fbclid|msclkid|mc_cid|mc_eid|_ga|_gl)$/i;
+/**
+ * Where a check ran, as its identity reads it (FQA-219): the page with its query (the record ?id=101 is not ?id=102),
+ * its parameters in one order and without tracking ones, and its fragment (a client-side route #/orders/7).
+ */
+export function checkPlace(url) {
+    try {
+        const u = new URL(url);
+        const params = [...u.searchParams].filter(([k]) => !TRACKING.test(k)).sort(([a, x], [b, y]) => (a < b ? -1 : a > b ? 1 : x < y ? -1 : x > y ? 1 : 0));
+        const query = params.length ? '?' + new URLSearchParams(params).toString() : '';
+        return u.origin + u.pathname + query + (u.hash.length > 1 ? u.hash : '');
+    }
+    catch {
+        return url;
+    }
+}
+/**
+ * The key that makes two runs the same check: what it checked (kind, target, value, exact, the frame and the container
+ * it looked in) and where (checkPlace). The same check on another record or route is another check, with its own id
+ * and counts: one failure on ?id=101 and one on ?id=102 is not "failed 2 of 2".
+ */
 export function checkKey(step, target, url) {
-    return JSON.stringify([step.do, target ?? null, step.value ?? null, pagePath(url)]);
+    return JSON.stringify([step.do, target ?? null, step.value ?? null, checkPlace(url), step.exact ? 1 : 0, step.frame ?? null, step.within ?? null]);
 }
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 /** The check when it failed, in words: "the page does not show "Total 44.50 €"". */
@@ -68,8 +92,10 @@ export function imperative(sentence) {
             return sentence.replace(re, to);
     return sentence;
 }
-/** The person's mark in words, for the review and the reports. */
-export const markWords = (m) => !m ? 'not marked' : m.as === 'bug' ? 'marked a bug by the person' : m.as === 'expected' ? 'marked expected by the person' : 'a question for the owner (the person is not sure)';
+/** Where a mark came from, in words: the person in the client's form, or passed in a call as theirs (FQA-221). */
+export const markOrigin = (m) => (m.by === 'form' ? "by the person in the client's form" : "as the call said (FastQA did not see who decided)");
+/** The person's mark in words, for the review and the reports, with where it came from. */
+export const markWords = (m) => !m ? 'not marked' : m.as === 'bug' ? `marked a bug ${markOrigin(m)}` : m.as === 'expected' ? `marked expected ${markOrigin(m)}` : `a question for the owner (not sure), ${markOrigin(m)}`;
 const times = (fails, runs) => `failed ${fails} of ${runs} time${runs === 1 ? '' : 's'} in this session`;
 export class Marks {
     checks = new Map();
@@ -85,6 +111,8 @@ export class Marks {
      * every host passes on what a panel tells it (ui/update-model-context). The next act says them, once.
      */
     unsaid = [];
+    /** ids this process marked or unmarked since it last wrote the review file: what a save puts over a newer file */
+    changed = new Set();
     takeUnsaid() { const s = this.unsaid.splice(0); return s.length ? `↳ marked since the last result: ${s.join(', ')}` : ''; }
     forgetUnsaid() { this.unsaid = []; }
     /** What another server process can read and mark: a host may send the panel's calls to another process (Claude Desktop). */
@@ -106,7 +134,7 @@ export class Marks {
     /** The marks as the file held them when this process last read or wrote it. */
     synced = {};
     /** The file now holds these marks (this process just wrote them). */
-    markSynced() { this.synced = Object.fromEntries(this.marks); }
+    markSynced() { this.synced = Object.fromEntries(this.marks); this.changed.clear(); }
     /**
      * The marks another process kept: what changed in the file since this process last read or wrote it stands, and is
      * said in the next result. A mark this process made and has not written yet is never undone by an older file.
@@ -182,21 +210,24 @@ export class Marks {
      * The person's mark: `none` takes it back. `known` says whether an id other than a failed check's (a QA finding) is
      * one of the session's. Returns the line of the result, and whether it was taken.
      */
-    mark(id, as, note, known) {
+    mark(id, as, note, known, by = 'call') {
         if (!/^(C-\d{1,4}|F-\d{3,6})$/.test(id))
             return { ok: false, line: `${JSON.stringify(id)} is not an id of a failed check (C-1) or a QA finding (F-001). Nothing was marked.` };
         if (!(this.checks.has(id) || (id.startsWith('F-') && known(id))))
             return { ok: false, line: `No ${id} in this session. Nothing was marked.` };
         if (as === 'none') {
             const had = this.marks.delete(id);
-            if (had)
+            if (had) {
                 this.unsaid.push(`${id} not marked any more`);
+                this.changed.add(id);
+            }
             return { ok: true, line: had ? `${id}: the mark is taken back, it is not marked.` : `${id} was not marked.` };
         }
         if (!MARK_KINDS.includes(as))
             return { ok: false, line: `A mark is bug, expected, question or none, not ${JSON.stringify(as)}. Nothing was marked.` };
         const n = note?.replace(/\s+/g, ' ').trim().slice(0, NOTE_MAX);
-        this.marks.set(id, { as, ...(n ? { note: n } : {}), at: new Date().toISOString() });
+        this.marks.set(id, { as, ...(n ? { note: n } : {}), at: new Date().toISOString(), by });
+        this.changed.add(id);
         this.unsaid = this.unsaid.filter((s) => !s.startsWith(`${id} `));
         this.unsaid.push(`${id} ${as}${n ? ` (${JSON.stringify(n)})` : ''}`);
         return { ok: true, line: `${id} ${markWords(this.marks.get(id))}${n ? `: ${JSON.stringify(n)}` : ''}.` };
@@ -216,12 +247,14 @@ export function reviewText(items, scope) {
     const nChecks = items.filter((i) => i.kind === 'check').length;
     const nQa = items.length - nChecks;
     const head = `review: ${nChecks} failed check${nChecks === 1 ? '' : 's'}, ${nQa} QA finding${nQa === 1 ? '' : 's'} · marked ${by('bug').length} bug${by('bug').length === 1 ? '' : 's'}, ${by('expected').length} expected, ${by('question').length} question${by('question').length === 1 ? '' : 's'} · not marked ${open.length}`;
-    const line = (i, word) => `${word.padEnd(10)} ${i.id} ${i.title} · ${i.count}${i.mark?.note ? ` · the person: ${JSON.stringify(i.mark.note)}` : ''}`;
+    const line = (i, word) => `${word.padEnd(10)} ${i.id} ${i.title} · ${i.count}${i.mark ? ` · ${i.mark.by === 'form' ? 'the person, in the form' : 'passed in a call'}` : ''}${i.mark?.note ? ` · note: ${JSON.stringify(i.mark.note)}` : ''}`;
     const out = [head,
         ...by('bug').map((i) => line(i, 'bug')), ...by('question').map((i) => line(i, 'question')), ...by('expected').map((i) => line(i, 'expected')), ...open.map((i) => line(i, 'not marked'))];
     if (scope?.length) {
         const left = scope.filter((s) => s.state === 'open');
-        out.push(`scope: ${scope.length - left.length} of ${scope.length} run${left.length ? ` · not run: ${left.map((s) => `${s.n} ${JSON.stringify(s.text.length > 60 ? s.text.slice(0, 59) + '…' : s.text)}`).join(', ')}` : ''}`);
+        const v = (s) => scope.filter((x) => x.state === s).length;
+        const verdicts = [v('passed') ? `${v('passed')} passed` : '', v('failed') ? `${v('failed')} failed` : ''].filter(Boolean).join(', ');
+        out.push(`scope: ${scope.length - left.length} of ${scope.length} run${verdicts ? ` (${verdicts})` : ''}${left.length ? ` · not run: ${left.map((s) => `${s.n} ${JSON.stringify(s.text.length > 60 ? s.text.slice(0, 59) + '…' : s.text)}`).join(', ')}` : ''}`);
     }
     if (open.length)
         out.push('↳ the person marks them: evidence {mark: {id, as: "bug" | "expected" | "question", note}}, or evidence {view: "review", ask: true} asks them in the client\'s form');
@@ -274,7 +307,7 @@ export function checkReport(c, m, ctx) {
     const steps = [...c.steps.slice(-STEPS_MAX).map(imperative), imperative(c.sentence)];
     const env = `${c.url} · ${ctx.browser} · window ${ctx.viewport} · ${systemWords()} · ${ctx.when}`;
     const evidence = [c.shot ? `Screenshot at the failure: ${c.shot}` : 'No screenshot (artifacts.screenshots is off)', `Failed requests in the session: ${ctx.failedRequests || 'none'}`, `Console errors in the session: ${ctx.consoleErrors || 'none'}`];
-    const notes = [...(m?.note ? [`From the person: ${m.note}`] : []), ...(c.steps.length > STEPS_MAX ? [`${c.steps.length - STEPS_MAX} earlier steps of the session are left out of the steps above.`] : []), 'The cause was not checked.'];
+    const notes = [...(m?.note ? [`${m.by === 'form' ? 'From the person' : 'Note with the mark'}: ${m.note}`] : []), ...(c.steps.length > STEPS_MAX ? [`${c.steps.length - STEPS_MAX} earlier steps of the session are left out of the steps above.`] : []), 'The cause was not checked.'];
     const fields = [
         ['Severity', 'not set: FastQA does not judge business impact, set it in your tracker'],
         ['Status', markWords(m)],
@@ -298,7 +331,7 @@ export function findingReport(f, m, ctx) {
     const steps = ctx.steps.slice(-STEPS_MAX);
     const env = `${ctx.url} · ${ctx.browser} · window ${ctx.viewport} · ${systemWords()} · ${ctx.when}`;
     const evidence = [`Seen ${f.occurrences} time${f.occurrences === 1 ? '' : 's'} in the session`, `FastQA's estimate: ${f.severity} impact, ${f.confidence} confidence (an estimate, not a severity)`];
-    const notes = [...(m?.note ? [`From the person: ${m.note}`] : []), 'The association with the steps is in time, not proof of cause; the cause was not checked.'];
+    const notes = [...(m?.note ? [`${m.by === 'form' ? 'From the person' : 'Note with the mark'}: ${m.note}`] : []), 'The association with the steps is in time, not proof of cause; the cause was not checked.'];
     const fields = [
         ['Severity', 'not set: FastQA does not judge business impact, set it in your tracker'],
         ['Status', markWords(m)],

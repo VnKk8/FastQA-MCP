@@ -141,6 +141,8 @@ jobs:
           echo "Releasing v$VERSION"
 
       - run: npm ci
+      # As in ci.yml: a Microsoft apt source that answers 403 must not stop the browser's install from Ubuntu.
+      - run: sudo grep -rl packages.microsoft.com /etc/apt/sources.list.d | xargs -r sudo rm -f
       - run: npx playwright install --with-deps chromium
       - run: npm test # also rebuilds dist/
 

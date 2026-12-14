@@ -11,8 +11,14 @@
  *
  * Bounded: at most MAX_TASKS records at a time; a finished one is kept TTL_MS for its result, then dropped. A task runs
  * in its lane alone: another call of that lane is refused while it runs (taskOfLane), never run between its steps.
- * Not done here: task status notifications on subscriptions (tasks/get is the specified way to follow a task, and no
- * host this was tested with listens for them), and input requests (FastQA never asks the client for input).
+ * Input (FQA-220): a call that needs the person's answer (qa.ask, an ask step, the review's form) or the client's roots
+ * returns an input-required result. As a task, that is the task's state, as the extension specifies: input_required,
+ * with the requests in tasks/get under keys never used twice in the task's life; tasks/update answers them, and the
+ * same call goes on with the answers (the tool handler is called again with them, as the multi-round-trip resend would
+ * call it). A task waits for its answer TTL_MS at most: then it ends (completed, with an error result) and what waited
+ * (a run at its question) is given up, as tasks/cancel gives it up.
+ * Not done here: task status notifications on subscriptions (tasks/get is the specified way to follow a task; the SDK
+ * cannot send an extension's notifications yet, and no host this was tested with listens for them).
  */
 import { z } from 'zod';
 export const TASKS_ID = 'io.modelcontextprotocol/tasks';
@@ -42,25 +48,49 @@ export function taskOfLane(lane, requestId) {
     return undefined;
 }
 const now = () => new Date().toISOString();
+/** What gives up a task's waiting call (a run at its question): set by the extension's options. */
+let giveUp;
+/** A task's call ends: its record says how, and its request id is free again. */
+function settle(r, how) {
+    r.waiting = undefined;
+    r.status = how.status ?? (r.abort.signal.aborted ? 'cancelled' : how.error ? 'failed' : 'completed');
+    if (how.result)
+        r.result = how.result;
+    if (how.error)
+        r.error = how.error;
+    r.lastUpdatedAt = now();
+    r.endsMs = Date.now();
+    if (byRequest.get(r.requestId) === r)
+        byRequest.delete(r.requestId);
+}
 function sweep() {
     const t = Date.now();
-    for (const [id, r] of tasks)
-        if (r.status !== 'working' && r.endsMs !== undefined && t - r.endsMs > TTL_MS) {
+    for (const [id, r] of tasks) {
+        // an answer that never came: the task ends, and what waited for it is given up (a run at its question)
+        if (r.status === 'input_required' && r.waiting && t - r.waiting.since > TTL_MS) {
+            void Promise.resolve(giveUp?.(r.args)).catch(() => undefined);
+            settle(r, { status: 'completed', result: { content: [{ type: 'text', text: `No answer came within ${TTL_MS / 60_000} minutes: what asked was given up. Nothing more ran.` }], isError: true } });
+        }
+        if (r.status !== 'working' && r.status !== 'input_required' && r.endsMs !== undefined && t - r.endsMs > TTL_MS) {
             tasks.delete(id);
             if (byRequest.get(r.requestId) === r)
                 byRequest.delete(r.requestId);
         }
+    }
 }
 const view = (r) => ({
     taskId: r.taskId, status: r.status, createdAt: r.createdAt, lastUpdatedAt: r.lastUpdatedAt, ttlMs: TTL_MS, pollIntervalMs: POLL_MS,
+    ...(r.status === 'input_required' && r.waiting ? { inputRequests: r.waiting.requests } : {}),
     ...(r.status === 'completed' && r.result ? { result: r.result } : {}), ...(r.status === 'failed' && r.error ? { error: r.error } : {}),
 });
+const isInputRequired = (x) => !!x && typeof x === 'object' && x.resultType === 'input_required';
 const unknownTask = (taskId) => Object.assign(new Error(`Unknown task ${JSON.stringify(taskId)} (finished tasks are kept ${TTL_MS / 60_000} minutes)`), { code: -32602 });
 /**
  * The extension. `asTask` decides which calls become tasks (the server is the sole decider): long ones only, since a
  * task costs the client at least one more request. `laneOf` names a call's lane, as the call order does.
  */
 export function tasksExtension(o) {
+    giveUp = o.giveUp;
     return {
         id: TASKS_ID,
         setup(ctx) {
@@ -73,12 +103,33 @@ export function tasksExtension(o) {
                 if (!caps?.extensions || !(TASKS_ID in caps.extensions) || !params.name || !o.asTask(params.name, args) || tasks.size >= MAX_TASKS)
                     return next(request, rctx);
                 const at = now();
-                const r = { taskId: `T-${++n}-${Math.random().toString(36).slice(2, 10)}`, status: 'working', createdAt: at, lastUpdatedAt: at, lane: o.laneOf(args), requestId: rctx.mcpReq.id, abort: new AbortController() };
+                const r = { taskId: `T-${++n}-${Math.random().toString(36).slice(2, 10)}`, status: 'working', createdAt: at, lastUpdatedAt: at, lane: o.laneOf(args), requestId: rctx.mcpReq.id, abort: new AbortController(), args, rounds: 0 };
                 tasks.set(r.taskId, r);
                 byRequest.set(r.requestId, r);
-                // the call runs on as it would have: its answer becomes the task's result
-                void Promise.resolve().then(() => next(request, rctx)).then((res) => { r.status = r.abort.signal.aborted ? 'cancelled' : 'completed'; r.result = res; }, (e) => { r.status = r.abort.signal.aborted ? 'cancelled' : 'failed'; r.error = { code: Number(e?.code) || -32603, message: String(e?.message ?? e).split('\n')[0].slice(0, 300) }; }).finally(() => { r.lastUpdatedAt = now(); r.endsMs = Date.now(); if (byRequest.get(r.requestId) === r)
-                    byRequest.delete(r.requestId); });
+                // the call runs on as it would have: its answer becomes the task's result; an input-required answer becomes the
+                // task's input_required state, and tasks/update's answers call it again
+                const go = (c) => {
+                    void Promise.resolve().then(() => next(request, c)).then((res) => {
+                        if (isInputRequired(res) && !r.abort.signal.aborted && res.inputRequests && Object.keys(res.inputRequests).length) {
+                            r.rounds++;
+                            const requests = {};
+                            const names = {};
+                            for (const [k, v] of Object.entries(res.inputRequests)) {
+                                const key = `${k}-${r.rounds}`;
+                                requests[key] = v;
+                                names[key] = k;
+                            }
+                            r.waiting = { requests, names, ...(res.requestState ? { state: res.requestState } : {}), since: Date.now(),
+                                again: (inputResponses, state) => { r.status = 'working'; r.lastUpdatedAt = now(); go({ ...c, mcpReq: { ...c.mcpReq, inputResponses, requestState: () => state } }); } };
+                            r.status = 'input_required';
+                            r.lastUpdatedAt = now();
+                            return;
+                        }
+                        // an input-required answer with no requests to show (or one that came after a cancel) ends the task as it is
+                        settle(r, { result: res });
+                    }, (e) => settle(r, { error: { code: Number(e?.code) || -32603, message: String(e?.message ?? e).split('\n')[0].slice(0, 300) } }));
+                };
+                go(rctx);
                 return { resultType: 'task', ...view(r) };
             });
             ctx.setRequestHandler('tasks/get', { params: z.object({ taskId: z.string() }).passthrough() }, async ({ taskId }) => {
@@ -93,17 +144,46 @@ export function tasksExtension(o) {
                 const r = tasks.get(taskId);
                 if (!r)
                     throw unknownTask(taskId);
-                if (r.status !== 'working')
+                if (r.status !== 'working' && r.status !== 'input_required')
                     throw Object.assign(new Error(`Task ${taskId} has ended (${r.status}): nothing to cancel`), { code: -32602 });
                 // cooperative: no new step starts, the step that runs stops at its next wait; what ran may have changed data
                 r.abort.abort();
                 r.lastUpdatedAt = now();
+                // a task that waits for an answer runs nothing: it is cancelled now, and what waited is given up
+                // (answered once what waited has ended: a call right after the cancel finds the lane free)
+                if (r.status === 'input_required') {
+                    settle(r, { status: 'cancelled' });
+                    await Promise.resolve(giveUp?.(r.args)).catch(() => undefined);
+                }
                 return { resultType: 'complete' };
             });
-            ctx.setRequestHandler('tasks/update', { params: z.object({ taskId: z.string() }).passthrough() }, async ({ taskId }) => {
-                if (!tasks.has(taskId))
+            ctx.setRequestHandler('tasks/update', { params: z.object({ taskId: z.string() }).passthrough() }, async ({ taskId }, uctx) => {
+                sweep();
+                // the SDK lifts a request's inputResponses off its params onto the context (a reserved key of 2026-07-28)
+                const inputResponses = uctx?.mcpReq?.inputResponses;
+                const r = tasks.get(taskId);
+                if (!r)
                     throw unknownTask(taskId);
-                throw Object.assign(new Error('FastQA tasks never ask for input: nothing to update'), { code: -32602 });
+                // eventually consistent: an answer for a task that no longer waits, or for keys it does not wait on, is ignored
+                const w = r.waiting;
+                if (r.status !== 'input_required' || !w || !inputResponses)
+                    return { resultType: 'complete' };
+                const got = {};
+                for (const [k, v] of Object.entries(inputResponses))
+                    if (k in w.names)
+                        got[w.names[k]] = v;
+                if (!Object.keys(got).length)
+                    return { resultType: 'complete' };
+                // every request of the round answered: the call goes on; until then the answers wait with the requests
+                const want = Object.values(w.names);
+                const have = { ...(w.got ?? {}), ...got };
+                if (want.every((k) => k in have)) {
+                    r.waiting = undefined;
+                    w.again(have, w.state);
+                }
+                else
+                    w.got = have;
+                return { resultType: 'complete' };
             });
         },
     };
