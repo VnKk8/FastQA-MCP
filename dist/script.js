@@ -89,7 +89,7 @@ function hardenInPage() {
     }
     catch { /* already gone */ }
 }
-const newTally = () => ({ actions: 0, reads: 0, checks: { passed: 0, failed: 0 }, batches: [], leads: [], caught: 0 });
+const newTally = () => ({ actions: 0, reads: 0, checks: { passed: 0, failed: 0, notEvaluated: 0 }, batches: [], leads: [], caught: 0 });
 /** One script's life over its calls. */
 class Run {
     id;
@@ -113,8 +113,14 @@ class Run {
     lease;
     intervened = false;
     findingsSeen = 0;
-    /** the answers of the recent resume commands by their id: a repeat of any of them runs nothing and gives its answer */
+    /** the recent resume commands by their id: what they resumed with, and their answer (without its batches). A repeat
+     *  with the same intent runs nothing and gives that answer; the same id with another intent is refused (FQA-222). */
     commands = new Map();
+    total = { actions: 0, reads: 0, checks: { passed: 0, failed: 0, notEvaluated: 0 }, caught: 0, segments: 0 };
+    planItem;
+    /** the observer session the run was started in: a control naming another session is not this run's */
+    gen;
+    hooks;
     page;
     stopping;
     unawaited = { ran: 0, refused: 0, what: [] };
@@ -126,9 +132,23 @@ class Run {
 }
 const registries = new WeakMap();
 const registry = (s) => { let r = registries.get(s); if (!r) {
-    r = { seq: 0, runs: new Map() };
+    r = { runs: new Map() };
     registries.set(s, r);
 } return r; };
+/** Run ids of this process: never given twice, so a lane opened again (or another lane) has no second R-1. */
+let runSeq = 0;
+/**
+ * A control (resume, pause, cancel, a journal read) that names the session it means: refused when the run is not of it.
+ * A host may send the run view's calls to another server process, or the lane may have been opened again since.
+ */
+function notHere(session, id, gen, run) {
+    if (gen === undefined)
+        return undefined;
+    const here = session.obs?.sessionId;
+    if (run && run.gen === gen)
+        return undefined;
+    return `Run ${id} of session ${gen} is not here${here ? ` (this lane's session is ${here})` : ' (this lane has no session)'}: it ran in another FastQA process, or the lane was opened again since. Nothing ran.`;
+}
 /** The run that holds the lane (running or paused), if any. */
 /** The question a run waits at (qa.ask), with its checkpoint: undefined when the run waits for nothing of the kind. */
 export function askOf(session, id) {
@@ -225,7 +245,8 @@ async function operate(session, run, op, a, o) {
         run.findingsSeen = f.length;
     };
     const step = async (s, what, check = false) => {
-        const b = await runBatch(session, [s], { kind: 'act', scope: o.scope, facts: false, onRecorded: o.onRecorded });
+        // a check goes through the same register as a batch's (its id C-1, its counts): one place records what failed
+        const b = await runBatch(session, [s], { kind: 'act', scope: o.scope, facts: false, onRecorded: o.onRecorded, ...(check && o.onChecked ? { onChecked: o.onChecked } : {}) });
         t.batches.push(b);
         if (check) {
             t.checks.passed += b.assertions.passed;
@@ -233,6 +254,9 @@ async function operate(session, run, op, a, o) {
         }
         else
             t.actions++;
+        // the failure's evidence at the failure (a screenshot, once a segment), before the script acts on
+        if (check && b.assertions.failed && o.afterCheck)
+            await o.afterCheck().catch(() => undefined);
         findingsSince();
         if (b.cancelled)
             throw new ScriptError('cancelled');
@@ -353,7 +377,10 @@ async function operate(session, run, op, a, o) {
                 if ((await loc.count()) > 1)
                     throw new ScriptError(`strict mode: ${code} matches several elements; use .first(), .nth(i) or a narrower locator`);
             }
-            const secret = await loc.evaluate((e) => e instanceof HTMLInputElement && (e.type === 'password' || e.type === 'hidden')).catch(() => false);
+            // fail closed: a field whose kind cannot be told is treated as a password (the attribute, not a property the page
+            // can redefine, is what is read)
+            const type = await loc.getAttribute('type', { timeout: CHECK_MS }).then((v) => (v ?? '').trim().toLowerCase(), () => undefined);
+            const secret = type === undefined || type === 'password' || type === 'hidden';
             if (what === 'innerText')
                 return text(await loc.innerText({ timeout: CHECK_MS }));
             if (what === 'textContent')
@@ -375,7 +402,21 @@ async function operate(session, run, op, a, o) {
                 return loc.isChecked({ timeout: CHECK_MS });
             throw new ScriptError(`${what} is not available`);
         }
-        case 'expect': return expectStep(session, run, a, step, built);
+        case 'expect': {
+            // an expect that never reached the runner (an ambiguous or missing locator, a matcher it does not take) is a check
+            // not evaluated: never a pass, also when the script catches it
+            const before = t.checks.passed + t.checks.failed;
+            try {
+                return await expectStep(session, run, a, step, built);
+            }
+            catch (e) {
+                if (t.checks.passed + t.checks.failed === before && !run.ctl.signal.aborted && !session.signal?.aborted) {
+                    t.checks.notEvaluated++;
+                    run.journal.add('check', `✗ not evaluated: ${session.redactor.text(String(e?.message ?? e)).slice(0, 300)}`);
+                }
+                throw e;
+            }
+        }
         default: throw new ScriptError(`${op} is not available`);
     }
 }
@@ -641,7 +682,7 @@ function admit(run, op, a) {
     return { op, a: o };
 }
 /** The operations of a run, one at a time: a Promise.all is carried out in order, a pause lands between two operations. */
-function bridge(session, run, o) {
+function bridge(session, run) {
     return (src, rawOp, rawA) => {
         // only the sandbox page's own frame speaks to the bridge: a frame the script makes has the binding too, and would
         // otherwise pass by the checks the page side makes before a call (FQA-199)
@@ -676,7 +717,7 @@ function bridge(session, run, o) {
             if (++run.segOps > SEGMENT_OPS)
                 throw new ScriptError(`more than ${SEGMENT_OPS} operations in one segment: pause with qa.checkpoint() or split the script`);
             run.inflightWhat = what;
-            const done = operate(session, run, job.op, job.a, o);
+            const done = operate(session, run, job.op, job.a, run.hooks);
             run.inflight = done;
             try {
                 return await done;
@@ -746,7 +787,7 @@ function release(session, run, state) {
     }
 }
 /** One segment: from start or resume until the script pauses, ends, is stopped or runs out of its segment time. */
-async function segment(session, run, o, from) {
+async function segment(session, run, from) {
     const t0 = Date.now();
     const requestsBefore = session.obs?.stats.requests ?? 0;
     run.tally = newTally();
@@ -789,9 +830,19 @@ async function segment(session, run, o, from) {
         run.wake = undefined;
     }
     const t = run.tally;
-    const base = { run: run.id, ms: Date.now() - t0, actions: t.actions, reads: t.reads, checks: t.checks, batches: t.batches, requestsBefore, ...(t.failedLine ? { failedLine: t.failedLine } : {}), ...(t.leads.length ? { leads: t.leads.slice(0, 10) } : {}) };
-    if (t.caught && run.evalDone?.ok)
-        notes.push(`${t.caught} failed operation${t.caught === 1 ? '' : 's'} the script caught and went on from`);
+    const T = run.total;
+    T.actions += t.actions;
+    T.reads += t.reads;
+    T.caught += t.caught;
+    T.segments++;
+    T.checks.passed += t.checks.passed;
+    T.checks.failed += t.checks.failed;
+    T.checks.notEvaluated += t.checks.notEvaluated;
+    const total = { ...T, checks: { ...T.checks } };
+    const base = { run: run.id, ms: Date.now() - t0, actions: t.actions, reads: t.reads, checks: t.checks, total, ...(run.planItem !== undefined ? { planItem: run.planItem } : {}), batches: t.batches, requestsBefore, ...(t.failedLine ? { failedLine: t.failedLine } : {}), ...(t.leads.length ? { leads: t.leads.slice(0, 10) } : {}) };
+    // a failed operation the script caught, in any segment of the run: said when it ends well
+    if (T.caught && run.evalDone?.ok)
+        notes.push(`${T.caught} failed operation${T.caught === 1 ? '' : 's'} the script caught and went on from${T.segments > 1 ? ' (over the whole run)' : ''}`);
     // paused: the call answers, the run keeps its sandbox and lane for its lease
     // (the state is changed by the bridge while this call waited)
     if (run.state === 'paused' && !run.ctl.signal.aborted && run.cp) {
@@ -848,7 +899,10 @@ export async function runScript(session, code, o) {
     const reg = registry(session);
     if (reg.live)
         throw new ScriptError(`run ${reg.live.id} is ${reg.live.state}: resume or cancel it first`);
-    const run = new Run(`R-${++reg.seq}`, session);
+    const run = new Run(`R-${++runSeq}`, session);
+    run.hooks = { scope: o.scope, onRecorded: o.onRecorded, onChecked: o.onChecked, afterCheck: o.afterCheck };
+    run.planItem = o.planItem;
+    run.gen = session.obs?.sessionId;
     reg.runs.set(run.id, run);
     reg.live = run;
     run.findingsSeen = session.obs?.quality.findings.length ?? 0;
@@ -861,7 +915,7 @@ export async function runScript(session, code, o) {
         run.ctx = ctx;
         await ctx.addInitScript(hardenInPage);
         await ctx.route('**/*', (r) => r.abort());
-        await ctx.exposeBinding('__fqCall', bridge(session, run, o));
+        await ctx.exposeBinding('__fqCall', bridge(session, run));
         const page = await ctx.newPage();
         run.page = page;
         void page.evaluate(sandboxMain, code).then((r) => { run.evalDone = r; run.wake?.(); }, (e) => { run.evalDone = { ok: false, error: run.ctl.signal.aborted ? 'cancelled' : `the script stopped: ${pwFirstLine(e)}`, logs: [] }; run.wake?.(); });
@@ -871,23 +925,36 @@ export async function runScript(session, code, o) {
         release(session, run, 'failed');
         throw new ScriptError(`the script's sandbox did not start: ${pwFirstLine(e)}`);
     }
-    return segment(session, run, o, 1);
+    return segment(session, run, 1);
 }
 /** Resumes a paused run at its checkpoint: `value` is what qa.checkpoint returns. A repeated command id gives the same answer, nothing runs again. */
 export async function resumeRun(session, id, o) {
     const reg = registry(session);
     const run = reg.runs.get(id);
+    const away = notHere(session, id, o.session, run);
+    if (away)
+        return away;
     if (!run)
         return `There is no run ${q(id)} in this lane${reg.live ? ` (the live one is ${reg.live.id})` : ''}. Nothing ran.`;
-    if (o.command && run.commands.has(o.command))
-        return run.commands.get(o.command);
+    const v = jsonOf(o.value ?? null);
+    // a command id names one resume: sent again with the same intent it gives that answer and runs nothing; with another
+    // checkpoint or value it is refused, never answered with what an earlier, different request did
+    const seen = o.command ? run.commands.get(o.command) : undefined;
+    if (seen) {
+        // what a repeat leaves out is what the command said; only a checkpoint or value it gives can differ
+        if ((o.checkpoint && o.checkpoint !== seen.cp) || (o.value !== undefined && v !== seen.value))
+            return `Command ${q(o.command)} already resumed run ${run.id} at ${seen.cp} with another ${o.checkpoint && o.checkpoint !== seen.cp ? 'checkpoint' : 'value'}: one command id is one resume. Nothing ran.`;
+        return seen.result;
+    }
     if (run.state !== 'paused' || !run.cp)
         return `Run ${run.id} is ${run.state}: only a paused run resumes. Nothing ran.`;
     if (o.checkpoint && o.checkpoint !== run.cp.id)
         return `Run ${run.id} waits at ${run.cp.id}, not ${o.checkpoint}. Nothing ran.`;
-    const v = jsonOf(o.value ?? null);
     if (v === undefined || v.length > DATA_MAX)
         return `The value to resume with is not JSON of at most ${DATA_MAX.toLocaleString('en')} bytes. Nothing ran.`;
+    run.hooks = { ...run.hooks, onChecked: o.onChecked, afterCheck: o.afterCheck };
+    if (o.planItem !== undefined)
+        run.planItem = o.planItem;
     if (run.lease) {
         clearTimeout(run.lease);
         run.lease = undefined;
@@ -899,17 +966,21 @@ export async function resumeRun(session, id, o) {
     const from = run.journal.latest;
     run.state = 'running';
     cp.resolve(o.value === undefined ? undefined : JSON.parse(v));
-    const out = await segment(session, run, o, from);
+    const out = await segment(session, run, from);
+    // a receipt, not the segment's batches: what a repeat of the command needs
     if (o.command) {
-        run.commands.set(o.command, out);
+        run.commands.set(o.command, { cp: cp.id, value: v, result: { ...out, batches: [] } });
         while (run.commands.size > 32)
             run.commands.delete(run.commands.keys().next().value);
     }
     return out;
 }
 /** Asks a running run to pause at its next operation (never inside one). */
-export function pauseRun(session, id) {
+export function pauseRun(session, id, gen) {
     const run = registry(session).runs.get(id);
+    const away = notHere(session, id, gen, run);
+    if (away)
+        return away;
     if (!run)
         return `There is no run ${q(id)} in this lane.`;
     if (run.state !== 'running')
@@ -944,11 +1015,19 @@ export async function cancel(session, run, why = 'cancelled') {
     return `Run ${run.id} ${why === 'expired' ? 'expired' : 'cancelled'}: ${run.tally.actions} action${run.tally.actions === 1 ? '' : 's'} of its last segment ran; what ran may have changed data (cancelling does not undo it).`;
 }
 /** Cancels a run of the lane by id (act {run: {op: "cancel"}}). */
-export async function cancelRun(session, id) {
+export async function cancelRun(session, id, gen) {
     const run = registry(session).runs.get(id);
+    const away = notHere(session, id, gen, run);
+    if (away)
+        return away;
     if (!run)
         return `There is no run ${q(id)} in this lane.`;
     return cancel(session, run);
+}
+/** Ends the lane's live run when it waits for the person's answer (a task given up while it asked): nothing else is touched. */
+export async function endAskingRun(session) {
+    const run = registry(session).live;
+    return run && run.state === 'paused' && run.cp?.ask ? cancel(session, run) : undefined;
 }
 /** Ends the lane's live run, if any (open with fresh, close). */
 export async function endLiveRun(session) {
@@ -964,9 +1043,12 @@ export function noteIntervention(session, text) {
     run.journal.add('intervention', text);
 }
 /** The journal of a run after a cursor, as text (evidence {view: "run"}). Reads no page. */
-export function journalText(session, id, after = 0) {
+export function journalText(session, id, after = 0, gen) {
     const reg = registry(session);
     const run = id ? reg.runs.get(id) : reg.live ?? [...reg.runs.values()].pop();
+    const away = notHere(session, id ?? 'the latest', gen, run);
+    if (away)
+        return away;
     if (!run)
         return `No run ${id ? q(id) : ''} in this lane${reg.runs.size ? ` (runs: ${[...reg.runs.keys()].join(', ')})` : ''}.`.replace('  ', ' ');
     const j = run.journal.after(after);

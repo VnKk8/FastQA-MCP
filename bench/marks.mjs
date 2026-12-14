@@ -4,7 +4,8 @@
 // what the session recorded (evidence {view: "review", report: true}); act {recheck} runs a failed check again on the
 // page as it is, never on another page. A client that shows MCP Apps gets the same in the result's _meta for its panel.
 import http from 'node:http';
-import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, existsSync, chmodSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
@@ -63,7 +64,7 @@ const ORDER = [{ do: 'fill', target: 'Email', value: 'ana@example.com' }, { do: 
     '↳ the person marks them: evidence {mark: {id, as: "bug" | "expected" | "question", note}}');
 
   r = await call(c, 'evidence', { mark: { id: 'C-1', as: 'bug', note: 'The total must add up to the items' } });
-  has('the person marks a check a bug, with a note', textOf(r), 'C-1 marked a bug by the person: "The total must add up to the items".');
+  has('the person marks a check a bug, with a note', textOf(r), 'C-1 marked a bug as the call said (FastQA did not see who decided): "The total must add up to the items".');
   r = await call(c, 'evidence', { mark: { id: 'C-9', as: 'bug' } });
   has('an id the session does not have is refused', textOf(r), 'No C-9 in this session. Nothing was marked.');
   r = await call(c, 'evidence', { mark: { id: 'e5', as: 'bug' } });
@@ -72,10 +73,10 @@ const ORDER = [{ do: 'fill', target: 'Email', value: 'ana@example.com' }, { do: 
   r = await call(c, 'evidence', { mark: { id: 'C-2', as: 'none' } });
   has('a mark is taken back', textOf(r), 'C-2: the mark is taken back, it is not marked.');
   r = await call(c, 'evidence', { mark: [{ id: 'C-2', as: 'question', note: 'Is free shipping planned for this order?' }] });
-  has('several marks in one call (a list), a question with what the person asks', textOf(r), 'C-2 a question for the owner (the person is not sure): "Is free shipping planned for this order?".');
+  has('several marks in one call (a list), a question with what the person asks', textOf(r), 'C-2 a question for the owner (not sure), as the call said (FastQA did not see who decided): "Is free shipping planned for this order?".');
   r = await call(c, 'evidence', { view: 'review' });
   has('the review groups them by mark, the person\'s words with them', textOf(r), 'marked 1 bug, 0 expected, 1 question · not marked 0',
-    'bug        C-1 "Order summary": the page does not show "Total 44.50 €" · failed 2 of 2 · the person: "The total must add up to the items"',
+    'bug        C-1 "Order summary": the page does not show "Total 44.50 €" · failed 2 of 2 · passed in a call · note: "The total must add up to the items"',
     'question   C-2', '↳ bug reports for what is marked a bug: evidence {view: "review", report: true}');
 
   // reports: one file per check marked a bug, and one with all of them, in the usual shape
@@ -87,17 +88,17 @@ const ORDER = [{ do: 'fill', target: 'Email', value: 'ana@example.com' }, { do: 
   has('…in the usual shape: title, severity left to the person, status, reproduced, environment', md,
     '# Order summary: the page does not show "Total 44.50 €"', '- **ID:** C-1',
     '- **Severity:** not set: FastQA does not judge business impact, set it in your tracker',
-    '- **Status:** marked a bug by the person', '- **Reproduced:** failed 2 of 2 times in this session', `- **Environment:** ${base}`, '- **Found with:** FastQA ');
+    '- **Status:** marked a bug as the call said (FastQA did not see who decided)', '- **Reproduced:** failed 2 of 2 times in this session', `- **Environment:** ${base}`, '- **Found with:** FastQA ');
   has('…steps to reproduce from what the session recorded, the failed check last', md,
     '## Steps to reproduce', `1. Open ${base}`, '2. Fill "Email" with "ana@example.com"', '3. Click "Place order"', '4. Check that the page shows "Total 44.50 €"');
   has('…the expected and the actual result, the evidence, the person\'s note, no cause claimed', md,
     '## Expected result\nThe page shows "Total 44.50 €"', '## Actual result', 'Nearest on the page: "Total 42.50 €"',
-    '## Evidence', 'Screenshot at the failure: ', 'From the person: The total must add up to the items', 'The cause was not checked.');
+    '## Evidence', 'Screenshot at the failure: ', 'Note with the mark: The total must add up to the items', 'The cause was not checked.');
   check('…with no ref and no tool syntax in it', !/\be\d+\b|expect_text|"do"/.test(md), (md.match(/.*(\be\d+\b|expect_text).*/) ?? [''])[0]);
   check('…and all.md holds every report', existsSync(path.join(path.dirname(file), 'all.md')) && /C-1: Order summary/.test(readFileSync(path.join(path.dirname(file), 'all.md'), 'utf8')), '');
   check('…in the project\'s .fastqa folder (reports/)', file.startsWith(path.join(dir, 'reports')), file);
   r = await call(c, 'evidence', { report: true, finding: 'C-2' });
-  has('a report for one check by id, whatever its mark', textOf(r), /Wrote \S+C-2\.md/, 'a question for the owner (the person is not sure)');
+  has('a report for one check by id, whatever its mark', textOf(r), /Wrote \S+C-2\.md/, 'a question for the owner (not sure), as the call said (FastQA did not see who decided)');
 
   // a check that passes on a later run: the count says it failed 2 of 3 times
   fixed = true;
@@ -125,7 +126,7 @@ const ORDER = [{ do: 'fill', target: 'Email', value: 'ana@example.com' }, { do: 
   await call(c, 'open', { url: base, plan: ['The total adds up', 'An empty email is refused'] });
   await call(c, 'act', { steps: [{ do: 'expect_text', value: 'Total 44.50 €', timeout: 400 }], plan_item: 1 });
   const r = await call(c, 'evidence', { view: 'review' });
-  has('the review gives the scope: what ran, what is left', textOf(r), 'scope: 1 of 2 run · not run: 2 "An empty email is refused"');
+  has('the review gives the scope: what ran, what is left', textOf(r), 'scope: 1 of 2 run (1 failed) · not run: 2 "An empty email is refused"');
   await call(c, 'close', {}); await c.close();
 }
 
@@ -140,7 +141,7 @@ for (const [era, modern] of [['2026-07-28', true], ['2025', false]]) {
   const props = asked[0]?.requestedSchema?.properties ?? {};
   check(`${era}: the form asks once, one choice per failure and a note`, asked.length === 1 && JSON.stringify(props['C-1']?.enum) === '["bug","expected","not sure","skip"]' && !!props['C-2'] && props.note?.type === 'string', JSON.stringify(asked[0] ?? null).slice(0, 400));
   check(`${era}: …each choice titled with the failure in words`, /C-1 .*does not show "Total 44\.50 €"/.test(props['C-1']?.title ?? ''), props['C-1']?.title);
-  has(`${era}: the answers are the marks; not sure is a question with the note`, textOf(r), 'bug        C-1', 'question   C-2', 'the person: "Free shipping starts at 50 €"');
+  has(`${era}: the answers are the marks; not sure is a question with the note`, textOf(r), 'bug        C-1', 'question   C-2', 'the person, in the form · note: "Free shipping starts at 50 €"');
   await call(c, 'close', {}); await c.close();
 }
 {
@@ -194,13 +195,31 @@ for (const [era, modern] of [['2026-07-28', true], ['2025', false]]) {
   check('the panel\'s data names the session, so its calls reach it from any process', /^S-\w+$/.test(sid ?? ''), String(sid));
   const B = await client({ dir: A.dir });
   let t = textOf(await call(B.c, 'evidence', { mark: { id: 'C-1', as: 'bug', note: 'The total is wrong' }, session: sid }));
-  has('another process marks the session\'s failed check by its session id', t, 'C-1 marked a bug by the person: "The total is wrong".');
+  has('another process marks the session\'s failed check by its session id', t, 'C-1 marked a bug as the call said (FastQA did not see who decided): "The total is wrong".');
   t = textOf(await call(A.c, 'act', { steps: [{ do: 'read', target: 'h1' }] }));
   has('…the session\'s own process says that mark in its next result', t, '↳ marked since the last result: C-1 bug ("The total is wrong")');
   t = textOf(await call(A.c, 'evidence', { view: 'review' }));
   has('…and its review has it', t, 'bug        C-1');
   t = textOf(await call(B.c, 'evidence', { view: 'review', report: true, session: sid }));
   has('…and the other process writes the bug report from what was kept', t, 'Wrote 1 bug report', 'C-1.md');
+  // two other processes mark different checks at the same time: both marks are kept (FQA-218: the file is written
+  // under a lock, each process adding only what it changed)
+  await call(A.c, 'act', { steps: [{ do: 'expect_text', value: 'Free shipping', timeout: 400 }] });
+  const C = await client({ dir: A.dir });
+  const file = path.join(A.dir, 'review', `${sid}.json`);
+  let lost = 0;
+  for (let i = 0; i < 10; i++) {
+    await Promise.all([call(B.c, 'evidence', { session: sid, mark: { id: 'C-1', as: i % 2 ? 'bug' : 'expected' } }), call(C.c, 'evidence', { session: sid, mark: { id: 'C-2', as: i % 2 ? 'question' : 'bug' } })]);
+    const k = JSON.parse(readFileSync(file, 'utf8')).marks ?? {};
+    if (k['C-1']?.as !== (i % 2 ? 'bug' : 'expected') || k['C-2']?.as !== (i % 2 ? 'question' : 'bug')) lost++;
+  }
+  check('two other processes marking different checks at once keep both marks', lost === 0, `${lost} of 10 rounds lost a mark`);
+  // a review file that cannot be written: the process that could not keep the mark does not say it was made
+  try { execFileSync('attrib', ['+R', file]); } catch { chmodSync(file, 0o444); }
+  t = textOf(await call(B.c, 'evidence', { session: sid, mark: { id: 'C-1', as: 'question' } }));
+  try { execFileSync('attrib', ['-R', file]); } catch { chmodSync(file, 0o644); }
+  has('a mark another process could not write is not said to be made', t, 'Nothing was marked', 'could not be written');
+  await C.c.close();
   await call(A.c, 'close', {}); await A.c.close(); await B.c.close();
 }
 

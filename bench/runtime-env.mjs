@@ -27,6 +27,26 @@ const b = await run({ FASTQA_COOKIES: 'reject' });
 check('a value the client sets itself is kept (the client\'s, not the file\'s)', !/FASTQA_COOKIES/.test(b.err.match(/\(([^)]*)\)/)?.[1] ?? ''), b.err);
 check('--version still answers', /^\d+\.\d+\.\d+/.test(a.out.trim()), JSON.stringify(a));
 
+// Which variables came from a .env file is read from the operating system, never guessed from values (FQA-223): a
+// variable the client sets is kept even when a .env file gives the same value, and one a file builds from another
+// (${VAR}) is removed like any other. BUN_OPTIONS=--no-env-file (as an MCP client's env can set) makes Bun read none.
+const dir2 = mkdtempSync(path.join(tmpdir(), 'fq-dotenv2-'));
+writeFileSync(path.join(dir2, '.env'), 'FASTQA_VAR_same=alpha-1\nFASTQA_VAR_exp=${FASTQA_VAR_same}-x\n');
+const run2 = (env = {}) => new Promise((resolve) => {
+  const s = server('--version');
+  const base = { ...process.env }; for (const k of ['FASTQA_VAR_same', 'FASTQA_VAR_exp', 'BUN_OPTIONS']) delete base[k];
+  const c = spawn(s.command, s.args, { cwd: dir2, env: { ...base, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let err = ''; c.stderr.on('data', (d) => { err += d; });
+  c.on('close', () => resolve(err));
+});
+const same = await run2({ FASTQA_VAR_same: 'alpha-1' });
+const listed = same.match(/ignored \(([^)]*)\)/)?.[1] ?? '';
+if (RUNTIME.bun) {
+  check('a variable the client sets is kept when a .env file gives the same value', !/FASTQA_VAR_same/.test(listed), same);
+  check('…one a .env file builds from another is removed', /FASTQA_VAR_exp/.test(listed), same);
+  check('with BUN_OPTIONS=--no-env-file Bun reads no .env and nothing is said', !/on Bun/.test(await run2({ FASTQA_VAR_same: 'alpha-1', BUN_OPTIONS: '--no-env-file' })));
+} else check('…on Node nothing is said about either', !/on Bun/.test(same), same);
+
 // Playwright removes the browser's profile folder with fs.promises.rm({ maxRetries: 10 }) (and a folder of its own with
 // rmSync({ maxRetries: 5 })): on Windows a file another program holds (antivirus, indexer) makes the first try fail, and
 // Node tries again. Bun 1.4.5 ignores maxRetries, so every such close left a profile folder behind. Here a file is held

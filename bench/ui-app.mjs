@@ -220,7 +220,7 @@ const nextAct = await c.callTool({ name: 'act', arguments: { steps: [{ do: 'read
 has('the agent reads the marks made in the panel in its next result', textOf(nextAct), `↳ marked since the last result: ${cid} question ("Free shipping starts at 50 €")`);
 const againAct = await c.callTool({ name: 'act', arguments: { steps: [{ do: 'read', target: '#evil' }] } });
 check('…once', !/marked since the last result/.test(textOf(againAct)), textOf(againAct).slice(-200));
-check('Not sure asks what should happen, and makes it a question for the owner with those words', ok2 && /question\s+C-\d+ .*the person: "Free shipping starts at 50 €"/.test(await reviewOf()), await reviewOf());
+check('Not sure asks what should happen, and makes it a question for the owner with those words', ok2 && /question\s+C-\d+ .*passed in a call · note: "Free shipping starts at 50 €"/.test(await reviewOf()), await reviewOf());
 await post(failed2);
 await app.getByRole('button', { name: 'Run again' }).waitFor({ timeout: 8000 });
 await app.getByRole('button', { name: 'Run again' }).click();

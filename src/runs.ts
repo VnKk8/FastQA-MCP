@@ -13,7 +13,9 @@ export const TERMINAL: ReadonlySet<RunState> = new Set(['completed', 'failed', '
 export type JournalKind = 'run' | 'action' | 'check' | 'finding' | 'lead' | 'log' | 'checkpoint' | 'intervention' | 'note';
 export interface JournalEvent { seq: number; ms: number; kind: JournalKind; text: string }
 
-/** Events and bytes one run keeps; one event's text. */
+/** Events one run keeps, and their size in UTF-16 code units (each event counted 32 more): a run holds at most
+ *  about 128 KB of journal in memory and gives at most about 192 KB of UTF-8 in reads, whatever the script (FQA-228);
+ *  one event's text. */
 const MAX_EVENTS = 400; const MAX_BYTES = 64_000; const TEXT_MAX = 300;
 /** Events one read gives at most. */
 export const READ_MAX = 80;

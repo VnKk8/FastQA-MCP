@@ -22,6 +22,8 @@
 
 ---
 
+> **New in 1.2.1.** A reliability release, still eight tools: a script run that caught a failed check no longer reads `PASSED` · a script's failed checks get their ids, screenshots and bug reports · a check on another record is another check · run view controls act only on their own run · marks made at once in two processes are both kept, and each says whether the person or a call made it · a task that asks you waits for your answer · on Bun, variables are kept or removed by where they came from · a script cannot read a password field the page disguises. See the [changelog](CHANGELOG.md).
+>
 > **New in 1.2.0.** Still eight tools. **A run view** in Claude Desktop, claude.ai, OpenCode and Codex: each `act` comes with a small panel that reads as sentences, one slim line when all is well and open in full for a failure, a lead or a question · **you mark what failed** (a bug, expected, or a question for the owner) in that panel or in your terminal's form, and FastQA writes the bug reports in the usual shape from what it recorded · **the agent can ask you**: `qa.ask(question)` in a script or an `ask` step puts the question in your client's own form, and the run goes on with your answer · **script checkpoints**: `qa.checkpoint()` pauses a script, `act {run: {op: "resume"}}` goes on from there, and `evidence {view: "run"}` tells what the run did · a script's checks now mean what Playwright's mean, and are recorded for replay · **FastQA on Bun** from the same package (`bunx --bun fastqa-mcp@latest`) · flows and reports go into your project also when your client starts the server elsewhere. See the [changelog](CHANGELOG.md).
 >
 > 1.1.0 added `act {script}`, data leads (`lead:`), the `read` and `pause` steps, and MCP SDK v2. Measured with 1.1.0 on 17 test cases: [every bug caught with 50–66% fewer tokens and 39–50% lower cost than Playwright MCP](#benchmark-the-same-bugs-found-for-less).
@@ -156,7 +158,7 @@ Compared by default workflow, checked against `@playwright/mcp` (its 25 tools in
 
 ## Quick start
 
-1. **Node.js 20+, or Bun** (`bunx --bun fastqa-mcp@latest`, the same package: [On Bun](docs/REFERENCE.md#on-bun-120)). FastQA downloads the browser it runs by itself the first time it starts, and again when an update of FastQA needs a newer one ([Which browser](#which-browser)). There is nothing to install by hand.
+1. **Node.js 20+, or Bun** (`bunx --bun fastqa-mcp@latest`, the same package: [On Bun](docs/REFERENCE.md#on-bun-120)). FastQA downloads the browser it runs by itself the first time it starts, and again when an update of FastQA needs a newer one ([Which browser](#which-browser)). There is nothing to install by hand. On Bun, that download runs with the Node on the PATH when there is one, and on Bun itself when there is none (checked on Windows 11 with Bun 1.4.5); if it fails, FastQA runs an installed Chrome or Edge and says so.
 2. **Add FastQA to your MCP client.** The client starts it with this command:
 
    ```bash
@@ -367,8 +369,8 @@ The guide is advice for the model; what FastQA guarantees is the deterministic t
 
 > evidence {view: "review", ask: true}      your client's form: C-1 → bug, note "There is no discount on this order"
 review: 1 failed check, 0 QA findings · marked 1 bug, 0 expected, 0 questions · not marked 0
-bug        C-1 "Order summary - Demo shop": the page does not show "Total 44.50 €" · failed 2 of 2 · the person: "There is no discount on this order"
-scope: 2 of 3 run · not run: 3 "An empty email is refused"
+bug        C-1 "Order summary - Demo shop": the page does not show "Total 44.50 €" · failed 2 of 2 · the person, in the form · note: "There is no discount on this order"
+scope: 2 of 3 run (1 passed, 1 failed) · not run: 3 "An empty email is refused"
 
 > evidence {view: "review", report: true}
 Wrote 1 bug report in .fastqa/reports/20261213T212719Z-b1ca6a5c: C-1.md, all.md
@@ -377,7 +379,7 @@ Wrote 1 bug report in .fastqa/reports/20261213T212719Z-b1ca6a5c: C-1.md, all.md
 ```markdown
 # Order summary - Demo shop: the page does not show "Total 44.50 €"
 - **Severity:** not set: FastQA does not judge business impact, set it in your tracker
-- **Status:** marked a bug by the person
+- **Status:** marked a bug by the person in the client's form
 - **Reproduced:** failed 2 of 2 times in this session
 - **Environment:** http://127.0.0.1:4795/ · chromium 160.0.8195.19 · window 1280×800 · Windows 10.0.26300 · 2026-12-13 23:27
 ## Steps to reproduce

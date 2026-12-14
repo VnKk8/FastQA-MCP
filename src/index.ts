@@ -11,11 +11,11 @@ import { install, fallbackLine, exePath } from './browsers.js';
 import type { SnapItem } from './snapshot.js';
 import { inArrivalOrder, laneKey, LANE_NAME, DEFAULT_LANE, type Gate } from './ordering.js';
 import { tasksExtension, taskSignal, taskOfLane } from './tasks.js';
-import { runScript, resumeRun, pauseRun, cancelRun, endLiveRun, liveRun, askOf, noteIntervention, journalText, type ScriptResult } from './script.js';
+import { runScript, resumeRun, pauseRun, cancelRun, endLiveRun, endAskingRun, liveRun, askOf, noteIntervention, journalText, type ScriptResult, type RunHooks } from './script.js';
 import { uiExtension, runViewHtml, showsApps, RUN_VIEW, UI_MIME, VIEW_KEY, VIEW_META } from './ui-app.js';
 import { humanResult, humanJournal, learnNames, stepWords } from './ui-view.js';
 import { takeAnswer, askLater, askFormLater, answerOf, formOf, type AskContext, type Question, type Answer } from './ask.js';
-import { Marks, checkKey, failedWords, expectedWords, pagePath, reviewItems, reviewText, reviewForm, marksFromForm, checkReport, findingReport, allReports, FORM_MAX, type FailedCheck, type CheckRun, type FindingItem, type ReportContext, type Report, type MarkAs, type ScopeItem } from './marks.js';
+import { Marks, checkKey, checkPlace, failedWords, expectedWords, pagePath, reviewItems, reviewText, reviewForm, marksFromForm, checkReport, findingReport, allReports, FORM_MAX, type FailedCheck, type CheckRun, type FindingItem, type ReportContext, type Report, type MarkAs, type ScopeItem } from './marks.js';
 import { pageLeads } from './leads.js';
 import { STEP_KINDS, labelOf } from './runner.js';
 import { runBatch, READS_MAX, qualityOf, structured, type BatchResult, type QualityResult } from './exec.js';
@@ -23,7 +23,7 @@ import { saveFlow, loadFlow, listFlows, runSuite, exportFlow, recentRuns, FLOW_D
 import { renderMatrix } from './permissions.js';
 import { recordBehaviour } from './quality/baseline.js';
 import { pruneScreenshots, saveShot, FileExistsError, safe, useRootDir, outsideProject, writeAtomic, takeHomeNote } from './dirs.js';
-import { existsSync, statSync, mkdirSync, writeFileSync, renameSync, readFileSync } from 'node:fs';
+import { existsSync, statSync, mkdirSync, writeFileSync, renameSync, readFileSync, openSync, closeSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { inputRequired } from '@modelcontextprotocol/server';
 import { auditA11y, renderA11y } from './a11y.js';
@@ -303,7 +303,17 @@ const asTask = (tool: string, a: Record<string, unknown>) => (tool === 'act' && 
 const UNSETTLED_WAIT_MS = 20_000;
 /** act {run: {op: cancel | pause}} and evidence {view: run}: control calls of a script run (see tool()). */
 const runControl = (a: { run?: { op?: string } }) => a.run?.op === 'cancel' || a.run?.op === 'pause';
-const server = new McpServer({ name: 'fastqa', version: VERSION }, { instructions: AGENT_GUIDE, extensions: [tasksExtension({ asTask, laneOf: (a) => laneKey({ params: { arguments: a } }) }), uiExtension()] });
+/**
+ * A task that waited for the person's answer was cancelled, or its answer never came (tasks.ts): the run that waits at
+ * its question ends, and the steps after an ask step are dropped. Nothing else of the lane is touched.
+ */
+async function giveUpWaiting(args: Record<string, unknown>): Promise<void> {
+  let l: Lane;
+  try { l = laneFor(args?.lane, false); } catch { return; /* the lane is gone: nothing waits */ }
+  if (l.session.held?.before) l.session.held = undefined;
+  await endAskingRun(l.session).catch(() => undefined);
+}
+const server = new McpServer({ name: 'fastqa', version: VERSION }, { instructions: AGENT_GUIDE, extensions: [tasksExtension({ asTask, laneOf: (a) => laneKey({ params: { arguments: a } }), giveUp: giveUpWaiting }), uiExtension()] });
 
 // the run view (MCP Apps): one self-contained page a host that shows MCP Apps renders next to an act call (ui-app.ts)
 const RUN_VIEW_HTML = runViewHtml(VERSION);
@@ -330,7 +340,8 @@ const actView = (_a: unknown, lane: Lane, r: Result): Record<string, unknown> =>
   const mk = lane.session.obs ? marksOf(lane.session.obs) : undefined;
   const checks = callChecks.get(lane.session)?.map((c) => { const m = mk?.marks.get(c.id); return m ? { ...c, mark: m } : c; });
   const shot = failShots.get(lane.session); const scope = lane.session.plan?.scope();
-  return { view: humanResult(all, namesOf(lane)), ...(checks?.length ? { checks } : {}), ...(shot ? { shot: `data:image/jpeg;base64,${shot}` } : {}), ...(scope ? { scope } : {}), ...(lane.session.obs ? { session: lane.session.obs.sessionId } : {}), ...(id ? { run: id, state } : {}), ...(asks ? { ask: asks.question, checkpoint: asks.checkpoint } : {}), ...(lane.key ? { lane: lane.key } : {}) };
+  const cp = asks?.checkpoint ?? (live && live.id === id && live.state === 'paused' ? live.checkpoint : undefined);
+  return { view: humanResult(all, namesOf(lane)), ...(checks?.length ? { checks } : {}), ...(shot ? { shot: `data:image/jpeg;base64,${shot}` } : {}), ...(scope ? { scope } : {}), ...(lane.session.obs ? { session: lane.session.obs.sessionId } : {}), ...(id ? { run: id, state } : {}), ...(asks ? { ask: asks.question } : {}), ...(cp ? { checkpoint: cp } : {}), ...(lane.key ? { lane: lane.key } : {}) };
 };
 /** The view's data a result was given when it was made (the review, the reports, a mark): see reviewCall. */
 const viewData = new WeakMap<Result, Record<string, unknown>>();
@@ -347,6 +358,58 @@ const callChecks = new WeakMap<Session, CallCheck[]>();
 const failShots = new WeakMap<Session, string>();
 /** Checks that read the page and nothing else: the panel may run them again on the page as it is (act {recheck}). */
 const AGAIN = /^expect_(text|no_text|url|title|value|visible|hidden|enabled|disabled|count|accessible)$/;
+/**
+ * The register of the checks one call runs (marks.ts): each check that ends is counted under its identity, a failure
+ * gets its id. One place for an act's steps and a script's checks alike (FQA-217). offset: the place of the call's first
+ * step in its result (the run view puts a check at its step; a script has none: -1).
+ */
+function checkRegister(session: Session, offset = 0) {
+  const marks = session.obs ? marksOf(session.obs) : undefined;
+  const checked: Array<CheckRun & { at: number; again: boolean }> = [];
+  const onChecked = marks ? (step: Step, ok: boolean, line: string, i: number) => {
+    const page = session.page;
+    if (!page || page.isClosed()) return;
+    const url = page.url();
+    const names = namesFor(session, [step.target, ...session.tape.map((x) => x.target)]);
+    const key = checkKey(step, step.target && /^e\d+$/.test(step.target) ? names.get(step.target) ?? step.target : step.target, url);
+    const r = marks.ran(key, ok, () => {
+      const sentence = stepWords(step.do, step.target, step.value, names);
+      const dash = line.indexOf(' — ');
+      const why = dash >= 0 ? line.slice(dash + 3).replace(/\s*\(\d+ms\)\s*$/, '') : 'the check did not hold';
+      return { step: { ...step }, sentence, failed: failedWords(step.do, step.target, step.value, names), expected: expectedWords(sentence),
+        actual: why.replace(/\b(e\d+)\b/g, (ref) => names.get(ref) ?? 'an element'), url, title: '', steps: session.tape.map((x) => stepWords(x.do, x.target, x.value, names)) };
+    });
+    if (r) checked.push({ ...r, at: offset < 0 ? -1 : offset + i, again: AGAIN.test(step.do) });
+  } : undefined;
+  return { marks, checked, onChecked };
+}
+/** A failure screenshot (jpeg, masked) in artifacts/, named by lane; also kept for the run view. Returns its file. */
+async function failureShot(session: Session, lane: Lane): Promise<string | undefined> {
+  if (!session.cfg.artifacts.screenshots || !session.page) return undefined;
+  const f = path.join(FLOW_DIR(), 'artifacts', lane.key ? `fail-${lane.key}-${Date.now()}.jpg` : `fail-${Date.now()}.jpg`);
+  await fs.mkdir(path.dirname(f), { recursive: true });
+  const { mask, maskColor } = await session.screenshotMask();
+  const buf = await session.page.screenshot({ path: f, type: 'jpeg', quality: 60, mask, maskColor });
+  failShots.set(session, buf.toString('base64'));
+  await pruneScreenshots(session.cfg.artifacts.maxScreenshots).catch(() => {});
+  return f;
+}
+/** What a script run's operations get from this call: its checks registered, and a screenshot at its first failed check. */
+function scriptHooks(session: Session, lane: Lane) {
+  const reg = checkRegister(session, -1);
+  let shot: string | undefined; let tried = false;
+  const afterCheck = async () => {
+    if (tried) return;
+    tried = true;
+    shot = await failureShot(session, lane).catch(() => undefined);
+    const last = [...reg.checked].reverse().find((r) => !r.ok);
+    const c = last ? reg.marks?.checks.get(last.id) : undefined;
+    if (c && shot) c.shot = shot;
+  };
+  return { reg, hooks: { onRecorded: (r: any) => session.tape.push(r), onChecked: reg.onChecked, afterCheck } satisfies RunHooks, shot: () => shot };
+}
+type ScriptCall = ReturnType<typeof scriptHooks>;
+
 /** The names of the refs among these targets, as the agent was shown them ("button "Save""): for the review's words. */
 function namesFor(session: Session, targets: Array<string | undefined>): Map<string, string> {
   const m = new Map<string, string>();
@@ -386,31 +449,58 @@ function findingSteps(obs: Observer, id: string): string[] {
  * kept in .fastqa/review/<session>.json, redacted (for a client that shows MCP Apps only): that process marks there, and the session's own process
  * takes those marks in before it reads or writes them, and says them in its next result.
  */
-interface ReviewSource { m: Marks; qa: FindingItem[]; sessionId: string; runId: string; red: (s: string) => string; ctx: ReportContext; url: string; scope?: ScopeItem[]; findingSteps: (id: string) => string[]; known: (id: string) => boolean; save: () => void }
+/** save: why the review file could not be written ('' when written); owner: this process holds the session (its marks stand in memory either way) */
+interface ReviewSource { m: Marks; qa: FindingItem[]; sessionId: string; runId: string; red: (s: string) => string; ctx: ReportContext; url: string; scope?: ScopeItem[]; findingSteps: (id: string) => string[]; known: (id: string) => boolean; save: () => string; owner: boolean }
 type KeptReview = ReturnType<Marks['dump']> & { schemaVersion: 1; sessionId: string; runId: string; findings?: FindingItem[]; findingSteps?: Record<string, string[]>; url?: string; scope?: ScopeItem[]; browser?: string; failedRequests?: number; consoleErrors?: number };
 const reviewFile = (sessionId: string) => path.join(FLOW_DIR(), 'review', `${safe(sessionId)}.json`);
 /** Sessions of a client that shows MCP Apps: only their review is kept on disk (a terminal client's panel-less session writes nothing). */
 const panelSessions = new WeakSet<Session>();
-function keepFile(file: string, data: unknown): void {
-  try { mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify(data)); renameSync(tmp, file); } catch { /* not kept on disk: the review stays in memory */ }
+/** Writes the file whole (a temp file, then a rename). Returns why it could not, or '' when it is written. */
+function keepFile(file: string, data: unknown): string {
+  try { mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify(data)); renameSync(tmp, file); return ''; }
+  catch (e) { return (e as NodeJS.ErrnoException)?.code ?? 'not written'; }
+}
+/**
+ * A review file is changed by one process at a time (FQA-218): a lock file next to it (taken with an exclusive create,
+ * a stale one older than LOCK_STALE_MS taken over), then the file read again, this process's changes put over it, and
+ * written. Two processes that mark different checks at once both keep their mark. Returns why it failed, or ''.
+ */
+const LOCK_WAIT_MS = 2_000; const LOCK_STALE_MS = 10_000;
+function underLock(file: string, fn: () => string): string {
+  const lock = `${file}.lock`; const end = Date.now() + LOCK_WAIT_MS;
+  try { mkdirSync(path.dirname(file), { recursive: true }); } catch (e) { return (e as NodeJS.ErrnoException)?.code ?? 'no folder'; }
+  for (;;) {
+    try { closeSync(openSync(lock, 'wx')); break; } catch (e) {
+      const code = (e as NodeJS.ErrnoException)?.code;
+      if (code !== 'EEXIST') return code ?? 'no lock';
+      try { if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) { rmSync(lock, { force: true }); continue; } } catch { continue; }
+      if (Date.now() >= end) return 'the review file is held by another process';
+      const until = Date.now() + 15; while (Date.now() < until) { /* a short wait: a lock is held for one write */ }
+    }
+  }
+  try { return fn(); } finally { try { rmSync(lock, { force: true }); } catch { /* left: taken over once stale */ } }
 }
 function loadReview(sessionId: string): KeptReview | undefined {
   try { const j = JSON.parse(readFileSync(reviewFile(sessionId), 'utf8')) as KeptReview; return j?.schemaVersion === 1 && j.sessionId === sessionId ? j : undefined; } catch { return undefined; }
 }
 /** The marks another process kept for this session, taken in. */
 function adoptKept(obs: Observer, m: Marks): void { const k = loadReview(obs.sessionId); if (k) m.adoptMarks(k.marks ?? {}); }
-function saveReview(obs: Observer, m: Marks, session?: Session): void {
-  if (!session || !panelSessions.has(session)) return;
+function saveReview(obs: Observer, m: Marks, session?: Session): string {
+  if (!session || !panelSessions.has(session)) return '';
+  const file = reviewFile(obs.sessionId);
+  return underLock(file, () => {
   adoptKept(obs, m);
   const ctx = reportContext(obs, m); const qa = QA_ITEMS(obs);
-  keepFile(reviewFile(obs.sessionId), obs.redactor.deep({ schemaVersion: 1, sessionId: obs.sessionId, runId: obs.runId, ...m.dump(), findings: qa, findingSteps: Object.fromEntries(qa.map((f) => [f.id, findingSteps(obs, f.id)])), url: session?.page?.url() ?? '', ...(session?.plan ? { scope: session.plan.scope() } : {}), browser: ctx.browser, failedRequests: ctx.failedRequests, consoleErrors: ctx.consoleErrors }));
-  m.markSynced();
+  const why = keepFile(file, obs.redactor.deep({ schemaVersion: 1, sessionId: obs.sessionId, runId: obs.runId, ...m.dump(), findings: qa, findingSteps: Object.fromEntries(qa.map((f) => [f.id, findingSteps(obs, f.id)])), url: session?.page?.url() ?? '', ...(session?.plan ? { scope: session.plan.scope() } : {}), browser: ctx.browser, failedRequests: ctx.failedRequests, consoleErrors: ctx.consoleErrors }));
+  if (!why) m.markSynced();
+  return why;
+  });
 }
 function heldSource(obs: Observer, session: Session): ReviewSource {
   const m = marksOf(obs);
   adoptKept(obs, m);
   return { m, qa: QA_ITEMS(obs), sessionId: obs.sessionId, runId: obs.runId, red: (s) => obs.redactor.text(s), ctx: reportContext(obs, m), url: session.page?.url() ?? '', scope: obs === session.obs ? session.plan?.scope() : undefined,
-    findingSteps: (id) => findingSteps(obs, id), known: (id) => obs.quality.findings.some((f) => f.id === id), save: () => saveReview(obs, m, session) };
+    findingSteps: (id) => findingSteps(obs, id), known: (id) => obs.quality.findings.some((f) => f.id === id), save: () => saveReview(obs, m, session), owner: true };
 }
 function keptSource(sessionId: string): ReviewSource | undefined {
   const k = loadReview(sessionId);
@@ -418,7 +508,16 @@ function keptSource(sessionId: string): ReviewSource | undefined {
   const m = Marks.from(k);
   return { m, qa: k.findings ?? [], sessionId, runId: k.runId, red: (s) => redactor.text(s), url: k.url ?? '', scope: k.scope, findingSteps: (id) => k.findingSteps?.[id] ?? [],
     ctx: { browser: k.browser ?? 'Chromium', viewport: m.viewport ?? 'unknown', when: nowWords(), fastqa: VERSION, session: sessionId, failedRequests: k.failedRequests ?? 0, consoleErrors: k.consoleErrors ?? 0 },
-    known: (id) => (k.findings ?? []).some((f) => f.id === id), save: () => { keepFile(reviewFile(sessionId), { ...k, marks: Object.fromEntries(m.marks) }); m.markSynced(); } };
+    known: (id) => (k.findings ?? []).some((f) => f.id === id), owner: false,
+    // only what this call changed goes over the file as it is now: another process's mark made meanwhile stays
+    save: () => underLock(reviewFile(sessionId), () => {
+      const now = loadReview(sessionId) ?? k;
+      const marks: Record<string, unknown> = { ...(now.marks ?? {}) };
+      for (const id of m.changed) { const x = m.marks.get(id); if (x) marks[id] = x; else delete marks[id]; }
+      const why = keepFile(reviewFile(sessionId), { ...now, marks });
+      if (!why) m.markSynced();
+      return why;
+    }) };
 }
 
 /**
@@ -430,9 +529,12 @@ async function reviewCall(a: { mark?: unknown; view?: string; ask?: boolean; rep
   const { m, qa, known, red, scope } = src;
   if (a.mark !== undefined) {
     const list = (Array.isArray(a.mark) ? a.mark : [a.mark]).slice(0, 50) as Array<{ id?: unknown; as?: unknown; note?: unknown } | undefined>;
-    const lines = list.map((x) => m.mark(String(x?.id ?? ''), x?.as as MarkAs | 'none', typeof x?.note === 'string' ? x.note : undefined, known).line);
+    const results = list.map((x) => m.mark(String(x?.id ?? ''), x?.as as MarkAs | 'none', typeof x?.note === 'string' ? x.note : undefined, known, 'call'));
     const id = String(list[list.length - 1]?.id ?? '');
-    src.save();
+    const why = results.some((x) => x.ok) ? src.save() : '';
+    // a process that does not hold the session keeps nothing in memory: a mark it could not write is not made at all
+    const lines = why && !src.owner ? [`Nothing was marked: the review file of session ${src.sessionId} could not be written (${why}).`]
+      : [...results.map((x) => x.line), ...(why ? [`↳ kept in this session; the review file other server processes read could not be written (${why})`] : [])];
     const r = text(session, red(lines.join('\n')));
     const mk = m.marks.get(id);
     viewData.set(r, { marked: { id, ...(mk ? { mark: mk } : {}) } });
@@ -464,9 +566,10 @@ async function reviewCall(a: { mark?: unknown; view?: string; ask?: boolean; rep
       const got = marksFromForm(reply, ids);
       if (got.declined) said.push('The person did not answer the form: nothing was marked.');
       else {
-        for (const x of got.marks) m.mark(x.id, x.as, x.note, known);
-        src.save();
-        said.push(got.marks.length ? `The person marked ${got.marks.length} in the form.` : 'The person skipped every failure in the form: nothing was marked.');
+        for (const x of got.marks) m.mark(x.id, x.as, x.note, known, 'form');
+        const why = got.marks.length ? src.save() : '';
+        if (why && !src.owner) said.push(`The person answered the form, but nothing was marked: the review file of session ${src.sessionId} could not be written (${why}).`);
+        else said.push((got.marks.length ? `The person marked ${got.marks.length} in the form.` : 'The person skipped every failure in the form: nothing was marked.') + (why ? ` (kept in this session; the review file could not be written: ${why})` : ''));
       }
       const notAsked = items().filter((i) => !i.mark && !ids.includes(i.id)).length;
       if (notAsked) said.push(`${notAsked} more were not in the form (it holds ${FORM_MAX}): ask again for them.`);
@@ -690,18 +793,45 @@ const StepSchema = z.object({
  * (PASSED/FAILED script in …); a paused one says where it waits and how to go on, cancel or read what happened. A check
  * that failed is never a pass, also when the script caught it and went on.
  */
-function scriptText(session: Session, lane: Lane, s: ScriptResult, plan_item?: number): Result {
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
+/** "3 actions, 1 read, 2 checks passed, 1 failed, 1 not evaluated" */
+const countWords = (x: { actions: number; reads: number; checks: { passed: number; failed: number; notEvaluated?: number } }) =>
+  `${plural(x.actions, 'action')}, ${plural(x.reads, 'read')}, ${plural(x.checks.passed, 'check')} passed${x.checks.failed ? `, ${x.checks.failed} failed` : ''}${x.checks.notEvaluated ? `, ${x.checks.notEvaluated} not evaluated` : ''}`;
+/** "1 failed check and 1 check not evaluated" */
+const badWords = (c: { failed: number; notEvaluated?: number }) => [c.failed ? plural(c.failed, 'failed check') : '', c.notEvaluated ? `${plural(c.notEvaluated, 'check')} not evaluated` : ''].filter(Boolean).join(' and ');
+/**
+ * The result of one segment of a script run (script.ts). A fresh script that ends in one call reads as before
+ * (PASSED/FAILED script in …). The verdict is the run's (FQA-216): a check that failed or could not be evaluated in any
+ * segment is never a pass, also when the script caught it; a paused run has no verdict yet and says what failed so far.
+ */
+function scriptText(session: Session, lane: Lane, s: ScriptResult, plan_item?: number, call?: ScriptCall): Result {
   const notes = s.notes.map((n) => `↳ ${n}`);
-  if (s.cancelled) return text(session, `CANCELLED script ${s.run} after ${s.ms}ms: ${s.actions} action${s.actions === 1 ? '' : 's'} ran (cancelling does not undo them)${tag(lane)}${notes.length ? `\n${notes.join('\n')}` : ''}`);
-  const q = qualityOf(session.obs, s.requestsBefore, s.checks, sessionClock(session), !s.ok || s.checks.failed > 0);
-  const counts = `${s.actions} action${s.actions === 1 ? '' : 's'}, ${s.reads} read${s.reads === 1 ? '' : 's'}, ${s.checks.passed} check${s.checks.passed === 1 ? '' : 's'} passed${s.checks.failed ? `, ${s.checks.failed} failed` : ''}`;
+  const T = s.total;
+  const many = T.segments > 1;
+  if (s.cancelled) return text(session, `CANCELLED script ${s.run} after ${s.ms}ms: ${plural(s.actions, 'action')} ran (cancelling does not undo them)${many ? ` · the run in all: ${countWords(T)}` : ''}${tag(lane)}${notes.length ? `\n${notes.join('\n')}` : ''}`);
+  const bad = T.checks.failed + T.checks.notEvaluated;
+  const passed = s.state === 'completed' && bad === 0;
+  const q = qualityOf(session.obs, s.requestsBefore, s.checks, sessionClock(session), !s.ok || bad > 0);
+  // a run of one segment reads as a script always did; a resumed run's verdict counts the run, this segment apart
+  const counts = many ? `${countWords(T)} over ${T.segments} segments (this one: ${countWords(s)})` : countWords(s);
   const resumed = s.journal.from > 1 ? ` ${s.run}` : '';
   const head = s.state === 'paused' && s.checkpoint
-    ? `PAUSED script ${s.run} at ${s.checkpoint.id}${s.checkpoint.label ? ` ${JSON.stringify(s.checkpoint.label)}` : ''} after ${s.ms}ms: ${counts}`
-    : s.ok && !s.checks.failed ? `PASSED script${resumed} in ${s.ms}ms: ${counts}`
-    : s.ok ? `FAILED script${resumed} in ${s.ms}ms: ${counts} (the script caught the failed check${s.checks.failed === 1 ? '' : 's'} and went on)`
+    ? `PAUSED script ${s.run} at ${s.checkpoint.id}${s.checkpoint.label ? ` ${JSON.stringify(s.checkpoint.label)}` : ''} after ${s.ms}ms: ${countWords(s)}`
+    : passed ? `PASSED script${resumed} in ${s.ms}ms: ${counts}`
+    : s.ok ? `FAILED script${resumed} in ${s.ms}ms: ${counts} (the script caught ${badWords(T.checks)} and went on)`
     : `FAILED script${resumed} after ${s.ms}ms: ${counts}`;
+  // the failed checks of this segment: their ids and counts (the same register as a batch's), and the screenshot
+  const seen = new Map<string, CheckRun>();
+  for (const r of call?.reg.checked ?? []) seen.set(r.id, r);
+  const checkLines = call?.reg.marks ? [...seen.values()].filter((r) => !r.ok || (r.fails > 0)).map((r) => call.reg.marks!.runLine(r)) : [];
+  if (call?.reg.checked.length) callChecks.set(session, [...seen.values()].map((r) => ({ id: r.id, at: -1, ok: r.ok, runs: r.runs, fails: r.fails, again: AGAIN.test(call.reg.marks?.checks.get(r.id)?.step.do ?? '') })));
+  if (call?.reg.checked.some((r) => !r.ok)) { const v = session.page?.viewportSize(); if (v && call.reg.marks) call.reg.marks.viewport = `${v.width}×${v.height}`; }
+  const shot = call?.shot();
   const body = [
+    ...(s.state === 'paused' && bad ? [`↳ the run has ${badWords(T.checks)} so far: it does not pass, whatever follows`] : []),
+    ...(many && s.state === 'paused' ? [`↳ the run so far: ${countWords(T)}`] : []),
+    ...checkLines,
+    ...(shot ? [`screenshot saved: ${shot}`] : []),
     ...(s.checkpoint?.reason ? [`↳ paused: ${s.checkpoint.reason}`] : []),
     ...(s.checkpoint?.data ? [`checkpoint data: ${s.checkpoint.data}`] : []),
     ...(s.error ? [`✗ ${s.error.replace(/^✗ /, '')}`] : []),
@@ -715,8 +845,10 @@ function scriptText(session: Session, lane: Lane, s: ScriptResult, plan_item?: n
     ...(s.state === 'paused' && s.checkpoint?.ask ? [`↳ the script asks the person: ${JSON.stringify(s.checkpoint.ask.message)}${s.checkpoint.ask.choices ? ` (${s.checkpoint.ask.choices.map((c) => JSON.stringify(c)).join(' / ')})` : ''}: this client cannot show them the question; ask them, then act {run: {op: "resume", id: "${s.run}", value: <their answer, or null if they decline>}} · stop: {op: "cancel"}`] : []),
     ...(s.state === 'paused' && !s.checkpoint?.ask ? [`↳ go on: act {run: {op: "resume", id: "${s.run}"}} (value: what qa.checkpoint returns) · stop: {op: "cancel"} · what happened: evidence {view: "run", run: "${s.run}"} · the lane can be read and acted on meanwhile`] : []),
   ];
-  const planned = plan_item === undefined ? '' : session.plan ? session.plan.note(plan_item, s.ok && !s.checks.failed, s.checks.passed + s.checks.failed > 0) : noPlan(plan_item);
-  const sc = { kind: 'script', run: s.run, state: s.state, ok: s.ok && !s.checks.failed, actions: s.actions, reads: s.reads, assertions: s.checks, ...(s.checkpoint ? { checkpoint: s.checkpoint } : {}), ...(s.returned !== undefined ? { returned: s.returned } : {}), ...(q ? { quality: q.block, policy: q.policy } : {}) };
+  // the plan item the run tests (given at its start or a resume): a verdict only when the run has ended
+  const item = plan_item ?? s.planItem;
+  const planned = item === undefined || s.state === 'paused' ? '' : session.plan ? session.plan.note(item, s.ok || T.checks.failed > 0, T.checks.passed + T.checks.failed + T.checks.notEvaluated > 0, bad > 0 || !s.ok) : noPlan(item);
+  const sc = { kind: 'script', run: s.run, state: s.state, ok: passed, actions: T.actions, reads: T.reads, assertions: T.checks, ...(many ? { segments: T.segments, segment: { actions: s.actions, reads: s.reads, assertions: s.checks } } : {}), ...(s.checkpoint ? { checkpoint: s.checkpoint } : {}), ...(s.returned !== undefined ? { returned: s.returned } : {}), ...(q ? { quality: q.block, policy: q.policy } : {}) };
   return text(session, `${head}${tag(lane)}\n${body.join('\n')}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}${planned ? `\n${planned}` : ''}`, sc);
 }
 
@@ -751,11 +883,12 @@ server.registerTool('act', {
         checkpoint: z.string().max(20).optional(),
         value: z.unknown().optional(),
         command: z.string().max(64).optional(),
-      }).optional().describe('a script run ("R-1"): resume it at its checkpoint (value: what qa.checkpoint returns; command: an id that makes a repeat harmless), pause it at its next operation, or cancel it'),
+        session: z.string().max(24).optional(),
+      }).optional().describe('a script run ("R-1"): resume it at its checkpoint (value: what qa.checkpoint returns; command: an id that makes a repeat harmless; session: the session it was started in, refused if it is not here), pause it at its next operation, or cancel it'),
       recheck: z.string().max(12).optional().describe('a failed check\'s id ("C-1"): run that check again, alone, on its page as it is now; it counts toward how often it failed'),
       lane: LANE,
     }),
-}, tool(async ({ steps: given, snapshot = 'diff', strict, scope, keep_going, plan_item, resume, script, run, recheck }: { script?: string; steps?: z.infer<typeof StepSchema>[]; snapshot?: 'diff' | 'full' | 'none'; strict?: boolean; scope?: string; keep_going?: boolean; plan_item?: number; resume?: string; run?: { op: 'resume' | 'pause' | 'cancel'; id: string; checkpoint?: string; value?: unknown; command?: string }; recheck?: string; lane?: string }, lane) => {
+}, tool(async ({ steps: given, snapshot = 'diff', strict, scope, keep_going, plan_item, resume, script, run, recheck }: { script?: string; steps?: z.infer<typeof StepSchema>[]; snapshot?: 'diff' | 'full' | 'none'; strict?: boolean; scope?: string; keep_going?: boolean; plan_item?: number; resume?: string; run?: { op: 'resume' | 'pause' | 'cancel'; id: string; checkpoint?: string; value?: unknown; command?: string; session?: string }; recheck?: string; lane?: string }, lane) => {
   const session = lane.session;
   const actx = askCtx.get(session);
   // what the run view shows of this call only (actView): a control call of a run leaves them as they are
@@ -763,15 +896,17 @@ server.registerTool('act', {
   // a script that asks the person (qa.ask): a client that can ask during the call answers now; a 2026-07-28 client asks
   // when this call has ended and sends it again with the answer (below); a client that cannot ask gets the question
   // in the result, for the agent to put to the person
+  // this call's register of a script's checks (and its failure screenshot): every segment it runs counts in it
+  const sh = scriptHooks(session, lane);
   const asking = async (s: ScriptResult | string): Promise<Result> => {
     for (let n = 0; typeof s !== 'string' && s.state === 'paused' && s.checkpoint?.ask && actx?.form && n < 20; n++) {
       const qn = s.checkpoint.ask;
       if (actx.modern) return askLater('run', lane.key, s.run, qn) as never;
       if (!actx.elicit) break;
       const a = answerOf(await actx.elicit(formOf(qn)).catch(() => undefined), qn);
-      s = await resumeRun(session, s.run, { scope, onRecorded: (x) => session.tape.push(x), checkpoint: s.checkpoint.id, value: a.action === 'accept' ? a.answer : null });
+      s = await resumeRun(session, s.run, { scope, ...sh.hooks, checkpoint: s.checkpoint.id, value: a.action === 'accept' ? a.answer : null });
     }
-    return typeof s === 'string' ? text(session, s) : scriptText(session, lane, s, plan_item);
+    return typeof s === 'string' ? text(session, s) : scriptText(session, lane, s, plan_item, sh);
   };
   // the same call sent again with the person's answer (2026-07-28 multi-round-trip): it goes on with what asked, once,
   // and never runs the script or the steps it carries a second time
@@ -783,16 +918,16 @@ server.registerTool('act', {
     if (!session.page) return text(session, 'No page open. Call open first.');
     session.pendingEntries = []; session.justSaved = [];
     const a = answerOf(back.reply, w.question);
-    return asking(await resumeRun(session, back.what, { scope, onRecorded: (x) => session.tape.push(x), checkpoint: w.checkpoint, value: a.action === 'accept' ? a.answer : null }));
+    return asking(await resumeRun(session, back.what, { scope, ...sh.hooks, checkpoint: w.checkpoint, value: a.action === 'accept' ? a.answer : null }));
   }
   // a script run's controls: cancel and pause are control calls (they do not wait for the lane), resume runs its next segment
   if (run) {
     if (script !== undefined || given || resume !== undefined) return text(session, 'run goes alone: no script, steps or resume with it. Nothing ran.');
-    if (run.op === 'cancel') return text(session, await cancelRun(session, run.id));
-    if (run.op === 'pause') return text(session, pauseRun(session, run.id));
-    if (!session.page) return text(session, 'No page open. Call open first.');
+    if (run.op === 'cancel') return text(session, await cancelRun(session, run.id, run.session));
+    if (run.op === 'pause') return text(session, pauseRun(session, run.id, run.session));
+    if (!session.page && run.session === undefined) return text(session, 'No page open. Call open first.');
     session.pendingEntries = []; session.justSaved = [];
-    const r = await resumeRun(session, run.id, { scope, onRecorded: (x) => session.tape.push(x), checkpoint: run.checkpoint, value: run.value, command: run.command });
+    const r = await resumeRun(session, run.id, { scope, ...sh.hooks, checkpoint: run.checkpoint, value: run.value, command: run.command, session: run.session, planItem: plan_item });
     return asking(r);
   }
   if (!session.page) return text(session, 'No page open. Call open first.');
@@ -804,7 +939,9 @@ server.registerTool('act', {
     if (script !== undefined || given || resume !== undefined) return text(session, 'recheck goes alone: no steps, script or resume with it. Nothing ran.');
     rechecked = session.obs ? marksOf(session.obs).checks.get(recheck) : undefined;
     if (!rechecked) return text(session, `No failed check ${recheck} in this session. Nothing ran.`);
-    if (pagePath(session.page.url()) !== pagePath(rechecked.url)) return text(session, `${recheck} failed on ${session.redactor.pageUrl(rechecked.url)}; the page is now ${session.redactor.pageUrl(session.page.url())}: run the steps that lead there, then recheck. Nothing ran.`);
+    // the same page, record and route (checkPlace), not only the same path: on ?id=102 a check that failed on ?id=101
+    // would say nothing of that failure (FQA-219)
+    if (checkPlace(session.page.url()) !== checkPlace(rechecked.url)) return text(session, `${recheck} failed on ${session.redactor.pageUrl(rechecked.url)}; the page is now ${session.redactor.pageUrl(session.page.url())}: run the steps that lead there, then recheck. Nothing ran.`);
   }
   // a script: the agent's own code, in a sandbox, every action through the runner (script.ts)
   if (script !== undefined) {
@@ -815,7 +952,7 @@ server.registerTool('act', {
     const live = liveRun(session);
     if (live) return text(session, `Run ${live.id} is ${live.state}${live.checkpoint ? ` at ${live.checkpoint}` : ''}: go on with act {run: {op: "resume", id: "${live.id}"}} or end it with {op: "cancel"} before a new script. Nothing ran.`);
     session.held = undefined;
-    const s = await runScript(session, script, { scope, onRecorded: (r) => session.tape.push(r) });
+    const s = await runScript(session, script, { scope, ...sh.hooks, planItem: plan_item });
     return asking(s);
   }
   // resume: the steps a pause (or a failed step) left, once. Taken before anything runs, so that a request sent again
@@ -846,23 +983,7 @@ server.registerTool('act', {
   // what ran before the question, in the first round of this call: given first, numbered as one batch
   const done = earlier?.steps ?? 0;
   // each check that ends is counted (marks.ts): a failure gets its id, a check that has one says how often it failed
-  const marks = session.obs ? marksOf(session.obs) : undefined;
-  const checked: Array<CheckRun & { at: number; again: boolean }> = [];
-  const onChecked = marks ? (step: Step, ok: boolean, line: string, i: number) => {
-    const page = session.page;
-    if (!page || page.isClosed()) return;
-    const url = page.url();
-    const names = namesFor(session, [step.target, ...session.tape.map((x) => x.target)]);
-    const key = checkKey(step, step.target && /^e\d+$/.test(step.target) ? names.get(step.target) ?? step.target : step.target, url);
-    const r = marks.ran(key, ok, () => {
-      const sentence = stepWords(step.do, step.target, step.value, names);
-      const dash = line.indexOf(' — ');
-      const why = dash >= 0 ? line.slice(dash + 3).replace(/\s*\(\d+ms\)\s*$/, '') : 'the check did not hold';
-      return { step: { ...step }, sentence, failed: failedWords(step.do, step.target, step.value, names), expected: expectedWords(sentence),
-        actual: why.replace(/\b(e\d+)\b/g, (ref) => names.get(ref) ?? 'an element'), url, title: '', steps: session.tape.map((x) => stepWords(x.do, x.target, x.value, names)) };
-    });
-    if (r) checked.push({ ...r, at: done + i, again: AGAIN.test(step.do) });
-  } : undefined;
+  const { marks, checked, onChecked } = checkRegister(session, done);
   const b = await runBatch(session, steps, { kind: 'act', scope, strict, keepGoing: keep_going, finalSettleMs: 1500, facts: true, onRecorded: (r) => session.tape.push(r), onChecked, ask });
   // the client asks the person when this call has ended: the ask step and the steps after it wait for the call sent again
   if (b.asked?.later && b.rest?.length) {
@@ -898,7 +1019,7 @@ server.registerTool('act', {
   if (marks && checked.length) {
     for (const r of checked) {
       const c = marks.checks.get(r.id);
-      if (c && !r.ok && pagePath(c.url) === pagePath(snap.url) && snap.title) c.title = snap.title;
+      if (c && !r.ok && checkPlace(c.url) === checkPlace(snap.url) && snap.title) c.title = snap.title;
       shown.push(marks.runLine(r));
     }
     if (checked.some((r) => !r.ok)) { const v = session.page.viewportSize(); if (v) marks.viewport = `${v.width}×${v.height}`; }
@@ -949,21 +1070,15 @@ server.registerTool('act', {
   let tail = '';
   let shot = '';
   if (failed) {
-    if (session.cfg.artifacts.screenshots) {
-      try {
-        // a lane's name keeps its screenshots apart from those of lanes failing at the same moment
-        const f = path.join(FLOW_DIR(), 'artifacts', lane.key ? `fail-${lane.key}-${Date.now()}.jpg` : `fail-${Date.now()}.jpg`);
-        await fs.mkdir(path.dirname(f), { recursive: true });
-        const { mask, maskColor } = await session.screenshotMask();
-        const buf = await session.page.screenshot({ path: f, type: 'jpeg', quality: 60, mask, maskColor });
+    try {
+      // a lane's name keeps its screenshots apart from those of lanes failing at the same moment; the same picture goes
+      // to the run view (never in the text the agent reads) and the file to the bug reports of the checks that failed here
+      const f = await failureShot(session, lane);
+      if (f) {
         shot = `\nscreenshot saved: ${f}`;
-        // the same picture for the run view (a client that shows MCP Apps; never in the text the agent reads), and the
-        // file for the bug reports of the checks that failed here
-        failShots.set(session, buf.toString('base64'));
         for (const r of checked) { const c = !r.ok ? marks?.checks.get(r.id) : undefined; if (c) c.shot = f; }
-        await pruneScreenshots(session.cfg.artifacts.maxScreenshots).catch(() => {});
-      } catch { /* ignore */ }
-    }
+      }
+    } catch { /* ignore */ }
   }
   if (stopped) {
     // the page after a failure, and the page asked for with "full": what is new, what is gone, and one line for the
@@ -1221,7 +1336,13 @@ server.registerTool('evidence', {
   const { view, report, session: sid, lane: _lane, mark: _mark, ask: _ask, ...rest } = a;
   const session = lane.session;
   // a script run's journal: what it kept, read without the browser (a control call, see tool())
-  if (view === 'run') return text(session, journalText(session, typeof a.run === 'string' ? a.run : undefined, typeof a.after === 'number' ? a.after : 0));
+  if (view === 'run') {
+    const said = journalText(session, typeof a.run === 'string' ? a.run : undefined, typeof a.after === 'number' ? a.after : 0, sid);
+    const r = text(session, said);
+    // a run of another process or session: the view stops following it and says so
+    if (/^Run \S+ of session \S+ is not here/.test(said)) viewData.set(r, { journal: { elsewhere: said } });
+    return r;
+  }
   // what the person decides about what failed, and the bug reports (marks.ts): what the session kept, no browser
   if (a.mark !== undefined || view === 'review' || (report && typeof a.finding === 'string' && /^C-\d+$/.test(a.finding))) {
     const obs = pickObserver(lane, sid);

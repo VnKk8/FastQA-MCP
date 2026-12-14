@@ -575,7 +575,7 @@ const PAGE = `<!doctype html>
 
   function follow(meta) {
     var fresh = !run || run.id !== meta.run;
-    run = { id: meta.run, state: meta.state || "", lane: meta.lane, ask: meta.ask, checkpoint: meta.checkpoint };
+    run = { id: meta.run, state: meta.state || "", lane: meta.lane, session: meta.session, ask: meta.ask, checkpoint: meta.checkpoint };
     if (fresh) { cursor = 0; lastSeq = 0; $("journal").textContent = ""; polls = 0; }
     $("who").textContent = "FastQA \\u00b7 script run " + run.id;
     $("runbox").hidden = false;
@@ -606,6 +606,9 @@ const PAGE = `<!doctype html>
   }
   function stop() { if (timer) { clearTimeout(timer); timer = null; } }
   function withLane(a) { if (run && run.lane) a.lane = run.lane; return a; }
+  // every call about the run names the session it was started in: a host that sends it to another server process, or
+  // a lane opened again since, gets a refusal instead of acting on another run of the same id
+  function ofRun(a) { withLane(a); if (run && run.session) { if (a.run && typeof a.run === "object") a.run.session = run.session; else a.session = run.session; } return a; }
 
   function poll() {
     stop();
@@ -614,12 +617,13 @@ const PAGE = `<!doctype html>
     if (!run || polls++ > 400) return;
     polling = true;
     var id = run.id;
-    send("tools/call", { name: "evidence", arguments: withLane({ view: "run", run: id, after: cursor }) }).then(function (r) {
+    send("tools/call", { name: "evidence", arguments: ofRun({ view: "run", run: id, after: cursor }) }).then(function (r) {
       polling = false;
       if (!run || run.id !== id) return;
       var j = (r && r._meta && r._meta[KEY] && r._meta[KEY].journal) || null;
+      if (j && j.elsewhere) { run.state = "elsewhere"; $("actions").hidden = true; $("askbox").hidden = true; $("note").textContent = "This run is not in the server process the host sent this view's call to (or its lane was opened again): ask the agent to go on with it."; return; }
       if (j) {
-        if (j.state) { run.state = j.state; if (!/^paused/.test(j.state)) run.ask = null; else wake(); head(run.state); buttons(); }
+        if (j.state) { run.state = j.state; var at = /^paused at (C-\\d+)/.exec(j.state); if (at) run.checkpoint = at[1]; if (!/^paused/.test(j.state)) run.ask = null; else wake(); head(run.state); buttons(); }
         var ol = $("journal");
         // each event once, in order, whatever reads overlapped
         (j.events || []).forEach(function (e) {
@@ -641,9 +645,10 @@ const PAGE = `<!doctype html>
     touched = true;
     $("resume").disabled = $("cancel").disabled = true;
     var asked = run.ask, id = run.id;
-    var a = withLane({ run: { op: op, id: id, command: "view-" + Math.random().toString(36).slice(2, 10) } });
+    var a = ofRun({ run: { op: op, id: id, command: "view-" + Math.random().toString(36).slice(2, 10) } });
     if (value !== undefined) a.run.value = value;
-    if (asked && op === "resume") a.run.checkpoint = run.checkpoint;
+    // the checkpoint the person saw: a resume meant for it never resumes a later one
+    if (op === "resume" && run.checkpoint) a.run.checkpoint = run.checkpoint;
     $("askbox").hidden = true;
     $("note").textContent = op === "resume" ? (asked ? "Sending your answer\\u2026" : "Resuming\\u2026") : "Cancelling\\u2026";
     send("tools/call", { name: "act", arguments: a }).then(function (r) {
