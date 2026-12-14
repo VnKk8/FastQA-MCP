@@ -215,10 +215,14 @@ for (const [era, modern] of [['2026-07-28', true], ['2025', false]]) {
   }
   check('two other processes marking different checks at once keep both marks', lost === 0, `${lost} of 10 rounds lost a mark`);
   // a review file that cannot be written: the process that could not keep the mark does not say it was made
-  try { execFileSync('attrib', ['+R', file]); } catch { chmodSync(file, 0o444); }
+  // (the file is replaced by a rename: on Windows a read-only file cannot be replaced, elsewhere a rename replaces it
+  // in a folder that can be written, so there the folder is made read-only and the lock file cannot be made)
+  const win = process.platform === 'win32'; const reviewDir = path.dirname(file);
+  if (win) execFileSync('attrib', ['+R', file]); else chmodSync(reviewDir, 0o555);
   t = textOf(await call(B.c, 'evidence', { session: sid, mark: { id: 'C-1', as: 'question' } }));
-  try { execFileSync('attrib', ['-R', file]); } catch { chmodSync(file, 0o644); }
-  has('a mark another process could not write is not said to be made', t, 'Nothing was marked', 'could not be written');
+  if (win) execFileSync('attrib', ['-R', file]); else chmodSync(reviewDir, 0o755);
+  if (!win && process.getuid?.() === 0) console.log('skip: a mark another process could not write (run as root, a read-only folder is still written)');
+  else has('a mark another process could not write is not said to be made', t, 'Nothing was marked', 'could not be written');
   await C.c.close();
   await call(A.c, 'close', {}); await A.c.close(); await B.c.close();
 }
