@@ -8,6 +8,18 @@ export const DEFAULT_LANE = '';
 export const INVALID_LANE = '\u0000invalid';
 /** How long a cancelled call that never reached its handler (the SDK still validating it) may keep its lane. */
 const ABANDON_MS = 1000;
+/**
+ * A control call of a script run: act {run: {op: "cancel" | "pause"}} and evidence {view: "run"}. It signals the run or
+ * reads its journal, never the browser, so it is handed over at once: queued behind the very run it controls, a cancel
+ * would wait for that run to end by itself (FQA-200). Its handler takes no turn of the lane and never its signal.
+ */
+export function isControlCall(message) {
+    const p = message?.params;
+    const a = p?.arguments;
+    if (!a || typeof a !== 'object')
+        return false;
+    return (p.name === 'act' && (a.run?.op === 'cancel' || a.run?.op === 'pause')) || (p.name === 'evidence' && a.view === 'run');
+}
 /** The queue a tools/call belongs to, decided from its raw arguments before any validation. */
 export function laneKey(message) {
     const lane = message?.params?.arguments?.lane;
@@ -80,6 +92,8 @@ export function inArrivalOrder(transport, maxWaiting = MAX_WAITING_CALLS, o = {}
             if (active.has(idKey(message.id)) || [...lanes.values()].some((l) => l.waiting.some((w) => idKey(w.message.id) === idKey(message.id)))) {
                 return refuse(message.id, 'A call with this request id is still running or waiting. Use a new id for every request.');
             }
+            if (isControlCall(message))
+                return deliver(message, extra);
             const key = laneKey(message);
             let lane = lanes.get(key);
             if (!lane) {

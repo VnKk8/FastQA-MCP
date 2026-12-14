@@ -7,6 +7,7 @@ import { INTERACTIVE, NAVIGATES } from './correlation/actions.js';
 import { framesStart, framesRead, framesLine } from './frames.js';
 import { PROBED, failed, deadClick, deadSubmit, formSent, silentFailures, stuckLoading, toldOf } from './quality/effects.js';
 import { mergeProbes, EMPTY_SRC } from './probe.js';
+import { refuseQuestion } from './ask.js';
 import { effectLine, eventText, tiedOf, FACT } from './facts.js';
 import { keptLine, emptied } from './kept.js';
 import { sentIdeas } from './forms.js';
@@ -149,6 +150,7 @@ export async function runBatch(session, steps, o) {
     const reads = [];
     let paused;
     let rest;
+    let asked;
     /** an action ran since the last settle (or none settled yet): the batch's final settle is needed */
     let unsettled = false;
     /** what was observed, as a key: when it is unchanged, judging the effects again would give the same result */
@@ -173,6 +175,36 @@ export async function runBatch(session, steps, o) {
                 lines.push(`${o.number ? `${String(i + 1).padStart(2)}. ` : ''}⏸ paused before step ${i + 2}/${steps.length}: ${rest.length} step${rest.length === 1 ? '' : 's'} wait (act {resume: "${batch.batchId}"} runs them; any other act or open drops them)`);
                 assertions.notRun = rest.filter((x) => x.do.startsWith('expect_')).length || undefined;
                 break;
+            }
+            // a question for the person (ask.ts): value is the question, target the choices ("yes|no"); never recorded for replay
+            if (step.do === 'ask') {
+                const choices = (step.target ?? '').split('|').map((c) => c.trim()).filter(Boolean);
+                const qn = { message: session.redactor.text(step.value ?? ''), ...(choices.length ? { choices } : {}) };
+                const no = refuseQuestion(qn);
+                const num = o.number ? `${String(i + 1).padStart(2)}. ` : '';
+                if (no) {
+                    ok = false;
+                    failedAt = i + 1;
+                    lines.push(`${num}✗ ask ${JSON.stringify(qn.message.slice(0, 120))} — ${no}`);
+                    facts[i] = [];
+                    rest = steps.slice(i + 1);
+                    break;
+                }
+                const got = o.ask ? await o.ask(qn) : undefined;
+                if (got === undefined || got === 'later') {
+                    // 'later': the call ends so that the client can ask; the ask step waits with the others and runs on the answer
+                    // 'later': the ask step itself waits (paused counts the steps before it); else the question went to the agent
+                    paused = got === 'later' ? i : i + 1;
+                    rest = steps.slice(paused);
+                    asked = { question: qn, later: got === 'later' };
+                    if (got === undefined)
+                        lines.push(`${num}⏸ asks the person before step ${i + 2}/${steps.length}: ${JSON.stringify(qn.message)}${choices.length ? ` (${choices.join(' / ')})` : ''}: this client cannot show them the question; ask them, then act {resume: "${batch.batchId}"} runs the ${rest.length} step${rest.length === 1 ? '' : 's'} after it`);
+                    assertions.notRun = rest.filter((x) => x.do.startsWith('expect_')).length || undefined;
+                    break;
+                }
+                lines.push(`${num}✓ ask ${JSON.stringify(qn.message)} — ${got.action === 'accept' ? `answered: ${JSON.stringify(got.answer ?? '')}` : got.action === 'decline' ? 'the person declined to answer' : 'the person did not answer'}`);
+                facts[i] = [];
+                continue;
             }
             const probed = PROBED.test(step.do) && !!session.page;
             const urlBefore = session.page?.url() ?? '';
@@ -277,8 +309,10 @@ export async function runBatch(session, steps, o) {
                     cancelled = true;
                 // FQA-22: only now is the step's result final. A step a guard failed is neither recorded for replay nor counted
                 // as a passed assertion.
-                if (step.do.startsWith('expect_') && !cancelled)
+                if (step.do.startsWith('expect_') && !cancelled) {
                     assertions[stepOk ? 'passed' : 'failed']++;
+                    o.onChecked?.(step, stepOk, lines[lines.length - 1] ?? '', i);
+                }
                 if (stepOk && r.recorded)
                     o.onRecorded?.(r.recorded);
                 // the window since the last drain is the wait itself (plus what the page still did after the step before it)
@@ -477,7 +511,7 @@ export async function runBatch(session, steps, o) {
             }),
         ];
     }
-    return { ok, lines, text, events: [earlier, ...events], failedAt, ms: Date.now() - t0, batchId: batch.batchId, steps: steps.length, assertions, requestsBefore, ...(cancelled ? { cancelled } : {}), ...(softFailed ? { softFailed } : {}), ...(ties.length ? { ties } : {}), ...(paused !== undefined ? { paused } : {}), ...(rest?.length ? { rest } : {}) };
+    return { ok, lines, text, events: [earlier, ...events], failedAt, ms: Date.now() - t0, batchId: batch.batchId, steps: steps.length, assertions, requestsBefore, ...(cancelled ? { cancelled } : {}), ...(softFailed ? { softFailed } : {}), ...(ties.length ? { ties } : {}), ...(paused !== undefined ? { paused } : {}), ...(rest?.length ? { rest } : {}), ...(asked ? { asked } : {}) };
 }
 /**
  * Whether a label the probe read is the name of a control in a listing (the page a form was sent from). The listing

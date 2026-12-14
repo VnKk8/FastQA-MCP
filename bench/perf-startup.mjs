@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import yaml from 'yaml';
 import { start } from './demo-server.mjs';
+import { RUNTIME } from './lib.mjs';
 
 const args = Object.fromEntries(process.argv.slice(2).map((a) => { const [k, v = 'true'] = a.replace(/^--/, '').split('='); return [k, v]; }));
 const SAMPLES = Number(args.samples || 10);
@@ -40,7 +41,7 @@ function fastqaDir() {
 
 async function sample(dist) {
   const t0 = performance.now();
-  const transport = new StdioClientTransport({ command: 'node', args: [dist], env: { ...process.env, FASTQA_DIR: fastqaDir() }, stderr: 'ignore' });
+  const transport = new StdioClientTransport({ command: RUNTIME.exe, args: RUNTIME.args(dist), env: { ...process.env, FASTQA_DIR: fastqaDir() }, stderr: 'ignore' });
   const c = new Client({ name: 'perf-startup', version: '0' });
   await c.connect(transport); // spawn + initialize
   const tInit = performance.now();

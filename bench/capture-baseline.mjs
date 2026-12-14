@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { start } from './demo-server.mjs';
-import { DIST } from './lib.mjs';
+import { DIST, RUNTIME } from './lib.mjs';
 
 // Paths below the data directory print with the platform's separator. The baseline was recorded on Windows,
 // so both sides of a comparison are brought to forward slashes.
@@ -26,7 +26,7 @@ export async function runContractScript(extraEnv = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'fq-cap-'));
   const env = { ...process.env, FASTQA_DIR: dir, FASTQA_VAR_password: 'secret123', ...extraEnv };
   const c = new Client({ name: 'capture', version: '0' });
-  await c.connect(new StdioClientTransport({ command: 'node', args: [DIST], env }));
+  await c.connect(new StdioClientTransport({ command: RUNTIME.exe, args: RUNTIME.args(DIST), env }));
   const norm = (s) => slashes(s.split(base).join('{{base}}').split(dir).join('<FASTQA_DIR>')).replace(/\d+ms/g, 'Nms').replace(/fail-\d+/g, 'fail-N')
     .replace(/\d{4}-\d\d-\d\dT[\d-]+Z/g, '<stamp>').replace(/legacy-shop-[\w-]+\.jpg/g, 'legacy-shop-N.jpg');
   const log = [];

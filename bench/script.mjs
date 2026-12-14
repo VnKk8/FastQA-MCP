@@ -71,7 +71,7 @@ check('Promise.all of three clicks: all ran, one at a time, in order', /^PASSED 
 
 // checks: a failed one says what it got; a passing one counts
 const ck = await s.call('act', { script: `await page.goto('/rec/2'); await expect(page.locator('#t')).toHaveText('20,00 €'); await expect(page.locator('#t')).toContainText('99', { timeout: 300 });` });
-check('a failed check fails the script and says what the page held', /FAILED script after \d+ms: 1 action, 0 reads, 1 check passed, 1 failed/.test(ck) && /toContainText\("99"\) failed: got "20,00 €"/.test(ck), ck);
+check('a failed check fails the script and says what the page held', /FAILED script after \d+ms: 1 action, 0 reads, 1 check passed, 1 failed/.test(ck) && /toContainText\("99"\) failed: .*"20,00 €"/.test(ck), ck);
 has('…and the QA line counts the assertions', ck, '1 of 2 assertions failed');
 
 // bounds and refusals

@@ -153,10 +153,25 @@ export function launchHint(st: InstallState, now: number): string {
 }
 
 const require = createRequire(import.meta.url);
-/** Playwright's own installer, run by the Node that runs this server: no shell, no npx, nothing looked up on the PATH. */
-export function installCommand(): { file: string; args: string[] } {
-  return { file: process.execPath, args: [path.join(path.dirname(require.resolve('playwright/package.json')), 'cli.js'), 'install', 'chromium'] };
+/**
+ * Playwright's own installer, run by the runtime that runs this server: no shell, no npx. One exception (FQA-203): on
+ * Bun, Playwright's download fails (seen with Bun 1.4.5 on Windows: the download stream is reset), so a Node found on the
+ * PATH runs the installer, and stderr says so once. Without a Node, Bun runs it; when that fails, the installed Chrome
+ * or Edge is used, as when any download fails.
+ */
+export function installCommand(env: NodeJS.ProcessEnv = process.env, exists: (f: string) => boolean = existsSync): { file: string; args: string[]; via?: string } {
+  const args = [path.join(path.dirname(require.resolve('playwright/package.json')), 'cli.js'), 'install', 'chromium'];
+  if ((process.versions as Record<string, string | undefined>).bun) {
+    const exe = process.platform === 'win32' ? 'node.exe' : 'node';
+    for (const dir of (env.PATH ?? env.Path ?? '').split(path.delimiter)) {
+      if (!dir) continue;
+      const file = path.join(dir, exe);
+      if (exists(file)) return { file, args, via: 'node' };
+    }
+  }
+  return { file: process.execPath, args };
 }
+let saidVia = false;
 
 /**
  * Runs the installer as a child that lives as long as this server. Its output goes into a pipe and never to the
@@ -168,7 +183,8 @@ export function installCommand(): { file: string; args: string[] } {
  * the whole download (seen). With pipes and windowsHide the child has a console without a window.
  */
 function runInstaller(): Promise<{ code: number; tail: string }> {
-  const { file, args } = installCommand();
+  const { file, args, via } = installCommand();
+  if (via && !saidVia) { saidVia = true; console.error(`fastqa: on Bun, Playwright's browser download runs with Node (${file}): Playwright's installer does not run on Bun here. The server stays on Bun.`); }
   return new Promise((resolve, reject) => {
     const child = spawn(file, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let tail = '';

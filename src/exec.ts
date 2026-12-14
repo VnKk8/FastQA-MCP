@@ -11,6 +11,7 @@ import { INTERACTIVE, NAVIGATES } from './correlation/actions.js';
 import { framesStart, framesRead, framesLine } from './frames.js';
 import { PROBED, failed, deadClick, deadSubmit, formSent, silentFailures, stuckLoading, toldOf, type ActionEffects, type Judging } from './quality/effects.js';
 import { mergeProbes, EMPTY_SRC, type ProbeData } from './probe.js';
+import { refuseQuestion, type Question, type Answer } from './ask.js';
 import { effectLine, eventText, tiedOf, FACT, type Tied } from './facts.js';
 import { keptLine, emptied, type Held } from './kept.js';
 import { sentIdeas, type SentField, type Refusal } from './forms.js';
@@ -42,10 +43,18 @@ export interface BatchOptions {
   finalSettleMs?: number;
   number?: boolean;
   onRecorded?: (r: RecordedStep) => void;
+  /** a check (an expect_ step) ended: i is its index in the steps, line what the batch said of it (marks.ts counts it) */
+  onChecked?: (step: Step, ok: boolean, line: string, i: number) => void;
   /** add the fact lines ("  ↳ …") after the steps they belong to (act results; not replays and reports) */
   facts?: boolean;
   /** act keep_going: a failed expect_* step is a verdict and the next steps still run; a failed action still stops the batch */
   keepGoing?: boolean;
+  /**
+   * An `ask` step puts its question to the person (ask.ts): the answer now, 'later' when the call has to end first so
+   * that the client can ask (the batch then waits before the ask step), or no `ask` at all when the client cannot ask
+   * (the batch waits after it, and the result gives the question to the agent).
+   */
+  ask?: (q: Question) => Promise<Answer | 'later'>;
 }
 export interface BatchResult {
   ok: boolean;
@@ -75,6 +84,8 @@ export interface BatchResult {
   paused?: number;
   /** the steps that did not run, after a pause or after the step that failed (never the failed step itself) */
   rest?: Step[];
+  /** an ask step waits for the person: `later`, the client asks when this call has ended (rest starts with the ask step) */
+  asked?: { question: Question; later: boolean };
 }
 /** Explicit assertions of a batch. notRun: assertions after a failed step, which never ran (absent when none). */
 export interface Assertions { passed: number; failed: number; notRun?: number }
@@ -174,7 +185,7 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
   let ok = true; let failedAt: number | undefined; let cancelled = false; let softFailed = 0;
   /** what the read steps said, for readFacts */
   const reads: ReadDone[] = [];
-  let paused: number | undefined; let rest: Step[] | undefined;
+  let paused: number | undefined; let rest: Step[] | undefined; let asked: BatchResult['asked'];
   /** an action ran since the last settle (or none settled yet): the batch's final settle is needed */
   let unsettled = false;
   /** what was observed, as a key: when it is unchanged, judging the effects again would give the same result */
@@ -196,6 +207,26 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
         lines.push(`${o.number ? `${String(i + 1).padStart(2)}. ` : ''}⏸ paused before step ${i + 2}/${steps.length}: ${rest.length} step${rest.length === 1 ? '' : 's'} wait (act {resume: "${batch.batchId}"} runs them; any other act or open drops them)`);
         assertions.notRun = rest.filter((x) => x.do.startsWith('expect_')).length || undefined;
         break;
+      }
+      // a question for the person (ask.ts): value is the question, target the choices ("yes|no"); never recorded for replay
+      if (step.do === 'ask') {
+        const choices = (step.target ?? '').split('|').map((c) => c.trim()).filter(Boolean);
+        const qn: Question = { message: session.redactor.text(step.value ?? ''), ...(choices.length ? { choices } : {}) };
+        const no = refuseQuestion(qn);
+        const num = o.number ? `${String(i + 1).padStart(2)}. ` : '';
+        if (no) { ok = false; failedAt = i + 1; lines.push(`${num}✗ ask ${JSON.stringify(qn.message.slice(0, 120))} — ${no}`); facts[i] = []; rest = steps.slice(i + 1); break; }
+        const got = o.ask ? await o.ask(qn) : undefined;
+        if (got === undefined || got === 'later') {
+          // 'later': the call ends so that the client can ask; the ask step waits with the others and runs on the answer
+          // 'later': the ask step itself waits (paused counts the steps before it); else the question went to the agent
+          paused = got === 'later' ? i : i + 1; rest = steps.slice(paused); asked = { question: qn, later: got === 'later' };
+          if (got === undefined) lines.push(`${num}⏸ asks the person before step ${i + 2}/${steps.length}: ${JSON.stringify(qn.message)}${choices.length ? ` (${choices.join(' / ')})` : ''}: this client cannot show them the question; ask them, then act {resume: "${batch.batchId}"} runs the ${rest.length} step${rest.length === 1 ? '' : 's'} after it`);
+          assertions.notRun = rest.filter((x) => x.do.startsWith('expect_')).length || undefined;
+          break;
+        }
+        lines.push(`${num}✓ ask ${JSON.stringify(qn.message)} — ${got.action === 'accept' ? `answered: ${JSON.stringify(got.answer ?? '')}` : got.action === 'decline' ? 'the person declined to answer' : 'the person did not answer'}`);
+        facts[i] = [];
+        continue;
       }
       const probed = PROBED.test(step.do) && !!session.page;
       const urlBefore = session.page?.url() ?? '';
@@ -274,7 +305,7 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
         if (!stepOk && session.signal?.aborted) cancelled = true;
         // FQA-22: only now is the step's result final. A step a guard failed is neither recorded for replay nor counted
         // as a passed assertion.
-        if (step.do.startsWith('expect_') && !cancelled) assertions[stepOk ? 'passed' : 'failed']++;
+        if (step.do.startsWith('expect_') && !cancelled) { assertions[stepOk ? 'passed' : 'failed']++; o.onChecked?.(step, stepOk, lines[lines.length - 1] ?? '', i); }
         if (stepOk && r.recorded) o.onRecorded?.(r.recorded);
         // the window since the last drain is the wait itself (plus what the page still did after the step before it)
         if (r.ok && fixedWait) waited = await drain(lastOwner, 'gap');
@@ -422,7 +453,7 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
       }),
     ];
   }
-  return { ok, lines, text, events: [earlier, ...events], failedAt, ms: Date.now() - t0, batchId: batch.batchId, steps: steps.length, assertions, requestsBefore, ...(cancelled ? { cancelled } : {}), ...(softFailed ? { softFailed } : {}), ...(ties.length ? { ties } : {}), ...(paused !== undefined ? { paused } : {}), ...(rest?.length ? { rest } : {}) };
+  return { ok, lines, text, events: [earlier, ...events], failedAt, ms: Date.now() - t0, batchId: batch.batchId, steps: steps.length, assertions, requestsBefore, ...(cancelled ? { cancelled } : {}), ...(softFailed ? { softFailed } : {}), ...(ties.length ? { ties } : {}), ...(paused !== undefined ? { paused } : {}), ...(rest?.length ? { rest } : {}), ...(asked ? { asked } : {}) };
 }
 
 /**

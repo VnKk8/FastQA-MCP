@@ -26,8 +26,34 @@ export function tablesInPage(o) {
         if (trs.length < 2)
             continue;
         const headRow = trs.find((r) => r.querySelector('th') && !r.querySelector('td')) ?? (t.tHead?.rows[0] ?? null);
-        const headers = headRow ? Array.from(headRow.children).slice(0, 14).map((c) => txt(c)) : [];
-        const rows = trs.filter((r) => r !== headRow && r.parentElement?.tagName !== 'THEAD').slice(0, 80).map((r) => Array.from(r.children).slice(0, 14).map((c) => txt(c)));
+        // a cell that spans columns stands in each of them (an amount in a footer row lines up with the amounts above it); a
+        // row of one cell stays one cell (a group's heading)
+        const cellsOf = (r) => {
+            const cs = Array.from(r.children);
+            if (cs.length < 2)
+                return cs.map((c) => txt(c));
+            const row = [];
+            for (const c of cs) {
+                row.push(txt(c));
+                for (let k = 1; k < Math.min(Number(c.getAttribute('colspan')) || 1, 14); k++)
+                    row.push('');
+            }
+            return row.slice(0, 14);
+        };
+        const headers = headRow ? cellsOf(headRow) : [];
+        const body = trs.filter((r) => r !== headRow && r.parentElement?.tagName !== 'THEAD');
+        const rows = body.slice(0, 80).map(cellsOf);
+        // what of the table was read (FQA-202): rows past the 80 read, rows the page hides, a pager beside it, a sorted header
+        const cut = Math.max(0, body.length - 80);
+        const hidden = Array.from(t.querySelectorAll('tr')).filter((r) => r.closest('table') === t && !vis(r)).length;
+        let paged = false;
+        for (let box = t.parentElement, up = 0; box && up < 3 && !paged; box = box.parentElement, up++) {
+            if (box.querySelector('nav[aria-label*="agin" i], [class*="paginat" i], [class*="pager" i], a[rel="next"], [aria-label*="next page" i]'))
+                paged = true;
+            else if (/\b\d+\s*[-–]\s*\d+\s+(of|von|de|sur|из|od|z|di|van|av|af)\s+\d+\b|\b(page|seite|página|pagina|strana|strona)\s+\d+\s+(of|von|de|sur|z|di|van|od)\s+\d+\b/i.test(txt(box).slice(0, 2000) || box.innerText?.slice(0, 2000) || ''))
+                paged = true;
+        }
+        const sortedBy = headRow ? Array.from(headRow.children).find((c) => /^(ascending|descending)$/.test(c.getAttribute('aria-sort') || ''))?.textContent?.replace(/\s+/g, ' ').trim() : undefined;
         // its caption, and the nearest heading before it in document order (a counter may repeat either)
         let heading = '';
         for (const h of Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,h6,[role=heading]')))
@@ -55,14 +81,26 @@ export function tablesInPage(o) {
                 }
             }
         }
-        out.push({ title, headers, rows, ...(counter ? { counter } : {}) });
+        out.push({ title, headers, rows, ...(counter ? { counter } : {}), ...(cut ? { cut } : {}), ...(hidden ? { hidden } : {}), ...(paged ? { paged } : {}), ...(sortedBy ? { sortedBy } : {}) });
     }
     const lang = (document.documentElement.lang || '').toLowerCase();
+    // what the page says it is sorted by: a sort parameter in its address, or the option chosen in a sort list
+    const sortWords = /sort|order|tri|orden|sortierung|reihenfolge|razvrst|seřa|zorad|sortuj|rendez/i;
+    const sorts = [];
+    if (Array.from(new URLSearchParams(location.search).keys()).some((k) => sortWords.test(k)))
+        sorts.push(location.search.slice(0, 200));
+    for (const sel of Array.from(document.querySelectorAll('select')).slice(0, 20)) {
+        const named = `${sel.name} ${sel.id} ${sel.labels?.[0]?.innerText ?? ''} ${sel.getAttribute('aria-label') ?? ''}`;
+        const opt = sel.selectedOptions?.[0];
+        if (sortWords.test(named) && opt && sel.selectedIndex > 0)
+            sorts.push(opt.text.slice(0, 80));
+    }
+    const sortHint = sorts.length ? sorts.join(' · ') : undefined;
     if (!o?.text)
-        return { lang, tables: out };
+        return { lang, tables: out, ...(sortHint ? { sortHint } : {}) };
     const root = document.querySelector('main') ?? document.body;
     const lines = (root?.innerText ?? '').split('\n').map((l) => l.replace(/\t+/g, ' | ').trim()).filter(Boolean).slice(0, 600);
-    return { lang, tables: out, lines };
+    return { lang, tables: out, lines, ...(sortHint ? { sortHint } : {}) };
 }
 /** The number a cell holds and nothing else: "-2,30 €", "1 234,56", "12.50 EUR", "40 %". Undefined for anything else
  * or for a number that reads two ways ("1.000"). */
@@ -87,10 +125,12 @@ export function cellNumber(s) {
         ways.add(sign * Number(groups.join('')));
     return ways.size === 1 ? [...ways][0] : undefined;
 }
-const usOrder = (lang) => /^en-(us|ph)$|^en$/.test(lang);
+/** Pages whose language names its region as month/day; "en" alone, or no language, says neither (FQA-202). */
+const usOrder = (lang) => /^en-(us|ph)$/.test(lang);
+const regionless = (lang) => !lang || /^en$/.test(lang);
 /** A date a cell holds and nothing else, as a sortable number (yyyymmdd); `impossible` when it cannot be a date in the
- * page's order (a month past 12). */
-export function cellDate(s, lang) {
+ * page's order (a month past 12). `order` overrides the order the language gives (a page that says only "en"). */
+export function cellDate(s, lang, order) {
     const t = s.trim();
     let m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(t);
     if (m)
@@ -102,88 +142,162 @@ export function cellDate(s, lang) {
     const a = +m[1];
     const b = +m[3];
     const y = +m[4];
-    const [d, mo] = m[2] === '/' && usOrder(lang) ? [b, a] : [a, b];
+    const md = m[2] === '/' && (order ? order === 'md' : usOrder(lang));
+    const [d, mo] = md ? [b, a] : [a, b];
     if (mo < 1 || mo > 12 || d < 1 || d > 31)
         return { v: 0, impossible: true };
     return { v: y * 10000 + mo * 100 + d };
 }
+/**
+ * The order of day and month of a page that does not say it (lang "en" alone, or none), from its own dates with "/": a
+ * first number over 12 is a day (day/month), a second one over 12 is a day (month/day). Both on one page: 'mixed'.
+ */
+function dateOrderOf(p) {
+    let dm = '';
+    let md = '';
+    for (const t of p.tables)
+        for (const r of t.rows)
+            for (const x of r) {
+                const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(x.trim());
+                if (!m)
+                    continue;
+                if (+m[1] > 12 && +m[2] <= 12)
+                    dm ||= x.trim();
+                if (+m[2] > 12 && +m[1] <= 12)
+                    md ||= x.trim();
+            }
+    return { order: dm && md ? 'mixed' : dm ? 'dm' : md ? 'md' : undefined, dm, md };
+}
 // "total" in the languages of the pages fastqa reads (a word that starts the row's first cell)
 const TOTAL = /^(total|totals|totaux|total général|gesamt|insgesamt|summe|gesamtsumme|somme|totale|totaal|suma|sum|summa|celkem|celkom|spolu|ukupno|skupaj|összesen|razem|итого|всего|общо|toplam|kokku|yhteensä|i alt|totalt|kopā|kopsumma|iš viso|jumlah|tổng|합계|合計|总计|合计)(?![\p{L}])/iu;
+/** a subtotal: the total of the rows above it, and the first part of the total below it (an invoice: subtotal, tax, total) */
+const SUBTOTAL = /^(sub-?total|subtotals|zwischensumme|sous-total|subtotale|subtotaal|mezisoučet|medzisúčet|međuzbroj|vmesna vsota|részösszeg|suma częściowa|промежуточный итог|междинна сума|ara toplam)(?![\p{L}])/iu;
+/** a row that sums nothing: an average or a median (never a part of a total, never a data row) */
+const AGGREGATE = /^(average|avg|mean|median|ø|durchschnitt|mittelwert|moyenne|media|promedio|média|gemiddelde|průměr|priemer|prosjek|povprečje|átlag|średnia|среднее|средно|ortalama|keskiarvo|genomsnitt|gennemsnit|vidējais|vidurkis|rata-rata)(?![\p{L}])/iu;
+const special = (r) => TOTAL.test(r[0] ?? '') || SUBTOTAL.test(r[0] ?? '') || AGGREGATE.test(r[0] ?? '');
+/** the currency a cell names, if any */
+const currencyOf = (s) => /(€|\$|£|¥|EUR|USD|GBP|CHF|JPY|Kč|zł|lei|лв|kr)/.exec(s)?.[1];
+const decimalsOf = (s) => /[.,](\d+)\s*(%|[^\d]*)$/.exec(s.trim())?.[1].length ?? 0;
 const q = JSON.stringify;
 const monotone = (xs, cmp) => xs.every((x, i) => i === 0 || cmp(xs[i - 1], x) <= 0) || xs.every((x, i) => i === 0 || cmp(xs[i - 1], x) >= 0);
 const textCmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-/** The leads a page's tables show; each keyed by its table and column, so that the same list on many pages is one lead. */
+/**
+ * The leads a page's tables show. Each is keyed by its table and column, and by the values that show it where those can
+ * change (a counter, a total): the same evidence on many pages is one lead, different evidence is said again. What the
+ * page's layout explains is no lead (FQA-202): a counter of all rows above one page of them, a table longer than what is
+ * read or with hidden rows, a subtotal, an average, rounded parts, amounts in two currencies, a page that does not say
+ * its order of day and month, a short list in text order where nothing says it was sorted.
+ */
 export function leadsOf(p) {
     const out = [];
     const money = [];
+    const dates = regionless(p.lang) ? dateOrderOf(p) : {};
+    if (dates.order === 'mixed')
+        out.push({ key: 'dateorder|mixed', text: `this page writes dates in two orders: ${q(dates.dm)} (day/month) and ${q(dates.md)} (month/day)${p.lang ? ` (lang ${p.lang})` : ''}` });
+    const pageOrder = dates.order === 'dm' || dates.order === 'md' ? dates.order : undefined;
     for (const t of p.tables) {
         const name = (i) => t.headers[i] || `column ${i + 1}`;
         const width = Math.max(0, ...t.rows.map((r) => r.length));
-        const dataRows = t.rows.filter((r) => r.length >= 2 && !TOTAL.test(r[0] ?? ''));
+        const dataRows = t.rows.filter((r) => r.length >= 2 && !special(r));
+        const scope = t.cut ? `the first ${t.rows.length} of ${t.rows.length + t.cut} rows` : '';
+        // the list says it is sorted (its address, a chosen sort option, a header marked sorted): only then does a short
+        // list in text order count, since a short one can be in text order by chance
+        const intent = !!(t.sortedBy || p.sortHint);
         for (let c = 0; c < width; c++) {
             const cells = dataRows.map((r) => r[c] ?? '').filter((x) => x !== '');
             // 1. a column in text order that is not in number or date order: sorted as text
-            if (cells.length >= 5 && cells.length === dataRows.length) {
+            if (cells.length >= (intent ? 5 : 8) && cells.length === dataRows.length) {
                 const nums = cells.map(cellNumber);
-                const dates = cells.map((x) => cellDate(x, p.lang));
-                const vals = nums.every((x) => x !== undefined) ? nums : dates.every((x) => x && !x.impossible) ? dates.map((x) => x.v) : undefined;
-                if (vals && new Set(cells).size >= 4 && monotone(cells, textCmp) && !monotone(vals, (a, b) => a - b)) {
+                const ds = cells.map((x) => cellDate(x, p.lang, pageOrder));
+                const vals = nums.every((x) => x !== undefined) ? nums : ds.every((x) => x && !x.impossible) ? ds.map((x) => x.v) : undefined;
+                if (vals && new Set(cells).size >= (intent ? 4 : 6) && monotone(cells, textCmp) && !monotone(vals, (a, b) => a - b)) {
                     const up = cells.every((x, i) => i === 0 || textCmp(cells[i - 1], x) <= 0);
                     let k = 1;
                     while (k < vals.length && (up ? vals[k - 1] <= vals[k] : vals[k - 1] >= vals[k]))
                         k++;
-                    out.push({ key: `order|${t.title}|${name(c)}`, text: `${t.title ? `${q(t.title)}, ` : ''}column ${q(name(c))} is in text order, not in ${nums.every((x) => x !== undefined) ? 'number' : 'date'} order: ${q(cells[k - 1])} stands before ${q(cells[k])} (${cells.length} rows)` });
+                    out.push({ key: `order|${t.title}|${name(c)}`, text: `${t.title ? `${q(t.title)}, ` : ''}column ${q(name(c))} is in text order, not in ${nums.every((x) => x !== undefined) ? 'number' : 'date'} order: ${q(cells[k - 1])} stands before ${q(cells[k])} (${cells.length} rows${scope ? `, ${scope}` : ''})` });
                 }
             }
-            // 3. a date that can only be read in the other order than the page's own
-            for (const x of cells) {
-                const d = cellDate(x, p.lang);
-                if (d?.impossible) {
-                    out.push({ key: `dateorder|${t.title}|${name(c)}`, text: `${t.title ? `${q(t.title)}, ` : ''}column ${q(name(c))}: ${q(x)} is not a date in this page's ${usOrder(p.lang) && /\//.test(x) ? 'month/day' : 'day/month'} order${p.lang ? ` (lang ${p.lang})` : ''}: day and month swapped?` });
-                    break;
+            // 3. a date that can only be read in the other order than the page's own (a page that does not say its order and
+            // writes one order only has nothing impossible; two orders are said once for the page, above)
+            if (!regionless(p.lang))
+                for (const x of cells) {
+                    const d = cellDate(x, p.lang);
+                    if (d?.impossible) {
+                        out.push({ key: `dateorder|${t.title}|${name(c)}`, text: `${t.title ? `${q(t.title)}, ` : ''}column ${q(name(c))}: ${q(x)} is not a date in this page's ${usOrder(p.lang) && /\//.test(x) ? 'month/day' : 'day/month'} order${p.lang ? ` (lang ${p.lang})` : ''}: day and month swapped?` });
+                        break;
+                    }
                 }
-            }
             // amounts of named columns only: a label/value table mixes kinds of values (an income beside a balance)
             if (t.headers[c])
-                for (const x of cells)
-                    if (/(€|\$|£|EUR|USD|GBP|CHF|Kč|zł|lei|лв|kr)/.test(x) && cellNumber(x) !== undefined)
-                        money.push({ cell: x, cents: /\d[.,]\d{2}(?!\d)/.test(x), where: `${t.title ? `${q(t.title)} ` : ''}column ${q(name(c))}` });
-        }
-        // 2. a total row that is not the sum of the rows above it
-        let from = 0;
-        t.rows.forEach((r, i) => {
-            if (r.length === 1) {
-                from = i + 1;
-                return;
-            } // a group's heading row starts a new group
-            if (!TOTAL.test(r[0] ?? ''))
-                return;
-            const above = t.rows.slice(from, i).filter((x) => x.length >= 2 && !TOTAL.test(x[0] ?? ''));
-            from = i + 1;
-            if (above.length < 2)
-                return;
-            for (let c = 1; c < r.length; c++) {
-                const total = cellNumber(r[c] ?? '');
-                const parts = above.map((x) => cellNumber(x[c] ?? ''));
-                if (total === undefined || parts.some((x) => x === undefined))
-                    continue;
-                const sum = parts.reduce((a, b) => a + b, 0);
-                if (Math.abs(sum - total) > 0.005 + 1e-9 * Math.abs(total)) {
-                    out.push({ key: `total|${t.title}|${r[0]}|${name(c)}`, text: `${t.title ? `${q(t.title)}, ` : ''}row ${q(r[0])}, column ${q(name(c))}: ${q(r[c])}, but the ${above.length} rows above it add up to ${Math.round(sum * 100) / 100}` });
-                    break;
+                for (const x of cells) {
+                    const cur = currencyOf(x);
+                    if (cur && cellNumber(x) !== undefined)
+                        money.push({ cell: x, cents: /\d[.,]\d{2}(?!\d)/.test(x), where: `${t.title ? `${q(t.title)} ` : ''}column ${q(name(c))}`, cur });
                 }
-            }
-        });
-        // 5. a figure labelled like the list's title that is not the number of its rows
-        if (t.counter && dataRows.length !== t.counter.value && t.rows.every((r) => r.length >= 2)) {
-            out.push({ key: `counter|${t.title}`, text: `the figure ${q(`${t.counter.label} ${t.counter.value}`)} does not match its list ${q(t.title)}, which has ${dataRows.length} row${dataRows.length === 1 ? '' : 's'}` });
+        }
+        // 2. a total row that is not the sum of the rows above it; a subtotal is checked against the rows above it and is
+        // the first part of what follows it (an invoice: lines, subtotal, tax, total). Not where rows are on other pages, past
+        // those read, or hidden: the total may count them
+        let from = 0;
+        if (!t.paged && !t.cut && !t.hidden)
+            t.rows.forEach((r, i) => {
+                if (r.length === 1) {
+                    from = i + 1;
+                    return;
+                } // a group's heading row starts a new group
+                const sub = SUBTOTAL.test(r[0] ?? '');
+                if (!sub && !TOTAL.test(r[0] ?? ''))
+                    return;
+                const above = t.rows.slice(from, i).filter((x) => x.length >= 2 && !TOTAL.test(x[0] ?? '') && !AGGREGATE.test(x[0] ?? ''));
+                from = sub ? i : i + 1;
+                if (above.length < 2)
+                    return;
+                for (let c = 1; c < r.length; c++) {
+                    const total = cellNumber(r[c] ?? '');
+                    const parts = above.map((x) => cellNumber(x[c] ?? ''));
+                    if (total === undefined || parts.some((x) => x === undefined))
+                        continue;
+                    const here = [r[c] ?? '', ...above.map((x) => x[c] ?? '')];
+                    // one currency in the column, or none: two currencies are not added up
+                    if (new Set(here.map((x) => currencyOf(x) ?? '')).size > 1)
+                        continue;
+                    // rounded parts (a percentage, or one decimal): each may be off by half its last digit
+                    const rounded = here.some((x) => /%/.test(x)) || here.some((x) => decimalsOf(x) === 1);
+                    const step = 10 ** -Math.max(0, ...here.map(decimalsOf));
+                    const tol = rounded ? (parts.length * step) / 2 + 1e-9 : 0.005 + 1e-9 * Math.abs(total);
+                    // the sum as the rows build it: a summary row (empty where the data rows have cells) that equals what the two or
+                    // more rows before it add up to is an intermediate total (a subtotal less a discount, a net amount), so what
+                    // follows adds to it, not to its parts. A data row that happens to equal a sum is a part like any other.
+                    const filled = (x) => x.filter((v) => v !== '').length;
+                    const full = Math.max(0, ...dataRows.map(filled));
+                    let sum = 0;
+                    let n = 0;
+                    parts.forEach((v, k) => { if (n >= 2 && filled(above[k]) < full && Math.abs(v - sum) <= tol) {
+                        sum = v;
+                        n = 1;
+                        return;
+                    } sum += v; n++; });
+                    if (Math.abs(sum - total) > tol) {
+                        out.push({ key: `total|${t.title}|${r[0]}|${name(c)}|${r[c]}|${Math.round(sum * 100) / 100}`, text: `${t.title ? `${q(t.title)}, ` : ''}row ${q(r[0])}, column ${q(name(c))}: ${q(r[c])}, but the ${above.length} rows above it add up to ${Math.round(sum * 100) / 100}${scope ? ` (${scope})` : ''}` });
+                        break;
+                    }
+                }
+            });
+        // 5. a figure labelled like the list's title that is not the number of its rows: only where all its rows were read
+        // and none is hidden or on another page
+        if (t.counter && !t.cut && !t.hidden && !t.paged && dataRows.length !== t.counter.value && t.rows.every((r) => r.length >= 2)) {
+            out.push({ key: `counter|${t.title}|${t.counter.value}|${dataRows.length}`, text: `the figure ${q(`${t.counter.label} ${t.counter.value}`)} does not match its list ${q(t.title)}, which has ${dataRows.length} row${dataRows.length === 1 ? '' : 's'}` });
         }
     }
-    // 4. amounts that drop the cents where the page's other amounts have them
-    const cents = money.filter((x) => x.cents);
-    const plain = money.filter((x) => !x.cents);
-    if (cents.length >= 3 && plain.length >= 1 && plain.length <= cents.length / 2) {
-        out.push({ key: `cents|${plain[0].where}`, text: `${plain[0].where}: ${q(plain[0].cell)} has no cents, while ${cents.length} other amounts on this page have them (${q(cents[0].cell)})` });
+    // 4. amounts that drop the cents where the page's other amounts of the same currency have them
+    for (const cur of new Set(money.map((x) => x.cur))) {
+        const of = money.filter((x) => x.cur === cur);
+        const cents = of.filter((x) => x.cents);
+        const plain = of.filter((x) => !x.cents);
+        if (cents.length >= 3 && plain.length >= 1 && plain.length <= cents.length / 2) {
+            out.push({ key: `cents|${plain[0].where}`, text: `${plain[0].where}: ${q(plain[0].cell)} has no cents, while ${cents.length} other amounts on this page have them (${q(cents[0].cell)})` });
+        }
     }
     return out;
 }

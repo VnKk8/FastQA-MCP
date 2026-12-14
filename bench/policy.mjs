@@ -3,7 +3,7 @@ import { readFileSync, mkdirSync, writeFileSync, copyFileSync, mkdtempSync, exis
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { start } from './demo-server.mjs';
-import { connect, suite, cli } from './lib.mjs';
+import { connect, suite, cli, RUNTIME } from './lib.mjs';
 
 const srv = await start();
 const base = `http://127.0.0.1:${srv.address().port}`;
@@ -224,7 +224,8 @@ const newDir = (p) => mkdtempSync(path.join(tmpdir(), p));
   has('baseline: recorded from 5 runs, for its scope', `exit=${r.code}\n${r.stdout}`, 'exit=0', `baseline: recorded 1 endpoint for ${scope} to`, '5/5 passed');
   const file = JSON.parse(readFileSync(path.join(dir, 'baselines', 'perf.json'), 'utf8'));
   const e = file.scopes?.[scope]?.entries['GET /api/slow'];
-  check('baseline file: median and p95 per endpoint, per scope, with the machine', file.schemaVersion === 2 && e?.samples === 5 && e.medianMs >= 50 && /node/.test(file.scopes[scope].machine), JSON.stringify(file));
+  // the machine names the runtime the CLI ran on (node, or bun under test:bun)
+  check('baseline file: median and p95 per endpoint, per scope, with the machine', file.schemaVersion === 2 && e?.samples === 5 && e.medianMs >= 50 && (RUNTIME.bun ? / bun \d/ : / node \d|v\d/).test(file.scopes[scope].machine), JSON.stringify(file));
   r = await cli(`run history --var=base=${base} --var=slow=60 --baseline=check`, env);
   lacks('baseline check: a normal run is clean', r.stdout, 'PERF-BASELINE');
   r = await cli(`run history --var=base=${base} --var=slow=900 --baseline=check`, env);

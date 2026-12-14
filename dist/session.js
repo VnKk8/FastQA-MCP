@@ -9,6 +9,8 @@ import { watchMotion } from './motion.js';
 import { oneLine } from './util/text.js';
 import { looksLikeSelector } from './util/selector.js';
 import { install, launchHint, exePath, HEADLESS, INSTALL_WAIT_MS } from './browsers.js';
+import { buildChain, parseChainTarget, ChainError } from './chain.js';
+import { pwFirstLine } from './pw-message.js';
 /** Containers that hold one record each: a table row, a list item, an article, a card. */
 const ROWS = 'tr,[role=row],li,[role=listitem],article,[role=article],[class*=card],[class*=Card]';
 /** Containers a text-based `within` can mean: a table row, a list item, a card, a section, a form, a dialog. */
@@ -66,7 +68,7 @@ const INVALID_SELECTOR = /Unexpected token|while parsing|is not a valid|Unknown 
  * (or, for expect_hidden, "hidden") would be a false answer. `where`: " in within", " in frame".
  */
 export function invalidSelector(e, sel, where = '') {
-    const msg = String(e?.message ?? e).split('\n')[0].replace(/^\w+\.\w+: /, '');
+    const msg = pwFirstLine(e);
     if (!INVALID_SELECTOR.test(msg))
         return undefined;
     const css = /Unexpected token "(.*?)" while parsing css selector/.exec(msg);
@@ -213,6 +215,8 @@ export class Session {
     redactor = sharedRedactor;
     /** the cancellation signal of the tool call running on this session, if any: no new step starts once it is aborted */
     signal;
+    /** an operation of a stopped script that had not settled when its call answered: the next call of the lane waits for it (script.ts) */
+    unsettled;
     browser;
     context;
     page;
@@ -235,6 +239,7 @@ export class Session {
     /** the checks the user asked for, when the agent passed them on (plan.ts) */
     plan;
     /** steps a pause or a failed step left, for act {resume: id} (one batch's, once; any other act or open drops them) */
+    /** `before`: the lines and the number of the steps that ran before an ask step that waits for the client to ask (ask.ts) */
     held;
     /** whether lastLines was cut at the line limit: what stood past it is not known */
     lastCut = false;
@@ -1610,7 +1615,7 @@ export class Session {
                 return off.filter((x) => x === null).length; // on the page; one that left since it was found is neither
             }
             catch (e) {
-                const msg = String(e?.message ?? e).split('\n')[0].replace(/^locator\.\w+: /, '');
+                const msg = pwFirstLine(e);
                 const bad = invalidSelector(e, t);
                 if (bad)
                     throw bad;
@@ -1619,6 +1624,15 @@ export class Session {
                 throw e; // a navigation in progress: the caller tries again
             }
         };
+        const chain = parseChainTarget(t);
+        if (chain) {
+            try {
+                return await count(buildChain(page, chain).loc);
+            }
+            catch (e) {
+                throw e instanceof ChainError ? new TargetResolutionError(e.message) : e;
+            }
+        }
         if (/^e\d+$/.test(t)) {
             const h = this.hints.get(t);
             if (!h)
@@ -1782,6 +1796,12 @@ export class Session {
         const strict = this.strictNow ?? this.cfg?.strictLocators ?? false;
         const fr = (c) => (c && c.length ? c : undefined);
         const within = o.within?.trim() || undefined;
+        const chain = parseChainTarget(t);
+        // a script's locator is complete in itself: a within or frame next to it is refused, never ignored
+        if (chain && (within || frame))
+            throw new TargetResolutionError('a pw= target takes no within or frame: narrow the locator itself');
+        if (chain)
+            return this.resolveChain(t, chain, timeout);
         if (/^e\d+$/.test(t)) {
             const r = await this.resolveRef(t, strict);
             if (within) {
@@ -1937,6 +1957,36 @@ export class Session {
      * if it still finds exactly one element and that element is still the same control (role and name); otherwise the one
      * visible element with that role and name. Anything else is refused: a stale ref never acts on a guess.
      */
+    /**
+     * A pw= target (a script's Playwright locator, chain.ts): exactly one element, as Playwright's strict mode asks. None
+     * is waited for until the timeout; several are refused at once, for an action as for a check (no first match is taken).
+     */
+    async resolveChain(t, chain, timeout) {
+        const page = this.page;
+        if (!page || page.isClosed())
+            throw new TargetResolutionError('the page is closed');
+        let built;
+        try {
+            built = buildChain(page, chain);
+        }
+        catch (e) {
+            throw new TargetResolutionError(e instanceof ChainError ? e.message : String(e));
+        }
+        const end = Date.now() + timeout;
+        for (;;) {
+            const n = await built.loc.count().catch((e) => { const bad = invalidSelector(e, built.code); if (bad)
+                throw bad; return 0; });
+            if (n > 1)
+                throw new AmbiguousTargetError(`strict mode: ${built.code} matches ${n} elements; use .first(), .nth(i) or a narrower locator`);
+            if (n === 1)
+                return { loc: built.loc, record: t, code: built.code };
+            if (Date.now() >= end)
+                throw new TargetResolutionError(`${built.code} matches no element`, true);
+            if (this.signal?.aborted)
+                throw new TargetResolutionError('cancelled');
+            await new Promise((r) => setTimeout(r, 50));
+        }
+    }
     async resolveRef(t, strict) {
         const fr = (c) => (c && c.length ? c : undefined);
         const h = this.hints.get(t);

@@ -568,3 +568,27 @@ test('lanes: calls of different lanes run at the same time, each lane in arrival
     assert.equal(stamped(dir, '.junit.xml').length, 2, stamped(dir, '.junit.xml').join(', '));
   });
 }
+
+test('a Playwright error reads the same on Node and on Bun (Bun names the failed call without its object)', async () => {
+  const { pwFirstLine } = await import('../dist/pw-message.js');
+  const err = (m) => new Error(m);
+  // Node: "locator.click: …"; Bun: "click: …" (its stack frames carry no class name, and Playwright takes the name from
+  // them). The step's own label names the call, so the name is left out in both forms.
+  for (const [obj, m] of [['locator', 'click'], ['locator', 'fill'], ['locator', 'hover'], ['locator', 'press'], ['locator', 'selectOption'], ['locator', 'waitFor'], ['locator', 'setInputFiles'], ['elementHandle', 'click'], ['page', 'goto'], ['page', 'waitForURL'], ['frame', 'goto'], ['keyboard', 'press'], ['mouse', 'click']]) {
+    assert.equal(pwFirstLine(err(`${obj}.${m}: Timeout 300ms exceeded.
+Call log:
+…`)), 'Timeout 300ms exceeded.', `${obj}.${m}`);
+    assert.equal(pwFirstLine(err(`${m}: Timeout 300ms exceeded.
+Call log:
+…`)), 'Timeout 300ms exceeded.', m);
+  }
+  assert.equal(pwFirstLine(err('goto: net::ERR_UNSAFE_PORT at http://x:9/')), 'net::ERR_UNSAFE_PORT at http://x:9/');
+  assert.equal(pwFirstLine(err('keyboard.press: Unknown key: "Ctrl"')), 'Unknown key: "Ctrl"');
+  // what is not a Playwright call name stays: an error class, a word of the message itself
+  assert.equal(pwFirstLine(err('SyntaxError: Unexpected token "<"')), 'SyntaxError: Unexpected token "<"');
+  assert.equal(pwFirstLine(err('InvalidSelectorError: bad')), 'InvalidSelectorError: bad');
+  assert.equal(pwFirstLine(err('Note: something')), 'Note: something');
+  assert.equal(pwFirstLine(err('Error: strict mode violation: locator("b") resolved to 2 elements')), 'Error: strict mode violation: locator("b") resolved to 2 elements');
+  assert.equal(pwFirstLine('plain text'), 'plain text');
+  assert.equal(pwFirstLine(undefined), 'undefined');
+});

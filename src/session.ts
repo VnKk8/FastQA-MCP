@@ -13,6 +13,8 @@ import { looksLikeSelector } from './util/selector.js';
 import type { PermissionCheck } from './permissions.js';
 import { install, launchHint, exePath, HEADLESS, INSTALL_WAIT_MS } from './browsers.js';
 import type { Entry } from './leads.js';
+import { buildChain, parseChainTarget, ChainError } from './chain.js';
+import { pwFirstLine } from './pw-message.js';
 
 /** value: what expect_value reads, a field or a control with a state or a number (a checkbox, a switch, a progress bar) */
 export type Intent = 'click' | 'fill' | 'any' | 'value';
@@ -32,6 +34,8 @@ export interface Step {
   id?: Identity;
   /** expect_request: "action" (default) judges the requests of the latest action; "batch" any request since the batch started */
   scope?: 'action' | 'batch';
+  /** expect_value: the whole value, exactly (a script's toHaveValue); not part of the tool schema, set by scripts only */
+  exact?: boolean;
 }
 
 /** Who an element is, as the snapshot showed it: role and accessible name. Never a value the person typed. */
@@ -126,7 +130,7 @@ const INVALID_SELECTOR = /Unexpected token|while parsing|is not a valid|Unknown 
  * (or, for expect_hidden, "hidden") would be a false answer. `where`: " in within", " in frame".
  */
 export function invalidSelector(e: unknown, sel: string, where = ''): TargetResolutionError | undefined {
-  const msg = String((e as Error)?.message ?? e).split('\n')[0].replace(/^\w+\.\w+: /, '');
+  const msg = pwFirstLine(e);
   if (!INVALID_SELECTOR.test(msg)) return undefined;
   const css = /Unexpected token "(.*?)" while parsing css selector/.exec(msg);
   const engine = /Unknown engine "([^"]+)"/.exec(msg);
@@ -269,6 +273,8 @@ export class Session {
   redactor: Redactor = sharedRedactor;
   /** the cancellation signal of the tool call running on this session, if any: no new step starts once it is aborted */
   signal?: AbortSignal;
+  /** an operation of a stopped script that had not settled when its call answered: the next call of the lane waits for it (script.ts) */
+  unsettled?: Promise<void>;
   browser?: Browser;
   context?: BrowserContext;
   page?: Page;
@@ -291,7 +297,8 @@ export class Session {
   /** the checks the user asked for, when the agent passed them on (plan.ts) */
   plan?: Plan;
   /** steps a pause or a failed step left, for act {resume: id} (one batch's, once; any other act or open drops them) */
-  held?: { id: string; rest: Step[] };
+  /** `before`: the lines and the number of the steps that ran before an ask step that waits for the client to ask (ask.ts) */
+  held?: { id: string; rest: Step[]; before?: { text: string[]; steps: number } };
   /** whether lastLines was cut at the line limit: what stood past it is not known */
   lastCut = false;
   /** per line of lastLines: listed after the cut, as part of what lies on top (a dialog, a frame over the screen) */
@@ -1318,13 +1325,17 @@ export class Session {
         return off.filter((x) => x === null).length; // on the page; one that left since it was found is neither
       }
       catch (e) {
-        const msg = String((e as Error)?.message ?? e).split('\n')[0].replace(/^locator\.\w+: /, '');
+        const msg = pwFirstLine(e);
         const bad = invalidSelector(e, t);
         if (bad) throw bad;
         if (/closed/i.test(msg) && page.isClosed()) throw new TargetResolutionError('the page is closed');
         throw e; // a navigation in progress: the caller tries again
       }
     };
+    const chain = parseChainTarget(t);
+    if (chain) {
+      try { return await count(buildChain(page, chain).loc); } catch (e) { throw e instanceof ChainError ? new TargetResolutionError(e.message) : e; }
+    }
     if (/^e\d+$/.test(t)) {
       const h = this.hints.get(t);
       if (!h) throw new TargetResolutionError(`Unknown ref ${t}. Take a snapshot first; a ref fastqa never issued proves nothing.`);
@@ -1468,6 +1479,10 @@ export class Session {
     const strict = this.strictNow ?? this.cfg?.strictLocators ?? false;
     const fr = (c?: string[]) => (c && c.length ? c : undefined);
     const within = o.within?.trim() || undefined;
+    const chain = parseChainTarget(t);
+    // a script's locator is complete in itself: a within or frame next to it is refused, never ignored
+    if (chain && (within || frame)) throw new TargetResolutionError('a pw= target takes no within or frame: narrow the locator itself');
+    if (chain) return this.resolveChain(t, chain, timeout);
     if (/^e\d+$/.test(t)) {
       const r = await this.resolveRef(t, strict);
       if (within) {
@@ -1607,6 +1622,26 @@ export class Session {
    * if it still finds exactly one element and that element is still the same control (role and name); otherwise the one
    * visible element with that role and name. Anything else is refused: a stale ref never acts on a guess.
    */
+  /**
+   * A pw= target (a script's Playwright locator, chain.ts): exactly one element, as Playwright's strict mode asks. None
+   * is waited for until the timeout; several are refused at once, for an action as for a check (no first match is taken).
+   */
+  private async resolveChain(t: string, chain: unknown, timeout: number): Promise<{ loc: Locator; record: string; code: string }> {
+    const page = this.page;
+    if (!page || page.isClosed()) throw new TargetResolutionError('the page is closed');
+    let built: { loc: Locator; code: string };
+    try { built = buildChain(page, chain); } catch (e) { throw new TargetResolutionError(e instanceof ChainError ? e.message : String(e)); }
+    const end = Date.now() + timeout;
+    for (;;) {
+      const n = await built.loc.count().catch((e) => { const bad = invalidSelector(e, built.code); if (bad) throw bad; return 0; });
+      if (n > 1) throw new AmbiguousTargetError(`strict mode: ${built.code} matches ${n} elements; use .first(), .nth(i) or a narrower locator`);
+      if (n === 1) return { loc: built.loc, record: t, code: built.code };
+      if (Date.now() >= end) throw new TargetResolutionError(`${built.code} matches no element`, true);
+      if (this.signal?.aborted) throw new TargetResolutionError('cancelled');
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+
   private async resolveRef(t: string, strict: boolean): Promise<{ loc: Locator; record: string; code: string; frame?: string[]; identity?: Identity; within?: string; warn?: string }> {
     const fr = (c?: string[]) => (c && c.length ? c : undefined);
     const h = this.hints.get(t);

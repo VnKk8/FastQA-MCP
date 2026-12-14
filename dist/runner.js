@@ -11,6 +11,8 @@ import { navigate } from './navigation.js';
 import { reachInPage, reachLine } from './reach.js';
 import { heldInPage } from './kept.js';
 import { pageLeads } from './leads.js';
+import { buildChain, chainCode, parseChainTarget } from './chain.js';
+import { pwFirstLine } from './pw-message.js';
 /** How long an upload step waits for the file picker once its click on an element that is not a file input has landed. */
 const CHOOSER_WAIT_MS = 2000;
 /** The longest a plain wait (no target) lasts. */
@@ -22,7 +24,7 @@ const NO_VALUE = /^(click|dblclick|rightclick|hover|check|uncheck)$/;
 /** How long, once a right-click has landed, its contextmenu event is still awaited: only when it was not seen at once. */
 const MENU_LATE_MS = 250;
 export const STEP_KINDS = [
-    'goto', 'click', 'dblclick', 'rightclick', 'hover', 'fill', 'type', 'press', 'select', 'check', 'uncheck', 'wait', 'cookies', 'upload', 'dialog', 'swipe', 'scroll', 'back', 'read', 'pause',
+    'goto', 'click', 'dblclick', 'rightclick', 'hover', 'fill', 'type', 'press', 'select', 'check', 'uncheck', 'wait', 'cookies', 'upload', 'dialog', 'swipe', 'scroll', 'back', 'read', 'pause', 'ask',
     'expect_text', 'expect_no_text', 'expect_url', 'expect_title', 'expect_value',
     'expect_visible', 'expect_hidden', 'expect_enabled', 'expect_disabled', 'expect_count',
     'expect_request', 'expect_no_errors', 'expect_accessible', 'expect_permission',
@@ -350,9 +352,19 @@ function dialogLabel(v) {
     return /^(\{\{\w+\}\})+$/.test(m[2]) ? `${m[1]}:${m[2]}` : `${m[1]}:•••`;
 }
 /** How a step is shown to the model and in reports. Built from the template, so values bound from env never echo back. */
+/** A target as a line shows it: a script's locator (pw=) as its Playwright code, anything else quoted. */
+export function shownTarget(t) {
+    try {
+        const c = parseChainTarget(t);
+        if (c)
+            return chainCode(c);
+    }
+    catch { /* malformed: shown as written */ }
+    return q(t);
+}
 export function labelOf(L) {
     const value = L.value === undefined ? '' : ' ' + q(L.do === 'fill' || L.do === 'type' ? maskish(L) : L.do === 'dialog' ? dialogLabel(L.value) : L.value);
-    return `${L.do}${L.target ? ' ' + q(L.target) : ''}${L.within ? ` within ${q(L.within)}` : ''}${value}`;
+    return `${L.do}${L.target ? ' ' + shownTarget(L.target) : ''}${L.within ? ` within ${q(L.within)}` : ''}${value}`;
 }
 /** " → button "Open chat" (not an exact match)": the element a loose match took, after the step's label; '' for an exact one. */
 const tookPart = (took) => (took ? ` → ${took} (not an exact match)` : '');
@@ -609,7 +621,7 @@ export async function runStep(session, s, tmpl, o = {}) {
                 }
                 catch (e) {
                     if (/ERR_CERT|SSL/i.test(String(e?.message)))
-                        throw new Error(`${String(e.message).split('\n')[0]} — to accept invalid certificates set browser.ignoreHTTPSErrors: true in .fastqa/config.json`);
+                        throw new Error(`${pwFirstLine(e)} — to accept invalid certificates set browser.ignoreHTTPSErrors: true in .fastqa/config.json`);
                     throw e;
                 }
                 if (moved)
@@ -778,7 +790,7 @@ export async function runStep(session, s, tmpl, o = {}) {
                         return movedLine(moved, MOVED_CAP_MS) + (coast ? `; ${coast}` : '');
                     }
                     catch (e) {
-                        return `what the swipe moved was not checked: ${String(e?.message || e).split('\n')[0]}`;
+                        return `what the swipe moved was not checked: ${pwFirstLine(e)}`;
                     }
                     finally {
                         st.dispose().catch(() => { });
@@ -851,7 +863,7 @@ export async function runStep(session, s, tmpl, o = {}) {
                         return want ? wheelLine({ dir: w.dir, end: w.end, px }, await st.evaluate(movedAfter, MOVED_CAP_MS), MOVED_CAP_MS) : undefined;
                     }
                     catch (e) {
-                        return `what the wheel moved was not checked: ${String(e?.message || e).split('\n')[0]}`;
+                        return `what the wheel moved was not checked: ${pwFirstLine(e)}`;
                     }
                     finally {
                         st.dispose().catch(() => { });
@@ -1288,14 +1300,14 @@ export async function runStep(session, s, tmpl, o = {}) {
                 const v = need(s, 'value');
                 if (!(await poll(session.signal, async () => matches(page.url(), v), timeout)))
                     throw new Error(`url is ${q(page.url())}, expected ${q(v)}`);
-                recorded.code = `await expect(page).toHaveURL(${isRe(v) ? v : 'new RegExp(' + q(escapeRe(v)) + ')'});`;
+                recorded.code = `await expect(page).toHaveURL(${isRe(v) ? reCode(v) : 'new RegExp(' + q(escapeRe(v)) + ')'});`;
                 break;
             }
             case 'expect_title': {
                 const v = need(s, 'value');
                 if (!(await poll(session.signal, async () => matches(await page.title(), v), timeout)))
                     throw new Error(`title is ${q(await page.title())}`);
-                recorded.code = `await expect(page).toHaveTitle(${isRe(v) ? v : 'new RegExp(' + q(escapeRe(v)) + ')'});`;
+                recorded.code = `await expect(page).toHaveTitle(${isRe(v) ? reCode(v) : 'new RegExp(' + q(escapeRe(v)) + ')'});`;
                 break;
             }
             case 'expect_value': {
@@ -1306,10 +1318,21 @@ export async function runStep(session, s, tmpl, o = {}) {
                 const v = s.value ?? '';
                 const r = await resolve(need(s, 'target'), 'value', timeout, s.frame, opt);
                 target = r.loc;
-                const k = await r.loc.evaluate(valueKindInPage, undefined, { timeout }).catch(() => ({ kind: 'field', what: '', prop: false }));
-                const who = q(s.target);
+                // what kind of field it is, read with time of its own (a tiny step timeout must not make it unknown); unknown is
+                // treated as a password field (fail closed, FQA-199)
+                const k = await r.loc.evaluate(valueKindInPage, undefined, { timeout: Math.max(timeout, 2_000) }).catch(() => ({ kind: 'field', what: 'field of unknown kind', prop: false }));
+                const who = shownTarget(s.target);
                 if (k.kind === 'none')
                     throw new Error(`${who} is not a field and has no value: expect_text checks its text`);
+                // a password or hidden field (or one that holds a secret the server knows) is compared only for equality with one
+                // {{variable}} the operator set: a value written in clear, a pattern or a part would tell its value by passing or
+                // failing, and a failure never shows what the field holds (FQA-199)
+                const oneVar = !!(tmpl?.value && /^\{\{\w+\}\}$/.test(tmpl.value) && s.value !== tmpl.value);
+                let secretField = k.kind === 'field' && /^(password|hidden) field$|unknown kind/.test(k.what);
+                // a final refusal (TargetResolutionError without retry): poll() hands it on instead of trying again
+                const refuseSecret = () => new TargetResolutionError(`${who} is ${secretField && k.what !== 'field' ? `a ${k.what}` : 'a field that holds a secret'}: its value is compared only for equality with one {{variable}} you set (a value written in clear, a pattern or a part would tell it by passing or failing)`);
+                if (secretField && !oneVar)
+                    throw refuseSecret();
                 const state = k.kind === 'state';
                 const num = k.kind === 'number';
                 const want = v.trim().toLowerCase();
@@ -1318,21 +1341,36 @@ export async function runStep(session, s, tmpl, o = {}) {
                 if (num && !isRe(v) && (!v.trim() || !Number.isFinite(Number(v.trim()))))
                     throw new Error(`${who} is a ${k.what}: its value is a number, expected ${q(v)}`);
                 let actual = '';
+                // exact (a script's toHaveValue): the whole value, as Playwright compares it; a secret field: equality always
+                const exact = !!s.exact || secretField;
                 const same = (a) => (state ? a === want
                     : num ? (isRe(v) ? matches(a, v) : a !== '' && Number(a) === Number(v.trim()))
-                        : k.kind === 'text' ? (v === '' ? !a.trim() : textMatches(a, v))
-                            : v === '' ? a === '' : matches(a, v));
+                        : exact && !isRe(v) ? a === v
+                            : k.kind === 'text' ? (v === '' ? !a.trim() : textMatches(a, v))
+                                : v === '' ? a === '' : matches(a, v));
                 const read = () => (k.kind === 'field' ? r.loc.inputValue({ timeout: 300 }) : r.loc.evaluate(valueInPage, undefined, { timeout: 300 }));
-                const ok = await poll(session.signal, async () => same(actual = await read()), timeout);
+                // a field whose value holds a secret the server knows (a {{variable}} typed into it) is a secret field too
+                const ok = await poll(session.signal, async () => {
+                    actual = await read();
+                    if (!secretField && actual && session.redactor.text(actual) !== actual) {
+                        secretField = true;
+                        if (!oneVar)
+                            throw refuseSecret();
+                    }
+                    return secretField ? actual === v : same(actual);
+                }, timeout);
                 if (!ok)
-                    throw new Error(`value is ${q(actual)}, expected ${v === '' ? 'an empty field' : q(state ? want : v)}`);
+                    throw new Error(secretField ? `${who} does not hold the value of ${tmpl?.value} (neither value is shown)` : `value is ${q(actual)}, expected ${v === '' ? 'an empty field' : q(state ? want : v)}`);
                 // the export asserts the same thing: the checked state, the number (the property a <progress> or <meter> draws,
                 // or the aria-valuenow a progress bar says), or the field's value
+                // a {{variable}}: the export reads it from the environment, as replay does; the value itself never enters the code
+                const templated = !!(tmpl?.value && /\{\{\w+\}\}/.test(tmpl.value));
                 const code = state ? `await expect(${r.code}).${want === 'checked' ? '' : 'not.'}toBeChecked();`
-                    : num && k.prop ? (isRe(v) ? `await expect.poll(() => ${r.code}.evaluate((el: any) => String(el.value))).toMatch(${v});` : `await expect(${r.code}).toHaveJSProperty('value', ${Number(v.trim())});`)
-                        : num ? `await expect(${r.code}).toHaveAttribute('aria-valuenow', ${isRe(v) ? v : q(actual)});`
-                            : k.kind === 'text' && v !== '' && !isRe(v) && /\s/.test(v.trim()) ? `await expect(${r.code}).toHaveText(new RegExp(${q(escapeRe(oneSpace(v).trim()).replace(/ /g, '\\s*'))}));`
-                                : `await expect(${r.code}).${k.kind === 'text' ? 'toHaveText' : 'toHaveValue'}(${v === '' ? q('') : isRe(v) ? v : `new RegExp(${q(escapeRe(v))})`});`;
+                    : templated && !isRe(v) ? `await expect(${r.code}).${k.kind === 'text' ? 'toContainText' : 'toHaveValue'}(${V(v)});`
+                        : num && k.prop ? (isRe(v) ? `await expect.poll(() => ${r.code}.evaluate((el: any) => String(el.value))).toMatch(${reCode(v)});` : `await expect(${r.code}).toHaveJSProperty('value', ${Number(v.trim())});`)
+                            : num ? `await expect(${r.code}).toHaveAttribute('aria-valuenow', ${isRe(v) ? reCode(v) : q(actual)});`
+                                : k.kind === 'text' && v !== '' && !isRe(v) && /\s/.test(v.trim()) ? `await expect(${r.code}).toHaveText(new RegExp(${q(escapeRe(oneSpace(v).trim()).replace(/ /g, '\\s*'))}));`
+                                    : `await expect(${r.code}).${k.kind === 'text' ? 'toHaveText' : 'toHaveValue'}(${v === '' ? q('') : isRe(v) ? reCode(v) : `new RegExp(${q(escapeRe(v))})`});`;
                 recorded = { ...s, target: r.record, frame: r.frame, ...keep(r), code };
                 break;
             }
@@ -1413,7 +1451,7 @@ export async function runStep(session, s, tmpl, o = {}) {
                             unsure = '';
                             break;
                         }
-                        unsure = String(e?.message ?? e).split('\n')[0];
+                        unsure = pwFirstLine(e);
                     }
                     if (Date.now() >= end)
                         break;
@@ -1432,10 +1470,12 @@ export async function runStep(session, s, tmpl, o = {}) {
                 // Only a raw selector can be exported faithfully: a semantic target is resolved by several strategies at run time.
                 // The export says exactly what replay checks: no visible match.
                 const raw = /^testid=/.test(target) ? `page.getByTestId(${q(target.slice(7))})` : `page.locator(${q(target.replace(/^css=/, ''))})`;
-                recorded.code = /^(css=|#|\[|\.|testid=)/.test(target) && !s.frame && !s.within
-                    ? seen.off ? `await expect(${raw}.first()).not.toBeInViewport(); // outside the page's edges, though it has a box`
-                        : `await expect(${raw}.filter({ visible: true })).toHaveCount(0);`
-                    : `// fastqa:unsupported expect_hidden ${q(target)} (semantic target; enforced by fastqa replay only)`;
+                const hiddenChain = parseChainTarget(target);
+                recorded.code = hiddenChain ? (seen.off ? `await expect(${chainCode(hiddenChain)}.first()).not.toBeInViewport(); // outside the page's edges, though it has a box` : `await expect(${chainCode(hiddenChain)}.filter({ visible: true })).toHaveCount(0);`)
+                    : /^(css=|#|\[|\.|testid=)/.test(target) && !s.frame && !s.within
+                        ? seen.off ? `await expect(${raw}.first()).not.toBeInViewport(); // outside the page's edges, though it has a box`
+                            : `await expect(${raw}.filter({ visible: true })).toHaveCount(0);`
+                        : `// fastqa:unsupported expect_hidden ${q(target)} (semantic target; enforced by fastqa replay only)`;
                 break;
             }
             case 'expect_count': {
@@ -1444,6 +1484,16 @@ export async function runStep(session, s, tmpl, o = {}) {
                 // wrong reason. Words that cannot be meant as a selector are counted by their visible name, and the line says so.
                 const sel = need(s, 'target');
                 const n = Number(need(s, 'value'));
+                // a script's locator (pw=): every match counts, hidden or not, as Playwright's toHaveCount counts them
+                const chain = parseChainTarget(sel);
+                if (chain) {
+                    const built = buildChain(page, chain);
+                    let c = -1;
+                    if (!(await poll(session.signal, async () => (c = await built.loc.count()) === n, timeout)))
+                        throw new Error(`count is ${c}, expected ${n}`);
+                    recorded.code = `await expect(${built.code}).toHaveCount(${n});`;
+                    break;
+                }
                 const byName = !looksLikeSelector(sel);
                 const loc = page.locator(sel.replace(/^css=/, ''));
                 let c = -1;
@@ -1633,7 +1683,7 @@ export async function runStep(session, s, tmpl, o = {}) {
     }
     catch (e) {
         const full = String(e?.message || e);
-        const msg = full.split('\n')[0].replace(/^(?:locator|elementHandle)\.\w+: /, '');
+        const msg = pwFirstLine(full);
         return { ok: false, ms: Date.now() - t0, line: `✗ ${label}${tookPart(took)}${taken}${whole} — ${msg}`, facts: [...facts, ...await explain(full, s, target)] };
     }
 }
@@ -1857,6 +1907,9 @@ function valueKindInPage(el) {
         return { kind: 'state', what: named(role === 'switch' ? 'switch' : type), prop: false };
     if (/^(checkbox|radio|switch|menuitemcheckbox|menuitemradio)$/.test(role))
         return { kind: 'state', what: named(role), prop: false };
+    // a password or hidden field: its value is never compared against a value given in clear, nor shown (FQA-199)
+    if (tag === 'INPUT' && (type === 'password' || type === 'hidden'))
+        return { kind: 'field', what: type === 'password' ? 'password field' : 'hidden field', prop: false };
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT')
         return { kind: 'field', what: '', prop: false };
     if (tag === 'PROGRESS' || tag === 'METER')
@@ -1929,6 +1982,11 @@ function maskish(s) {
 function envLiteral(t) {
     return '`' + t.replace(/`/g, '\\`').replace(/\{\{(\w+)\}\}/g, (_, k) => '${process.env.FASTQA_VAR_' + k + ' ?? ""}') + '`';
 }
+/**
+ * A value written as /regex/flags, as exported code writes it: new RegExp("source", "flags"). Never the literal itself,
+ * which a source like `x/,(code),/y` would close early and turn into code that runs where the spec runs (FQA-199).
+ */
+function reCode(v) { const m = /^\/(.+)\/([dgimsuy]*)$/.exec(v); return m ? `new RegExp(${JSON.stringify(m[1])}, ${JSON.stringify(m[2])})` : JSON.stringify(v); }
 const isRe = (v) => { const m = /^\/(.+)\/([dgimsuy]*)$/.exec(v); if (!m)
     return false; try {
     new RegExp(m[1], m[2]);
@@ -1938,7 +1996,7 @@ catch {
     return false;
 } };
 function escapeRe(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
-function regexOrString(v) { return isRe(v) ? v : q(v); }
+function regexOrString(v) { return isRe(v) ? reCode(v) : q(v); }
 /** placeholder name/value pairs that were substituted into a bound step (never serialized) */
 export const boundVars = new WeakMap();
 /** Replace {{var}} placeholders. Values of secret-looking variables are registered with the session's redactor. */

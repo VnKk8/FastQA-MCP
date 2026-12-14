@@ -1,9 +1,50 @@
-import { promises as fs } from 'node:fs';
+import { promises as fs, statSync, mkdirSync, rmdirSync } from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { randomBytes } from 'node:crypto';
 
+/**
+ * The project folder a client named as its root (MCP roots), taken when the server started outside any project
+ * (outsideProject): Claude Desktop starts servers in its own folder or the home folder, where saved flows and a
+ * project's config.json are not. Set once, by the server (index.ts); the command line never has one.
+ */
+let rootDir: string | undefined;
+export const useRootDir = (dir: string) => { rootDir = dir; };
+/**
+ * A working folder outside any project where FastQA cannot keep its files, with no FASTQA_DIR and no root named: Claude
+ * Desktop starts servers in C:\Windows\System32, and every screenshot, flow and report was lost there without a word.
+ * The files then go to .fastqa in the home folder, and the first open says so. Checked once, by making a folder there
+ * and removing it at once; a project folder is never checked (a write that fails there is said where it fails).
+ */
+let homeBase: string | null | undefined; // undefined: not checked yet; null: the working folder is used
+let homeNote: string | undefined;
+function usable(dir: string, parent: string): boolean {
+  try { return statSync(dir).isDirectory(); } catch { /* not there yet */ }
+  const probe = path.join(parent, `.fastqa-probe-${randomBytes(4).toString('hex')}`);
+  try { mkdirSync(probe); rmdirSync(probe); return true; } catch { return false; }
+}
+function workingBase(): string {
+  if (homeBase === undefined) {
+    homeBase = null;
+    const cwd = process.cwd();
+    if (outsideProject(cwd) && !usable(path.join(cwd, '.fastqa'), cwd)) {
+      homeBase = os.homedir();
+      homeNote = `↳ files: ${path.join(homeBase, '.fastqa')} (this server started in ${cwd}, where it cannot write, and the client named no project folder)`;
+    }
+  }
+  return homeBase ?? process.cwd();
+}
 /** Where flows, reports, artifacts, sessions and config.json live. */
-export const FLOW_DIR = () => path.resolve(process.env.FASTQA_DIR || path.join(process.cwd(), '.fastqa'));
+export const FLOW_DIR = () => path.resolve(process.env.FASTQA_DIR || path.join(rootDir ?? workingBase(), '.fastqa'));
+/** The line that says the files went to the home folder because the working folder cannot be written: once. */
+export function takeHomeNote(): string | undefined { FLOW_DIR(); const n = homeNote; homeNote = undefined; return n; }
+/** A working folder no project lives in: the home folder, a drive's root, an app's, a package cache's or the system's. */
+export function outsideProject(cwd = process.cwd(), home = os.homedir()): boolean {
+  const c = path.resolve(cwd);
+  if (c === path.resolve(home) || c === path.parse(c).root) return true;
+  // AppData holds the apps' folders (Claude Desktop's own) but also the temp folder, where a scratch project may live
+  return /[\\/](AppData(?![\\/]Local[\\/]Temp([\\/]|$))|Program Files( \(x86\))?|Applications|Library|_npx|node_modules|System32|Windows|\.npm|\.bun|\.cache)([\\/]|$)/i.test(c);
+}
 /** File-system safe name: no separators, no traversal. */
 export const safe = (n: string) => n.replace(/[^\w.-]+/g, '-').slice(0, 80);
 /** Path relative to the fastqa dir with forward slashes, for use inside artifacts (never absolute). */

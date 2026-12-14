@@ -34,7 +34,12 @@ interface TaskRecord {
 }
 
 const tasks = new Map<string, TaskRecord>();
-/** The request a task carries on, by its JSON-RPC id: the tool wrapper takes the task's cancellation signal from here. */
+/**
+ * The request a task carries on, by its JSON-RPC id, while it runs: the tool wrapper takes the task's cancellation
+ * signal from here. A request id is not a task's identity: once the task has ended its id may be used again, and the
+ * entry is removed then (FQA-201), so a later call with the same id is its own call and never inherits the task's
+ * cancellation.
+ */
 const byRequest = new Map<string | number, TaskRecord>();
 let n = 0;
 
@@ -49,7 +54,7 @@ export function taskOfLane(lane: string, requestId: unknown): string | undefined
 const now = () => new Date().toISOString();
 function sweep(): void {
   const t = Date.now();
-  for (const [id, r] of tasks) if (r.status !== 'working' && r.endsMs !== undefined && t - r.endsMs > TTL_MS) { tasks.delete(id); byRequest.delete(r.requestId); }
+  for (const [id, r] of tasks) if (r.status !== 'working' && r.endsMs !== undefined && t - r.endsMs > TTL_MS) { tasks.delete(id); if (byRequest.get(r.requestId) === r) byRequest.delete(r.requestId); }
 }
 const view = (r: TaskRecord) => ({
   taskId: r.taskId, status: r.status, createdAt: r.createdAt, lastUpdatedAt: r.lastUpdatedAt, ttlMs: TTL_MS, pollIntervalMs: POLL_MS,
@@ -79,15 +84,17 @@ export function tasksExtension(o: { asTask: (tool: string, args: Record<string, 
         void Promise.resolve().then(() => next(request, rctx)).then(
           (res) => { r.status = r.abort.signal.aborted ? 'cancelled' : 'completed'; r.result = res as Record<string, unknown>; },
           (e) => { r.status = r.abort.signal.aborted ? 'cancelled' : 'failed'; r.error = { code: Number((e as { code?: number })?.code) || -32603, message: String((e as Error)?.message ?? e).split('\n')[0].slice(0, 300) }; },
-        ).finally(() => { r.lastUpdatedAt = now(); r.endsMs = Date.now(); });
+        ).finally(() => { r.lastUpdatedAt = now(); r.endsMs = Date.now(); if (byRequest.get(r.requestId) === r) byRequest.delete(r.requestId); });
         return { resultType: 'task', ...view(r) } as never;
       });
       ctx.setRequestHandler('tasks/get', { params: z.object({ taskId: z.string() }).passthrough() }, async ({ taskId }) => {
+        sweep(); // an expired task is gone on every lookup, not only when a new one starts
         const r = tasks.get(taskId);
         if (!r) throw unknownTask(taskId);
         return { resultType: 'complete', ...view(r) } as never;
       });
       ctx.setRequestHandler('tasks/cancel', { params: z.object({ taskId: z.string() }).passthrough() }, async ({ taskId }) => {
+        sweep();
         const r = tasks.get(taskId);
         if (!r) throw unknownTask(taskId);
         if (r.status !== 'working') throw Object.assign(new Error(`Task ${taskId} has ended (${r.status}): nothing to cancel`), { code: -32602 });

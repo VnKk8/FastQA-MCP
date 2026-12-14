@@ -24,7 +24,12 @@ const POLL_MS = 500;
 /** Tasks held at once (running and finished); a new one past it is not made a task: the call is answered as usual. */
 const MAX_TASKS = 32;
 const tasks = new Map();
-/** The request a task carries on, by its JSON-RPC id: the tool wrapper takes the task's cancellation signal from here. */
+/**
+ * The request a task carries on, by its JSON-RPC id, while it runs: the tool wrapper takes the task's cancellation
+ * signal from here. A request id is not a task's identity: once the task has ended its id may be used again, and the
+ * entry is removed then (FQA-201), so a later call with the same id is its own call and never inherits the task's
+ * cancellation.
+ */
 const byRequest = new Map();
 let n = 0;
 /** The cancellation signal of the task this request runs as, if it does (tasks/cancel aborts it). */
@@ -42,7 +47,8 @@ function sweep() {
     for (const [id, r] of tasks)
         if (r.status !== 'working' && r.endsMs !== undefined && t - r.endsMs > TTL_MS) {
             tasks.delete(id);
-            byRequest.delete(r.requestId);
+            if (byRequest.get(r.requestId) === r)
+                byRequest.delete(r.requestId);
         }
 }
 const view = (r) => ({
@@ -71,16 +77,19 @@ export function tasksExtension(o) {
                 tasks.set(r.taskId, r);
                 byRequest.set(r.requestId, r);
                 // the call runs on as it would have: its answer becomes the task's result
-                void Promise.resolve().then(() => next(request, rctx)).then((res) => { r.status = r.abort.signal.aborted ? 'cancelled' : 'completed'; r.result = res; }, (e) => { r.status = r.abort.signal.aborted ? 'cancelled' : 'failed'; r.error = { code: Number(e?.code) || -32603, message: String(e?.message ?? e).split('\n')[0].slice(0, 300) }; }).finally(() => { r.lastUpdatedAt = now(); r.endsMs = Date.now(); });
+                void Promise.resolve().then(() => next(request, rctx)).then((res) => { r.status = r.abort.signal.aborted ? 'cancelled' : 'completed'; r.result = res; }, (e) => { r.status = r.abort.signal.aborted ? 'cancelled' : 'failed'; r.error = { code: Number(e?.code) || -32603, message: String(e?.message ?? e).split('\n')[0].slice(0, 300) }; }).finally(() => { r.lastUpdatedAt = now(); r.endsMs = Date.now(); if (byRequest.get(r.requestId) === r)
+                    byRequest.delete(r.requestId); });
                 return { resultType: 'task', ...view(r) };
             });
             ctx.setRequestHandler('tasks/get', { params: z.object({ taskId: z.string() }).passthrough() }, async ({ taskId }) => {
+                sweep(); // an expired task is gone on every lookup, not only when a new one starts
                 const r = tasks.get(taskId);
                 if (!r)
                     throw unknownTask(taskId);
                 return { resultType: 'complete', ...view(r) };
             });
             ctx.setRequestHandler('tasks/cancel', { params: z.object({ taskId: z.string() }).passthrough() }, async ({ taskId }) => {
+                sweep();
                 const r = tasks.get(taskId);
                 if (!r)
                     throw unknownTask(taskId);

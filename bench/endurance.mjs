@@ -10,6 +10,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } fro
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { start } from './demo-server.mjs';
+import { RUNTIME } from './lib.mjs';
 
 const args = Object.fromEntries(process.argv.slice(2).map((a) => { const [k, v = 'true'] = a.replace(/^--/, '').split('='); return [k, v]; }));
 const MINUTES = Number(args.minutes || 1);
@@ -24,7 +25,7 @@ const shop = JSON.parse(readFileSync('bench/fixtures/openapi-shop.json', 'utf8')
 copyFileSync('bench/fixtures/openapi-shop.json', contract);
 writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ quality: { contracts: [{ spec: 'contracts/shop.json' }] }, capture: { payloads: 'json', allowedOrigins: [base] } }));
 let stderr = '';
-const transport = new StdioClientTransport({ command: 'node', args: [path.resolve(args.dist || 'dist/index.js')], env: { ...process.env, FASTQA_DIR: dir, FASTQA_VAR_password: 'soak-secret-4417' }, stderr: 'pipe' });
+const transport = new StdioClientTransport({ command: RUNTIME.exe, args: RUNTIME.args(path.resolve(args.dist || 'dist/index.js')), env: { ...process.env, FASTQA_DIR: dir, FASTQA_VAR_password: 'soak-secret-4417' }, stderr: 'pipe' });
 transport.stderr?.on('data', (d) => { stderr += d; });
 const c = new Client({ name: 'soak', version: '0' });
 await c.connect(transport);

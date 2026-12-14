@@ -5,13 +5,14 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { start } from './demo-server.mjs';
+import { RUNTIME } from './lib.mjs';
 
 const srv = await start();
 const base = `http://127.0.0.1:${srv.address().port}`;
 const dir = mkdtempSync(path.join(tmpdir(), 'fastqa-'));
 const transport = new StdioClientTransport({
-  command: 'node',
-  args: [path.resolve('dist/index.js')],
+  command: RUNTIME.exe,
+  args: RUNTIME.args(path.resolve('dist/index.js')),
   env: { ...process.env, FASTQA_DIR: dir, FASTQA_VAR_password: 'secret123' },
 });
 const client = new Client({ name: 'e2e', version: '0' });

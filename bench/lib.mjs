@@ -2,19 +2,46 @@
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { Client } from "@modelcontextprotocol/client";
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
-import { exec, spawn } from 'node:child_process';
-import { promisify } from 'node:util';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 /** The build under test. FASTQA_TEST_DIST points the suites at another build (used to show a regression test failing on an older one). */
 export const DIST = path.resolve(process.env.FASTQA_TEST_DIST || 'dist/index.js');
 
+/**
+ * The runtime the server under test runs on (FQA-204): FASTQA_TEST_RUNTIME is "node" (the default: the Node that runs
+ * the tests) or the path of a Bun executable, which runs the server with --bun (so that bun never hands it to Node
+ * because of its shebang). The test runner itself stays on Node; only the server and its CLI change runtime.
+ */
+const runtimeExe = (() => {
+  const r = process.env.FASTQA_TEST_RUNTIME;
+  if (!r || r === 'node') return process.execPath;
+  return path.resolve(r);
+})();
+export const RUNTIME = { exe: runtimeExe, bun: /(^|[\\/])bun(\.exe)?$/i.test(runtimeExe), args: (...a) => (/(^|[\\/])bun(\.exe)?$/i.test(runtimeExe) ? ['--bun', ...a] : a) };
+/** The command line that starts the server under test (argument arrays, never a shell string). */
+export const server = (...extra) => ({ command: RUNTIME.exe, args: RUNTIME.args(DIST, ...extra) });
+
+/**
+ * What a running process really is: its executable, read from the operating system (FQA-204: a server that bun handed
+ * to Node would otherwise pass as running on Bun).
+ */
+export function processExe(pid) {
+  try {
+    if (process.platform === 'win32') return execFileSync('powershell', ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId=${Number(pid)}").ExecutablePath`], { encoding: 'utf8' }).trim();
+    if (process.platform === 'linux') return execFileSync('readlink', [`/proc/${Number(pid)}/exe`], { encoding: 'utf8' }).trim();
+    return execFileSync('ps', ['-o', 'comm=', '-p', String(Number(pid))], { encoding: 'utf8' }).trim();
+  } catch { return ''; }
+}
+/** The runtime of the executable that runs a process: 'bun', 'node' or '' (unknown). */
+export const runtimeOf = (exe) => (/(^|[\\/])bun(\.exe)?$/i.test(exe) ? 'bun' : /(^|[\\/])node(\.exe)?$/i.test(exe) ? 'node' : '');
+
 /** Starts a fastqa server with its own FASTQA_DIR. `config` is written to <dir>/config.json before the server starts. */
 export async function connect({ env = {}, config, dir, prefix = 'fq-' } = {}) {
   dir ??= mkdtempSync(path.join(tmpdir(), prefix));
   if (config) { mkdirSync(dir, { recursive: true }); writeFileSync(path.join(dir, 'config.json'), JSON.stringify(config, null, 2)); }
-  const transport = new StdioClientTransport({ command: 'node', args: [DIST], env: { ...process.env, FASTQA_DIR: dir, FASTQA_VAR_password: 'secret123', ...env }, stderr: 'pipe' });
+  const transport = new StdioClientTransport({ ...server(), env: { ...process.env, FASTQA_DIR: dir, FASTQA_VAR_password: 'secret123', ...env }, stderr: 'pipe' });
   const stderr = [];
   transport.stderr?.on('data', (d) => stderr.push(String(d)));
   const c = new Client({ name: 'test', version: '0' });
@@ -30,7 +57,8 @@ export async function connect({ env = {}, config, dir, prefix = 'fq-' } = {}) {
  */
 export async function rawServer({ env = {}, prefix = 'fq-raw-' } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), prefix));
-  const child = spawn('node', [DIST], { env: { ...process.env, FASTQA_DIR: dir, FASTQA_VAR_password: 'secret123', ...env }, stdio: ['pipe', 'pipe', 'ignore'] });
+  const s = server();
+  const child = spawn(s.command, s.args, { env: { ...process.env, FASTQA_DIR: dir, FASTQA_VAR_password: 'secret123', ...env }, stdio: ['pipe', 'pipe', 'ignore'] });
   const waiters = new Map(); const order = []; let buf = '';
   child.stdout.on('data', (d) => {
     buf += d;
@@ -78,6 +106,10 @@ export function suite(title) {
   return { check, has, lacks, done };
 }
 
-/** Runs the CLI and resolves with { code, stdout, stderr } (never rejects). */
-export const cli = (args, env = {}) =>
-  promisify(exec)(`node "${DIST}" ${args}`, { env: { ...process.env, ...env } }).then((r) => ({ code: 0, ...r }), (e) => ({ code: e.code, stdout: e.stdout ?? '', stderr: e.stderr ?? '' }));
+/** Splits a CLI argument string as a shell would for the simple quoting the suites use ('…', "…", plain words). */
+const argv = (s) => [...s.matchAll(/'([^']*)'|"([^"]*)"|(\S+)/g)].map((m) => m[1] ?? m[2] ?? m[3]);
+/** Runs the CLI on the runtime under test and resolves with { code, stdout, stderr } (never rejects). */
+export const cli = (args, env = {}) => new Promise((resolve) => {
+  const s = server(...argv(args));
+  execFile(s.command, s.args, { env: { ...process.env, ...env }, maxBuffer: 32 * 1024 * 1024 }, (e, stdout, stderr) => resolve({ code: e ? (typeof e.code === 'number' ? e.code : 1) : 0, stdout: stdout ?? '', stderr: stderr ?? '' }));
+});

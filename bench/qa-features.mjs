@@ -7,12 +7,13 @@ import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { start } from './demo-server.mjs';
+import { RUNTIME } from './lib.mjs';
 
 const srv = await start();
 const base = `http://127.0.0.1:${srv.address().port}`;
 const dir = mkdtempSync(path.join(tmpdir(), 'fqq-'));
 const c = new Client({ name: 'qa', version: '0' });
-await c.connect(new StdioClientTransport({ command: 'node', args: [path.resolve('dist/index.js')], env: { ...process.env, FASTQA_DIR: dir, FASTQA_VAR_password: 'secret123', FASTQA_VAR_email: 'john@example.com' } }));
+await c.connect(new StdioClientTransport({ command: RUNTIME.exe, args: RUNTIME.args(path.resolve('dist/index.js')), env: { ...process.env, FASTQA_DIR: dir, FASTQA_VAR_password: 'secret123', FASTQA_VAR_email: 'john@example.com' } }));
 let fails = 0;
 const call = async (name, args, expect = []) => {
   const r = await c.callTool({ name, arguments: args });

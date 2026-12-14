@@ -2,6 +2,66 @@
 
 All notable changes to `fastqa-mcp`. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.2.0 (2026-12-13)
+
+Still eight tools and six runtime dependencies.
+- **New:** a run view for people in Claude Desktop, claude.ai, OpenCode and Codex; the person marks what failed (a bug, expected, or a question for the owner) in that view or in the terminal's own form, and FastQA writes the bug reports in the usual shape from what it recorded; the agent can ask the person a question in the client's own form; a script can pause at a checkpoint and go on in a later call; FastQA runs on Bun from the same npm package; a server started outside a project keeps its files in the project the client names.
+- **Changed:** a script's checks mean what Playwright's mean, and they are recorded for replay.
+- **Fixed:** the rest is correctness and safety. Each fault below was first shown on 1.1.0 with a page or a client built for it, then fixed.
+
+### Added
+
+- **A run view in Claude Desktop, claude.ai, OpenCode and Codex.** A result was text for the agent, and a person watching saw tool calls go by. In hosts that show MCP Apps, each `act` now comes with a panel, one slim line when all is well and opened in full for a failure, a lead, a paused run or a question. It reads as sentences (no refs, no step syntax, none of the agent's raw text): what passed and failed, the QA line, the scope of the plan, and a script run followed live, with Resume and Cancel when it is paused at a checkpoint. A failed check shows the page at the failure, how often it failed, Run again, and "Is this a bug?". `close` comes with the session's summary. Buttons carry no colour at rest and are painted with FastQA's brush stroke on hover. It is one self-contained page with no network, it shows page text as text, and only clients that declare the extension get its data. Claude Code and other terminal hosts see no difference.
+- **The person marks what failed, and FastQA writes the bug reports.** A failed check said why it failed, and then it was the agent's word whether that was a bug. A failed check now gets an id (`C-1`) and a count of how often it failed when run in the session (`failed 2 of 3 times`, `passed this time`); a QA finding keeps its own (`F-001`). The person marks either: **a bug**, **expected** (kept apart from bugs), or **not sure**, a question for the owner with what should happen. In the run view these are buttons, with Undo; in a terminal client that shows forms (Claude Code and OpenCode declare them), `evidence {view: "review", ask: true}` asks the same in one form; with any other client the agent passes the person's words with `evidence {mark}`. Either way FastQA keeps the marks, and the agent reads the ones made in the panel in its next result, also in a host that does not pass on what a panel says. `evidence {view: "review"}` lists what failed by mark, with the scope still open; `report: true` writes one bug report per bug into `.fastqa/reports/` and one file with all of them. A report has the usual fields: title, severity (left to the person: FastQA does not judge business impact), status, how often it reproduced, environment, precondition, steps to reproduce from what the session recorded, expected and actual result, evidence and notes. Nothing in it is written by a model and no cause is stated. `act {recheck: "C-1"}` runs a failed check again, alone, on its page as it is, and refuses on another page.
+- **The agent can ask the person.** Some questions only the person can answer: is this label what the owner wants, may the run go on to the payment step. A script's `await qa.ask(question, {choices})` and the step `{do: "ask", value, target: "yes|no"}` put the question in the client's own form (MCP elicitation), and the answer goes back into the call: the script gets it, the step's line shows it. With Claude Code and OpenCode 2 the client sends the call again with the answer and nothing before the question runs twice; a client that cannot ask pauses and the agent gets the question. A question for a password, a key or a token is refused.
+- **A script can pause and go on.** A script ran in one call, and a long one ended when the call did. `await qa.checkpoint(label, data)` now pauses it at that point. The answer is `PAUSED` with a run id and the data. `act {run: {op: "resume", id, value}}` goes on from there, and nothing before the checkpoint runs again. `value` is what `qa.checkpoint` returns. A run that reaches 40 seconds pauses the same way at its next operation, instead of being cut off. `{op: "pause"}` asks a running script to pause and `{op: "cancel"}` stops it; both are answered at once, even while the run's own call is busy. A paused run keeps its lane for 10 minutes. Meanwhile the lane can be read and acted on, and what was done to it is noted.
+- **What a run did, in order: `evidence {view: "run", run, after}`.** Each action, check, read, pause and intervention is a numbered event, redacted, and at most 400 events are kept. `after` gives only what is new since the last read. When older events were dropped, the answer says how many.
+- **FastQA on Bun.** `bunx --bun fastqa-mcp@latest` runs the same package, with the same results. Bun reads a project's `.env` files by itself and Node does not. On Bun, FastQA ignores what came from them and says which variables it ignored, so the two runtimes see the same settings. A spec exported on Bun is the same file as one exported on Node. Playwright's browser download does not run on Bun here, so under Bun the download runs with the Node on the PATH when there is one ([Which browser](README.md#which-browser)). On Bun, the browser profile a session leaves is removed after it closes, as on Node.
+- **Files in the project when the server starts outside one.** Claude Desktop starts servers in its own folder, so saved flows and reports went there and a project's `config.json` was not found. A server started outside any project now asks the client once for its roots and keeps `.fastqa/` in the project folder the client names, and says so. `FASTQA_DIR`, an existing `.fastqa/` and `FASTQA_ROOTS=off` keep things where they were.
+
+### Changed
+
+- **A script's checks mean what Playwright's mean.**
+  - `toHaveValue("x")` passed on `"xyz"` and `toHaveValue("")` on any value. `toHaveText` and `toHaveValue` with a string now compare the whole text or value. `toContainText` is the part match.
+  - A check on an element that is not there failed. `toHaveValue("")`, `toBeDisabled`, `not.toBeChecked` and `not.toHaveText` had passed on it.
+  - A locator that matches several elements is refused for a check, as for an action. Before, it took the first.
+  - `toHaveURL` and `toHaveTitle` compare the whole address and title. A relative address is read against the page, as `page.goto` reads it.
+  - `waitForLoadState` waits for the state it names.
+  - A `/regex/` with `^` or `$` is about the whole text. `toBeChecked` is refused on an element that cannot be checked.
+- **A script's checks are recorded.** A replay of a script passed after the page had changed, because only the actions were recorded. Its checks are now recorded too, with the script's own locator, so the replay fails when the value changes. A script answers with structured content, like any act.
+- **A script's `page.goto` takes http and https addresses only, and its context refuses downloads.**
+- **A failed check's line is followed by its id and count** (`↳ C-1 · failed 1 of 1 time in this session`), the first one of a session with where the person marks it. `close` adds one line of what failed and how much of it is marked. The agent's guide asks it to let the person mark what failed before its report, and never to mark for them.
+- **A failed step's error no longer starts with the name of the Playwright call.** `page.goto: net::ERR_…` and `keyboard.press: Unknown key …` lost that prefix, like a locator's error already did. Each step's own label names the call, and the text is now the same on Node and on Bun, which names the call differently.
+
+### Fixed
+
+- **Claude Desktop: the run view's data, the question forms and the project folder.** Claude Desktop declares MCP Apps and roots when it connects, then sends every call with per-request capabilities that name only tasks. FastQA read those in place of what it declared, so Claude Desktop got no view data (its panels only said "the agent's reply has the details"), a client that declared forms was not asked in them, and roots were never asked for. What a client declares when it connects now holds for the session; a call's own capabilities can add to it, and such a session is asked the 2025 way.
+- **Files when the server starts where it cannot write.** Claude Desktop starts servers in `C:\Windows\System32`, and every failure screenshot, saved flow and report was lost there without a word. When no project is named and the working folder cannot be written, the files go to `.fastqa` in the home folder, and the first `open` says so.
+- **Marks from the panel when the host sends its calls to another server process.** Claude Desktop runs one FastQA process per connection and sends the panel's clicks to another one than the session's, which answered "No session". The session's failed checks, findings and marks are now also kept, redacted, in `.fastqa/review/<session>.json` (for a client that shows MCP Apps only): the other process marks and drafts the reports there, and the session's own process takes those marks in and says them in its next result. The panel confirms a mark from FastQA's answer also when the host drops the answer's `_meta`.
+- **A cancelled script no longer acts in the next call.** A click that a cancelled script was waiting on ran during the next call of the lane. A cancel or a timeout now waits for the operation in flight before it answers, and the next call of the lane waits for one that has still not ended. `close` and `open {fresh}` do not wait. Operations a script started and did not await are counted in its answer.
+- **A password or hidden field tells nothing about its value.**
+  - A check on such a field passed or failed by its value, and a failure printed the value. It is now compared only for equality with one `{{variable}}`. A value written in the script, a pattern or a part is refused.
+  - A field whose value holds a known secret is treated the same.
+  - When a field's kind cannot be read in time, it is treated as secret.
+  - A selector on the value attribute is refused in a script.
+  - Every message that reaches the script is redacted first.
+- **Bounds on what a script can ask.** A script could fill 300,000 characters and start any number of operations without awaiting them. Values, payloads and waiting operations are now bounded. Calls from any frame but the sandbox's are refused. WebRTC, workers, EventSource and `sendBeacon` are removed from the sandbox.
+- **An exported spec writes a regex as data.** A `/regex/` was written into the exported Playwright test as a literal, and a crafted pattern could close it and run code when the spec ran. It is now written as `new RegExp("…", "…")`. This applies to every step, not only to scripts.
+- **A task id can be used again after its task ended.** A client that reused a request id after cancelling a task got a task that was cancelled from the start. The id stayed taken for 10 minutes; now it is freed when the task ends.
+- **Data leads that were not leads.** 1.1.0 gave seven false data leads on pages built to show them:
+  - a pager's count taken for a list;
+  - a long table's count, when only part of the table was shown;
+  - a subtotal or an average row taken for a total;
+  - a rounded percentage;
+  - dates in an `en` page read in the wrong order;
+  - a column that happened to be in text order.
+
+  It also missed twin tables with one title. A table that is cut, hidden or paged no longer gets total checks; cells that span columns are placed in their columns; and leads are told apart by their values.
+
+### Documentation
+
+- README, reference, SECURITY.md and PRIVACY.md: checkpoints and runs, the journal, the run view, marking what failed and the bug reports, what a script's checks mean, Bun.
+
 ## 1.1.0 (2026-12-13)
 
 Still eight tools. New: a script instead of steps (`act {script}`), the step kinds `read` and `pause` with `act {resume}`, data leads, and MCP SDK v2 underneath. The runtime dependency `@modelcontextprotocol/sdk` 1.x is replaced by `@modelcontextprotocol/server` 2.x (still six runtime dependencies). A call written for 1.0 gives the same result as before: the check that compares results with 1.0.7 passes unchanged.

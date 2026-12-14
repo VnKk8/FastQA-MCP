@@ -7,6 +7,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { RUNTIME } from './lib.mjs';
 
 const args = Object.fromEntries(process.argv.slice(2).map((a) => { const [k, v = 'true'] = a.replace(/^--/, '').split('='); return [k, v]; }));
 const ROUNDS = Number(args.rounds || 5);
@@ -22,7 +23,7 @@ const srv = http.createServer((req, res) => {
 });
 await new Promise((r) => srv.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${srv.address().port}`;
-const transport = new StdioClientTransport({ command: 'node', args: [path.resolve(args.dist || 'dist/index.js')], env: { ...process.env, FASTQA_DIR: mkdtempSync(path.join(tmpdir(), 'fq-perf-scale-')) } });
+const transport = new StdioClientTransport({ command: RUNTIME.exe, args: RUNTIME.args(path.resolve(args.dist || 'dist/index.js')), env: { ...process.env, FASTQA_DIR: mkdtempSync(path.join(tmpdir(), 'fq-perf-scale-')) } });
 const c = new Client({ name: 'perf-scale', version: '0' });
 await c.connect(transport);
 const call = async (name, a) => (await c.callTool({ name, arguments: a })).content.map((x) => x.text ?? '').join('\n');
