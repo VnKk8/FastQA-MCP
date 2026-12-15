@@ -54,7 +54,7 @@ await c.tool(1, 'open', { url: `${base}/` });
 const t = await c.tool(7, 'act', long());
 check('a long act is a task', t.result?.resultType === 'task', JSON.stringify(t).slice(0, 200));
 const again = await c.tool(7, 'snapshot', {});
-check('a call that reuses the running task\'s request id is refused while the task holds the lane', /busy|still running|request id/i.test(c.textOf(again)), c.textOf(again).slice(0, 200));
+check('a call that reuses the running task\'s request id is refused while the task holds the lane', again.result?.isError === true && c.textOf(again).includes(`lane is busy with task ${t.result.taskId}`), c.textOf(again).slice(0, 200));
 await settle(c, t.result.taskId);
 
 // an id used again after its task was cancelled: the new call is not born cancelled

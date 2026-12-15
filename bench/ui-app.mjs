@@ -90,7 +90,7 @@ await page.setContent(`<!doctype html><html><body><iframe id="app" sandbox="allo
     const m = ev.data; window.hostLog.push(m.method || 'response');
     if (m.method === 'ui/initialize') post({ id: m.id, result: { protocolVersion: '2026-01-26', hostInfo: { name: 'test-host', version: '0' }, hostCapabilities: { serverTools: {}, updateModelContext: { text: {} } }, hostContext: { theme: 'dark' } } });
     else if (m.method === 'ui/notifications/initialized') { post({ method: 'ui/notifications/tool-input', params: { arguments: window.toolArgs } }); post({ method: 'ui/notifications/tool-result', params: window.toolResult }); }
-    else if (m.method === 'tools/call') { const r = await window.callTool(m.params.name, m.params.arguments); if (window.stripMeta) delete r._meta; post({ id: m.id, result: r }); }
+    else if (m.method === 'tools/call') { const r = window.rejectReview && (m.params.arguments.mark || m.params.arguments.report) ? {isError:true,content:[{type:'text',text:'Write failed. Nothing was marked.'}]} : window.rejectControl && m.params.arguments.run?.op ? {content:[{type:'text',text:'Wrong checkpoint. Nothing ran.'}]} : await window.callTool(m.params.name, m.params.arguments); if (window.stripMeta) delete r._meta; post({ id: m.id, result: r }); }
     else if (m.method === 'ui/update-model-context') { window.contextUpdates.push(m.params); post({ id: m.id, result: {} }); }
     else if (m.method === 'ui/notifications/size-changed') window.sizes.push(m.params);
     else if (m.id !== undefined) post({ id: m.id, result: {} });
@@ -118,6 +118,12 @@ const brushed = async (loc) => {
 };
 let paint = await brushed(app.getByRole('button', { name: 'Resume' }));
 check('a button paints FastQA\'s brush stroke on hover, not at rest (Resume)', paint.ok, JSON.stringify(paint));
+// A refused action must leave the checkpoint usable and send no success update.
+await page.evaluate(() => { window.rejectControl = true; });
+await app.getByRole('button', { name: 'Resume' }).click();
+await app.getByText('Wrong checkpoint. Nothing ran.').waitFor({timeout:5000}).catch(()=>{});
+check('a rejected resume sends no acknowledgement',await page.evaluate(()=>!window.contextUpdates.length) && await app.getByRole('button',{name:'Resume'}).isEnabled(), '');
+await page.evaluate(() => { window.rejectControl = false; });
 // the person resumes it from the view
 await app.getByRole('button', { name: 'Resume' }).click();
 ok = await titled('PASSED', 'Script finished', 15000);
@@ -204,10 +210,20 @@ const rest = await inFrame(() => { const b = [...document.querySelectorAll('butt
 check('…buttons have no colour at rest (the brush paints it on hover)', rest === 'rgba(0, 0, 0, 0)', rest);
 paint = await brushed(app.getByRole('button', { name: 'Real bug' }));
 check('…and "Real bug" paints the brush on hover', paint.ok, JSON.stringify(paint));
+const rejectWrite = async (label, error) => {
+  const size = await page.evaluate(() => { window.rejectReview = true; return window.contextUpdates.length; });
+  const button = app.getByRole('button', {name:label});
+  await button.click();
+  const shown = await app.getByText(error).first().waitFor({timeout:5000}).then(()=>true,()=>false);
+  check('a refused '+label+' remains retryable without notifying the model', shown && await button.isEnabled() && await page.evaluate(()=>window.contextUpdates.length)===size);
+  await page.evaluate(() => { window.rejectReview = false; });
+};
+await rejectWrite('Real bug','Write failed. Nothing was marked.');
 await app.getByRole('button', { name: 'Real bug' }).click();
 let ok2 = await app.locator('.marked', { hasText: 'REAL BUG' }).waitFor({ timeout: 8000 }).then(() => true, () => false);
 check('Real bug marks it in FastQA, the panel says so with the painted mark', ok2 && new RegExp(`bug\\s+${cid} `).test(await reviewOf()), await reviewOf());
 check('…and tells the model, where the host lets the panel', (await page.evaluate(() => window.contextUpdates)).some((u) => JSON.stringify(u).includes(`marked ${cid} a bug`)), '');
+await rejectWrite('Undo','Write failed. Nothing was marked.');
 await app.locator('.marked').getByRole('button', { name: 'Undo' }).click();
 ok2 = await app.getByRole('button', { name: 'Real bug' }).waitFor({ timeout: 8000 }).then(() => true, () => false);
 check('Undo takes the mark back: the question is asked again', ok2 && new RegExp(`not marked ${cid} `).test(await reviewOf()), '');
@@ -242,6 +258,7 @@ check('…a quick mark moves it to its group, and FastQA has it, also when the h
 await page.evaluate(() => { window.stripMeta = false; });
 // as in Claude Desktop: the panel's own calls come back without _meta, and the report is still drawn in full
 await page.evaluate(() => { window.stripMeta = true; });
+await rejectWrite('Draft 1 bug report','Report failed.');
 await app.getByRole('button', { name: 'Draft 1 bug report' }).click();
 ok2 = await app.locator('#who', { hasText: `bug report ${cid}` }).waitFor({ timeout: 10000 }).then(() => true, () => false);
 const rep = await app.locator('#board').innerText();

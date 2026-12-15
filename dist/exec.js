@@ -180,7 +180,8 @@ export async function runBatch(session, steps, o) {
             if (step.do === 'ask') {
                 const choices = (step.target ?? '').split('|').map((c) => c.trim()).filter(Boolean);
                 const qn = { message: session.redactor.text(step.value ?? ''), ...(choices.length ? { choices } : {}) };
-                const no = refuseQuestion(qn);
+                const no = choices.some(c => session.redactor.text(c) !== c) || qn.message !== (step.value ?? '')
+                    ? 'sensitive question or choice is not asked' : refuseQuestion(qn);
                 const num = o.number ? `${String(i + 1).padStart(2)}. ` : '';
                 if (no) {
                     ok = false;
@@ -191,6 +192,8 @@ export async function runBatch(session, steps, o) {
                     break;
                 }
                 const got = o.ask ? await o.ask(qn) : undefined;
+                if (got !== 'later')
+                    session.omissions.questions++;
                 if (got === undefined || got === 'later') {
                     // 'later': the call ends so that the client can ask; the ask step waits with the others and runs on the answer
                     // 'later': the ask step itself waits (paused counts the steps before it); else the question went to the agent
@@ -202,7 +205,7 @@ export async function runBatch(session, steps, o) {
                     assertions.notRun = rest.filter((x) => x.do.startsWith('expect_')).length || undefined;
                     break;
                 }
-                lines.push(`${num}✓ ask ${JSON.stringify(qn.message)} — ${got.action === 'accept' ? `answered: ${JSON.stringify(got.answer ?? '')}` : got.action === 'decline' ? 'the person declined to answer' : 'the person did not answer'}`);
+                lines.push(`${num}✓ ask ${JSON.stringify(qn.message)} — ${got.action === 'accept' ? `answered: ${JSON.stringify(got.answer ?? '')}` : got.action === 'decline' ? 'the person declined to answer' : 'the person cancelled the form'}`);
                 facts[i] = [];
                 continue;
             }
@@ -766,9 +769,9 @@ export async function finalize(session) {
     return summarize(obs, { final: true });
 }
 /** Structured mirror of a tool result (opt-in: mcp.structuredContent). Execution, assertions and policy stay separate. */
-export function structured(b, q) {
+export function structured(b, q, previous = 0) {
     return {
-        execution: b ? { status: b.cancelled ? 'cancelled' : b.ok ? 'passed' : 'failed', actionCount: b.failedAt ?? b.steps, ...(b.softFailed ? { failedChecks: b.softFailed } : {}), durationMs: b.ms, batchId: b.batchId } : undefined,
+        execution: b ? { status: b.cancelled ? 'cancelled' : b.paused !== undefined ? 'paused' : b.ok ? 'passed' : 'failed', actionCount: previous + (b.paused ?? b.failedAt ?? b.steps), ...(b.softFailed ? { failedChecks: b.softFailed } : {}), durationMs: b.ms, batchId: b.batchId } : undefined,
         assertions: b?.assertions,
         quality: q?.block,
     };

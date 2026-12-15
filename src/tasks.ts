@@ -20,6 +20,8 @@
  * Not done here: task status notifications on subscriptions (tasks/get is the specified way to follow a task; the SDK
  * cannot send an extension's notifications yet, and no host this was tested with listens for them).
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { acceptsUpdate } from './ask.js';
 import { z } from 'zod';
 import type { ServerExtension } from '@modelcontextprotocol/server';
 
@@ -41,50 +43,41 @@ interface Waiting {
 }
 interface TaskRecord {
   taskId: string; status: Status; createdAt: string; lastUpdatedAt: string; endsMs?: number;
-  lane: string; requestId: string | number; abort: AbortController; args: Record<string, unknown>;
+  lane: string; abort: AbortController;
   result?: Record<string, unknown>; error?: { code: number; message: string };
   waiting?: Waiting; rounds: number;
 }
 
 const tasks = new Map<string, TaskRecord>();
-/**
- * The request a task carries on, by its JSON-RPC id, while it runs: the tool wrapper takes the task's cancellation
- * signal from here. A request id is not a task's identity: once the task has ended its id may be used again, and the
- * entry is removed then (FQA-201), so a later call with the same id is its own call and never inherits the task's
- * cancellation.
- */
-const byRequest = new Map<string | number, TaskRecord>();
+// A client can reuse a JSON-RPC id as soon as the task receipt is sent.
+// Bind the signal to the executing continuation instead of indexing by wire id.
+const current = new AsyncLocalStorage<TaskRecord>();
 let n = 0;
-
-/** The cancellation signal of the task this request runs as, if it does (tasks/cancel aborts it). */
-export const taskSignal = (requestId: unknown): AbortSignal | undefined => (requestId === undefined ? undefined : byRequest.get(requestId as string | number)?.abort.signal);
-/** The task running in a lane, if one is: another call of the lane is refused while it runs. */
-export function taskOfLane(lane: string, requestId: unknown): string | undefined {
-  for (const t of tasks.values()) if (t.status === 'working' && t.lane === lane && t.requestId !== requestId) return t.taskId;
-  return undefined;
+export const taskSignal = () => current.getStore()?.abort.signal;
+export function taskOfLane(lane: string): string | undefined {
+  for (const t of tasks.values()) if (t.status === 'working' && t.lane === lane && t !== current.getStore()) return t.taskId;
 }
 
 const now = () => new Date().toISOString();
 /** What gives up a task's waiting call (a run at its question): set by the extension's options. */
-let giveUp: ((args: Record<string, unknown>) => void | Promise<void>) | undefined;
-/** A task's call ends: its record says how, and its request id is free again. */
+let giveUp: ((state?: string) => void | Promise<void>) | undefined;
+/** The record keeps the outcome of this Task, independent of any wire id. */
 function settle(r: TaskRecord, how: { result?: Record<string, unknown>; error?: { code: number; message: string }; status?: Status }): void {
   r.waiting = undefined;
   r.status = how.status ?? (r.abort.signal.aborted ? 'cancelled' : how.error ? 'failed' : 'completed');
   if (how.result) r.result = how.result;
   if (how.error) r.error = how.error;
   r.lastUpdatedAt = now(); r.endsMs = Date.now();
-  if (byRequest.get(r.requestId) === r) byRequest.delete(r.requestId);
 }
 function sweep(): void {
   const t = Date.now();
   for (const [id, r] of tasks) {
     // an answer that never came: the task ends, and what waited for it is given up (a run at its question)
     if (r.status === 'input_required' && r.waiting && t - r.waiting.since > TTL_MS) {
-      void Promise.resolve(giveUp?.(r.args)).catch(() => undefined);
+      void Promise.resolve(giveUp?.(r.waiting?.state)).catch(() => undefined);
       settle(r, { status: 'completed', result: { content: [{ type: 'text', text: `No answer came within ${TTL_MS / 60_000} minutes: what asked was given up. Nothing more ran.` }], isError: true } });
     }
-    if (r.status !== 'working' && r.status !== 'input_required' && r.endsMs !== undefined && t - r.endsMs > TTL_MS) { tasks.delete(id); if (byRequest.get(r.requestId) === r) byRequest.delete(r.requestId); }
+    if (r.status !== 'working' && r.status !== 'input_required' && r.endsMs !== undefined && t - r.endsMs > TTL_MS) { tasks.delete(id); }
   }
 }
 const view = (r: TaskRecord) => ({
@@ -100,7 +93,7 @@ const unknownTask = (taskId: string) => Object.assign(new Error(`Unknown task ${
  * The extension. `asTask` decides which calls become tasks (the server is the sole decider): long ones only, since a
  * task costs the client at least one more request. `laneOf` names a call's lane, as the call order does.
  */
-export function tasksExtension(o: { asTask: (tool: string, args: Record<string, unknown>) => boolean; laneOf: (args: Record<string, unknown>) => string; giveUp?: (args: Record<string, unknown>) => void | Promise<void> }): ServerExtension {
+export function tasksExtension(o: { asTask: (tool: string, args: Record<string, unknown>) => boolean; laneOf: (args: Record<string, unknown>) => string; inUse?: (lane: string) => boolean; giveUp?: (state?: string) => void | Promise<void> }): ServerExtension {
   giveUp = o.giveUp;
   return {
     id: TASKS_ID,
@@ -112,14 +105,19 @@ export function tasksExtension(o: { asTask: (tool: string, args: Record<string, 
         const args = params.arguments ?? {};
         sweep();
         if (!caps?.extensions || !(TASKS_ID in caps.extensions) || !params.name || !o.asTask(params.name, args) || tasks.size >= MAX_TASKS) return next(request, rctx);
+        // Reserve once before dispatch so a simultaneous second Task cannot
+        // take this lane while the SDK is still validating the first handler.
+        const lane = o.laneOf(args);
+        if (taskOfLane(lane) || rctx.mcpReq.signal?.aborted) return next(request, rctx);
         const at = now();
-        const r: TaskRecord = { taskId: `T-${++n}-${Math.random().toString(36).slice(2, 10)}`, status: 'working', createdAt: at, lastUpdatedAt: at, lane: o.laneOf(args), requestId: rctx.mcpReq.id, abort: new AbortController(), args, rounds: 0 };
-        tasks.set(r.taskId, r); byRequest.set(r.requestId, r);
+        const r: TaskRecord = { taskId: `T-${++n}-${Math.random().toString(36).slice(2, 10)}`, status: 'working', createdAt: at, lastUpdatedAt: at, lane, abort: new AbortController(), rounds: 0 };
+        tasks.set(r.taskId, r);
         // the call runs on as it would have: its answer becomes the task's result; an input-required answer becomes the
         // task's input_required state, and tasks/update's answers call it again
         const go = (c: typeof rctx) => {
-          void Promise.resolve().then(() => next(request, c)).then(
+          void Promise.resolve().then(() => current.run(r, () => next(request, c))).then(
             (res) => {
+              if (isInputRequired(res) && r.abort.signal.aborted) void Promise.resolve(giveUp?.(res.requestState)).catch(() => undefined);
               if (isInputRequired(res) && !r.abort.signal.aborted && res.inputRequests && Object.keys(res.inputRequests).length) {
                 r.rounds++;
                 const requests: Record<string, unknown> = {}; const names: Record<string, string> = {};
@@ -154,7 +152,7 @@ export function tasksExtension(o: { asTask: (tool: string, args: Record<string, 
         r.lastUpdatedAt = now();
         // a task that waits for an answer runs nothing: it is cancelled now, and what waited is given up
         // (answered once what waited has ended: a call right after the cancel finds the lane free)
-        if (r.status === 'input_required') { settle(r, { status: 'cancelled' }); await Promise.resolve(giveUp?.(r.args)).catch(() => undefined); }
+        if (r.status === 'input_required') { const state = r.waiting?.state; settle(r, { status: 'cancelled' }); await Promise.resolve(giveUp?.(state)).catch(() => undefined); }
         return { resultType: 'complete' } as never;
       });
       ctx.setRequestHandler('tasks/update', { params: z.object({ taskId: z.string() }).passthrough() }, async ({ taskId }, uctx) => {
@@ -167,11 +165,13 @@ export function tasksExtension(o: { asTask: (tool: string, args: Record<string, 
         const w = r.waiting;
         if (r.status !== 'input_required' || !w || !inputResponses) return { resultType: 'complete' } as never;
         const got: Record<string, unknown> = {};
-        for (const [k, v] of Object.entries(inputResponses)) if (k in w.names) got[w.names[k]] = v;
+        for (const [k, v] of Object.entries(inputResponses)) if (Object.hasOwn(w.names, k)) got[w.names[k]] = v;
+        if ('ask' in got && !acceptsUpdate(w.state, got.ask)) throw Object.assign(new Error('Invalid form response. Answer the pending question.'), {code:-32602});
         if (!Object.keys(got).length) return { resultType: 'complete' } as never;
         // every request of the round answered: the call goes on; until then the answers wait with the requests
         const want = Object.values(w.names);
         const have = { ...((w as Waiting & { got?: Record<string, unknown> }).got ?? {}), ...got };
+        if (taskOfLane(r.lane) || o.inUse?.(r.lane)) throw Object.assign(new Error('Lane busy. Retry this update.'), {code:-32602});
         if (want.every((k) => k in have)) { r.waiting = undefined; w.again(have, w.state); }
         else (w as Waiting & { got?: Record<string, unknown> }).got = have;
         return { resultType: 'complete' } as never;

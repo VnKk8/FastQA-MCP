@@ -298,7 +298,13 @@ export class Session {
   plan?: Plan;
   /** steps a pause or a failed step left, for act {resume: id} (one batch's, once; any other act or open drops them) */
   /** `before`: the lines and the number of the steps that ran before an ask step that waits for the client to ask (ask.ts) */
-  held?: { id: string; rest: Step[]; before?: { text: string[]; steps: number } };
+  omissions = { questions: 0, failures: 0 };
+  held?: {
+    id: string; rest: Step[]; planItem?: number; scope?: string; strict?: boolean; keepGoing?: boolean;
+    prior: { passed: number; failed: number };
+    before?: { text: string[]; steps: number; requestsBefore: number; ms: number;
+      checks: Array<import('./marks.js').CheckRun & { at: number; again: boolean }> };
+  };
   /** whether lastLines was cut at the line limit: what stood past it is not known */
   lastCut = false;
   /** per line of lastLines: listed after the cut, as part of what lies on top (a dialog, a frame over the screen) */
@@ -2399,10 +2405,13 @@ export const FULL_QUIET = [
   '--gaia-url=http://127.0.0.1:9', '--google-base-url=http://127.0.0.1:9/',
 ];
 
-export async function launch(full = false): Promise<Browser> {
+const headlessBrowsers = new WeakSet<Browser>();
+export const knownHeadless = (browser: Browser) => headlessBrowsers.has(browser);
+
+export async function launch(full = false, internal = false): Promise<Browser> {
   const { chromium } = await playwright();
-  if (env.FASTQA_CDP_URL) { const b = await chromium.connectOverCDP(env.FASTQA_CDP_URL); kinds.set(b, 'cdp'); return b; }
-  const headless = HEADLESS;
+  if (!internal && env.FASTQA_CDP_URL) { const b = await chromium.connectOverCDP(env.FASTQA_CDP_URL); kinds.set(b, 'cdp'); return b; }
+  const headless = internal || HEADLESS;
   const args = ['--disable-dev-shm-usage', '--no-first-run', '--disable-extensions'];
   const tries: Array<Parameters<typeof chromium.launch>[0]> = [];
   const named = channelOf(env.FASTQA_CHROME);
@@ -2425,6 +2434,7 @@ export async function launch(full = false): Promise<Browser> {
     const t = tries[i];
     try {
       const b = await chromium.launch({ headless, args, ...t });
+      if (headless) headlessBrowsers.add(b);
       if (full && headless && t === bundled) shells.set(b, why);
       kinds.set(b, t === custom ? (named ? named.replace(/-.*/, '') : 'custom') : t === bundled || t === fullChromium ? 'bundled' : String(t?.channel));
       if (t !== custom && t !== bundled && t !== fullChromium && lack && !env.FASTQA_CHROME) fallbacks.set(b, lack);

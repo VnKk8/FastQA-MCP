@@ -188,6 +188,7 @@ export function inArrivalOrder(transport, maxWaiting = MAX_WAITING_CALLS, o = {}
                 lane.waiting = [];
             }
         },
+        inUse: key => lanes.has(key),
         load: () => Object.fromEntries([...lanes].map(([k, l]) => [k === DEFAULT_LANE ? '(default)' : k, (l.busy ? 1 : 0) + l.waiting.length])),
     };
 }

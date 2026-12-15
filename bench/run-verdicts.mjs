@@ -21,6 +21,10 @@ const srv = http.createServer((req, res) => {
   if (u.pathname === '/save') { saves++; res.writeHead(200); return res.end('ok'); }
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
   if (u.pathname === '/customer') { const id = u.searchParams.get('id'); return res.end(page(`Customer ${id}`, `<h1>Customer ${id}</h1><p id="bal">Balance ${id === '101' ? '10.00' : '20.00'}</p>`)); }
+  if (u.pathname === '/accounts') return res.end(page('Accounts', `
+    <button onclick="const m=document.querySelector('main');m.append(m.querySelector('article'))">Reorder</button>
+    <article>Account A <input aria-label="Status" value="pending"></article>
+    <article>Account B <input aria-label="Status" value="pending"></article>`));
   if (u.pathname === '/twins') return res.end(page('Twins', '<p class="x">same</p><p class="x">same</p>'));
   res.end(page('Account', '<h1>Account</h1><p id="bal">Balance 10.00</p><button onclick="fetch(\'/save\')">Save</button>'));
 });
@@ -89,6 +93,19 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('…a tracking parameter does not make another record', /C-2 · failed 2 of 2/.test(c), c.split('\n').find((l) => /C-\d/.test(l)));
   const rc = await s.call('act', { recheck: 'C-1' });
   has('a recheck of the check that failed on the other record runs nothing', rc, 'Nothing ran', 'id=101');
+  await s.close();
+}
+
+// Same URL, same field and expected value. Only a stable, explicit row
+// identifies the record. Changing the order preserves the original id.
+{
+  const s = await connect({ prefix: 'fq-records-' });
+  await s.call('open', { url: base + '/accounts' });
+  const status = within => s.call('act', { steps: [{ do: 'expect_value', target: 'Status', within, value: 'ready', timeout: 300 }] });
+  has('first explicitly scoped record', await status('Account A'), 'C-1 · failed 1 of 1');
+  has('second record at the same address', await status('Account B'), 'C-2 · failed 1 of 1');
+  await s.call('act', {steps:[{do:'click',target:'Reorder'}]});
+  has('same record after list reorder', await status('Account A'), 'C-1 · failed 2 of 2');
   await s.close();
 }
 

@@ -38,7 +38,7 @@ const TRACKING = /^(utm_[a-z]+|gclid|fbclid|msclkid|mc_cid|mc_eid|_ga|_gl)$/i;
 export function checkPlace(url) {
     try {
         const u = new URL(url);
-        const params = [...u.searchParams].filter(([k]) => !TRACKING.test(k)).sort(([a, x], [b, y]) => (a < b ? -1 : a > b ? 1 : x < y ? -1 : x > y ? 1 : 0));
+        const params = [...u.searchParams].filter(([k]) => !TRACKING.test(k)).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
         const query = params.length ? '?' + new URLSearchParams(params).toString() : '';
         return u.origin + u.pathname + query + (u.hash.length > 1 ? u.hash : '');
     }
@@ -117,7 +117,9 @@ export class Marks {
     forgetUnsaid() { this.unsaid = []; }
     /** What another server process can read and mark: a host may send the panel's calls to another process (Claude Desktop). */
     dump() {
-        return { n: this.n, ...(this.viewport ? { viewport: this.viewport } : {}), checks: [...this.checks.values()], marks: Object.fromEntries(this.marks) };
+        return { n: this.n, ...(this.viewport ? { viewport: this.viewport } : {}), checks: [...this.checks.values()].map(c => ({ ...c, key: '', url: pagePath(c.url),
+                steps: c.steps.map(s => s.replace(/https?:\/\/[^\s"]+/g, pagePath)),
+            })), marks: Object.fromEntries(this.marks) };
     }
     static from(f) {
         const m = new Marks();
@@ -143,6 +145,8 @@ export class Marks {
         const before = this.synced;
         this.synced = { ...kept };
         for (const id of new Set([...Object.keys(before), ...Object.keys(kept)])) {
+            if (this.changed.has(id))
+                continue;
             if (JSON.stringify(before[id]) === JSON.stringify(kept[id]))
                 continue;
             const now = kept[id];

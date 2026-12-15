@@ -44,6 +44,7 @@ export interface Gate {
   exit(id: string | number): void;
   /** Shutdown: waiting calls are dropped and new ones refused. */
   stop(): void;
+  inUse(key: string): boolean;
   /** Calls running or waiting per lane (diagnostics and tests). */
   readonly load: () => Record<string, number>;
 }
@@ -175,6 +176,7 @@ export function inArrivalOrder(transport: OrderableTransport, maxWaiting = MAX_W
       stopped = true;
       for (const lane of lanes.values()) { waitingTotal -= lane.waiting.length; lane.waiting = []; }
     },
+    inUse: key => lanes.has(key),
     load: () => Object.fromEntries([...lanes].map(([k, l]) => [k === DEFAULT_LANE ? '(default)' : k, (l.busy ? 1 : 0) + l.waiting.length])),
   };
 }

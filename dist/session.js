@@ -240,6 +240,7 @@ export class Session {
     plan;
     /** steps a pause or a failed step left, for act {resume: id} (one batch's, once; any other act or open drops them) */
     /** `before`: the lines and the number of the steps that ran before an ask step that waits for the client to ask (ask.ts) */
+    omissions = { questions: 0, failures: 0 };
     held;
     /** whether lastLines was cut at the line limit: what stood past it is not known */
     lastCut = false;
@@ -2814,14 +2815,16 @@ export const FULL_QUIET = [
     '--gcm-checkin-url=http://127.0.0.1:9/', '--gcm-registration-url=http://127.0.0.1:9/', '--gcm-mcs-endpoint=127.0.0.1:9',
     '--gaia-url=http://127.0.0.1:9', '--google-base-url=http://127.0.0.1:9/',
 ];
-export async function launch(full = false) {
+const headlessBrowsers = new WeakSet();
+export const knownHeadless = (browser) => headlessBrowsers.has(browser);
+export async function launch(full = false, internal = false) {
     const { chromium } = await playwright();
-    if (env.FASTQA_CDP_URL) {
+    if (!internal && env.FASTQA_CDP_URL) {
         const b = await chromium.connectOverCDP(env.FASTQA_CDP_URL);
         kinds.set(b, 'cdp');
         return b;
     }
-    const headless = HEADLESS;
+    const headless = internal || HEADLESS;
     const args = ['--disable-dev-shm-usage', '--no-first-run', '--disable-extensions'];
     const tries = [];
     const named = channelOf(env.FASTQA_CHROME);
@@ -2849,6 +2852,8 @@ export async function launch(full = false) {
         const t = tries[i];
         try {
             const b = await chromium.launch({ headless, args, ...t });
+            if (headless)
+                headlessBrowsers.add(b);
             if (full && headless && t === bundled)
                 shells.set(b, why);
             kinds.set(b, t === custom ? (named ? named.replace(/-.*/, '') : 'custom') : t === bundled || t === fullChromium ? 'bundled' : String(t?.channel));

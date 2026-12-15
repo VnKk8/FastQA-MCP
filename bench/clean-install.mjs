@@ -27,7 +27,14 @@ const c = new Client({ name: 'clean', version: '0' });
 const t0 = Date.now();
 await c.connect(t);
 check(`the server runs on ${RUNTIME.bun ? 'bun' : 'node'}`, runtimeOf(processExe(t.pid)) === (RUNTIME.bun ? 'bun' : 'node'), processExe(t.pid));
-const r = await c.callTool({ name: 'open', arguments: { url: `http://127.0.0.1:${srv.address().port}/` } }, { timeout: 600_000 });
+const open = () => c.callTool({ name: 'open', arguments: { url: `http://127.0.0.1:${srv.address().port}/` } }, { timeout: 600_000 });
+let r = await open();
+// A slow network can outlast the first open. Exercise the documented retry
+// on the same connection only when requested, preserving the first result.
+for (let retry = 1; process.env.FASTQA_CLEAN_RETRY === '1' && retry <= 3 && /still being downloaded/.test(r.content?.[0]?.text ?? ''); retry++) {
+  console.log('The browser is still downloading after', Math.round((Date.now() - t0) / 1000), 's. Retrying open', retry);
+  r = await open();
+}
 const text = r.content.map((x) => x.text ?? '').join('\n');
 const said = text.split('\n').filter((l) => /browser/.test(l)).join(' | ') || err.slice(0, 300);
 if (given) {

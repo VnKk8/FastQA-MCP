@@ -188,7 +188,7 @@ export function humanResult(text, names) {
         v.checkpoint = { ...(m[2] ? { label: unq(m[2]) } : {}) };
         v.headline = m[2] ? `Script paused at ${JSON.stringify(unq(m[2]))}` : 'Script paused at a checkpoint';
     }
-    else if ((m = /^(PASSED|FAILED) script R-\d+ (?:in|after) \d+ms: ([^|]*)/.exec(first))) {
+    else if ((m = /^(PASSED|FAILED) script(?: R-\d+)? (?:in|after) \d+ms: ([^|]*)/.exec(first))) {
         v.status = m[1] === 'PASSED' ? 'passed' : 'failed';
         const counts = m[2].replace(/\(.*$/, '').split(',').map((s) => s.trim()).filter((s) => s && !/^0 /.test(s));
         v.headline = `Script ${m[1] === 'PASSED' ? 'finished' : 'failed'}${counts.length ? `: ${counts.join(', ')}` : ''}`;
