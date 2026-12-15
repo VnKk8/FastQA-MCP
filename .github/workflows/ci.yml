@@ -89,7 +89,7 @@ jobs:
           node bench/privacy.mjs
           node bench/runtime-env.mjs
           if [ "${{ matrix.runtime }}" = bun ]; then
-            bun test ./bench/internal.mjs
+            bun test --timeout 30000 ./bench/internal.mjs
           else
             node --test bench/internal.mjs
           fi

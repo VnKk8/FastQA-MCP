@@ -26,12 +26,14 @@ const data=result._meta?.['io.github.vnkk8.fastqa/run'];
 console.log('journal ms',latency,'refusal',result.content[0].text,'committed mark',!!data?.marked);
 check('journal remains responsive during contention', latency < 1300);
 check('refused persistence has no committed App mark',!data?.marked && result.content[0].text.includes('Nothing was marked'));
-utimesSync(lock,new Date(0),new Date(0));
+if (existsSync(lock)) utimesSync(lock,new Date(0),new Date(0));
 const old=await mark();
 check('no takeover by age',existsSync(lock)&&!JSON.parse(readFileSync(file)).marks['C-1']&&old.content[0].text.includes('Nothing was marked'));
 const dead = '2147483647-12345678-1234-1234-1234-123456789abc';
 if (existsSync(lock)) unlinkSync(lock); // an old server may already have removed the live lock
 mkdirSync(lock);
+const publishing = await mark();
+check('an empty reservation cannot be stolen during owner publication',existsSync(lock)&&!JSON.parse(readFileSync(file)).marks['C-1']&&publishing.content[0].text.includes('Nothing was marked'));
 writeFileSync(path.join(lock,dead),'');
 const recovered = await mark();
 check('recover an abandoned owner and publish the mark',!existsSync(lock)&&!!JSON.parse(readFileSync(file)).marks['C-1']&&!!recovered._meta?.['io.github.vnkk8.fastqa/run']?.marked);

@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, readdirSync, rmdirSync, unlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
 
-// Publish a nonempty directory atomically. Only the exact owner's marker
+// Exclusive mkdir never replaces a legacy file, even on Windows. Only the exact owner's marker
 // can be unlinked. rmdir cannot remove a new, nonempty successor.
 // A foreign/legacy lock or a reused pid is conservatively treated as busy.
 function remove(dir: string, marker: string) {
@@ -12,7 +12,8 @@ function remove(dir: string, marker: string) {
 function recover(dir: string) {
   let names: string[];
   try { names = readdirSync(dir); } catch { return; }
-  if (!names.length) { try { rmdirSync(dir); } catch { /* raced */ } return; }
+  // An empty directory may belong to a live writer between mkdir and marker creation.
+  if (!names.length) return;
   const m = /^(\d+)-[a-f0-9-]{36}$/.exec(names[0]);
   if (!m || names.length !== 1) return;
   try { process.kill(Number(m[1]), 0); }
@@ -22,16 +23,13 @@ function recover(dir: string) {
 export async function underLock(file: string, change: () => string, signal?: AbortSignal): Promise<string> {
   const lock = file + '.lock';
   const token = process.pid + '-' + randomUUID();
-  const staging = lock + '.' + token;
   const deadline = performance.now() + 2000;
   let owned = false;
   try {
     mkdirSync(path.dirname(file), { recursive: true });
-    mkdirSync(staging);
-    writeFileSync(path.join(staging, token), '', { flag: 'wx' });
     for (;;) {
       if (signal?.aborted) return 'cancelled';
-      try { renameSync(staging, lock); owned = true; break; }
+      try { mkdirSync(lock); owned = true; break; }
       catch (e) {
         const code = (e as NodeJS.ErrnoException).code;
         if (!['EEXIST','ENOTEMPTY','ENOTDIR','EPERM','EACCES'].includes(code ?? '') || (!existsSync(lock) && (code === 'EPERM' || code === 'EACCES'))) throw e;
@@ -40,7 +38,13 @@ export async function underLock(file: string, change: () => string, signal?: Abo
       recover(lock);
       await delay(15, undefined, { signal });
     }
+    try { writeFileSync(path.join(lock, token), '', { flag: 'wx' }); }
+    catch (e) {
+      owned = false;
+      try { rmdirSync(lock); } catch { /* only remove our still-empty reservation */ }
+      throw e;
+    }
     return change();
   } catch (e) { return (e as NodeJS.ErrnoException).code ?? 'review write failed'; }
-  finally { remove(owned ? lock : staging, token); }
+  finally { if (owned) remove(lock, token); }
 }
