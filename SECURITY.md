@@ -39,3 +39,9 @@ Fixes go into a new release of `fastqa-mcp` on npm; older versions do not get th
 - Lanes reaching each other's sessions: lanes keep cooperating agents of one client apart and are [not a security boundary](docs/REFERENCE.md). Run separate servers for agents that must not reach each other.
 - What a screenshot shows: it shows the page as it was, except filled password fields and the elements in `privacy.maskSelectors`.
 - Bugs in Playwright, Chromium or Node.js: report them to those projects.
+
+## Questions and decisions
+
+An `ask` step collects information. After a negative reply or a declined form, the rest of that batch can run. Branch explicitly on an exact positive `qa.ask` answer in a script before any dependent action. Cancellation stops future work and cannot undo completed operations. A client can relay an answer in chat. Treat the host and agent as part of the trust boundary and enforce sensitive authorization in the application. Review recorded actions before replay or export because human branches are omitted.
+
+Form continuations belong to one process and the pending question. Keep the same server connection while a question is open. Do not copy opaque request state or private answers into diagnostics. Internal script contexts are fresh and headless, including during CDP attachment. Use a trusted local browser executable.

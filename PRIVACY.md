@@ -38,3 +38,9 @@ The results FastQA returns go to the AI client you use (for example Claude Code)
 ## Contact
 
 Questions: [GitHub issues](https://github.com/VnKk8/FastQA-MCP/issues). A secret that was not masked, or any other security problem: report it privately, as [SECURITY.md](SECURITY.md) says, not in an issue.
+
+## Human input and review storage
+
+The host receives form prompts and choices. Accepted answers may appear in tool results, scripts, evidence or chat. Review notes may also enter the local review file, reports and the host's model context. Never include a secret in any of these fields. Bounds and pattern checks catch some mistakes and cannot identify every private value. Put secrets in `FASTQA_VAR_` variables and use placeholders.
+
+One-time form state is held in the running process for up to ten minutes. The shared check snapshot omits the raw comparison key and strips query and fragment from the check address. Page text, paths, expected values, screenshots and application data can still identify people. Protect the whole project evidence folder. A mark described as session-only cannot be relied on by another process.

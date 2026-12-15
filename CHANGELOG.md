@@ -2,6 +2,14 @@
 
 All notable changes to `fastqa-mcp`. Versions follow [semantic versioning](https://semver.org/).
 
+## Unreleased
+
+- Keep internal script and image processing off the visible application browser. Skip decoding a JPEG that already meets the scale tolerance.
+- Route native MCP forms through the original question, including with Tasks and Apps. Invalid answers can be corrected. A broken form transport pauses for a reply in chat.
+- Preserve failed assertions across questions and pauses, keep plan items pending, distinguish execution from outcome, and acknowledge panel actions only after confirmation.
+- Merge review updates without blocking unrelated calls during lock contention. Preserve repeated query value order and reduce stored check identity data.
+- Warn about recording omissions and reject empty datasets and interactive replay files. Keep informational questions separate from explicit decisions.
+
 ## 1.2.1 (2026-12-14)
 
 Still eight tools and six runtime dependencies. A reliability release: each fault below was first shown on 1.2.0 with a page or a client built for it, then fixed, and its test fails on 1.2.0 and passes now.

@@ -26,7 +26,7 @@ const textOf = (r) => (r.content ?? []).map((x) => x.text ?? '').join('\n');
 async function client({ modern, elicit, answer = 'yes', action = 'accept' }) {
   const asked = [];
   const c = new Client({ name: 'ask-test', version: '0' }, { ...(modern ? { versionNegotiation: { mode: { pin: '2026-07-28' } } } : {}), capabilities: elicit ? { elicitation: { form: {} } } : {} });
-  if (elicit) c.setRequestHandler('elicitation/create', async (r) => { asked.push(r.params); return action === 'accept' ? { action, content: { answer } } : { action }; });
+  if (elicit) c.setRequestHandler('elicitation/create', async (r) => { asked.push(r.params); if (action === 'transport') throw new Error('test transport unavailable'); return action === 'accept' ? { action, content: { answer } } : { action }; });
   const s = serverCmd();
   await c.connect(new StdioClientTransport({ ...s, env: { ...process.env, FASTQA_DIR: mkdtempSync(path.join(tmpdir(), 'fq-ask-')) }, stderr: 'ignore' }));
   await c.callTool({ name: 'open', arguments: { url: base } });
@@ -72,6 +72,16 @@ for (const [era, modern] of [['2026-07-28', true], ['2025', false]]) {
   has('a declined question gives the script null', textOf(r), /PASSED script/, 'returned: null');
   const s = await c.callTool({ name: 'act', arguments: { steps: [{ do: 'ask', value: 'Should the list be sorted by date?' }] } });
   has('…and the step says the person declined', textOf(s), '— the person declined to answer');
+  await c.callTool({ name: 'close', arguments: {} }); await c.close();
+}
+
+// A broken legacy form must not silently resolve to a decline.
+{
+  const { c } = await client({ modern: false, elicit: true, action: 'transport' });
+  const result = await c.callTool({ name: 'act', arguments: { script: "return await qa.ask('Which label?')" } });
+  has('a transport failure pauses for a portable answer', textOf(result), 'PAUSED', 'Form transport failed');
+  const batch = await c.callTool({ name: 'act', arguments: { steps: [STEPS[1], STEPS[0]] } });
+  has('batch fallback also gives the reason', textOf(batch), 'Form transport failed', 'ask them');
   await c.callTool({ name: 'close', arguments: {} }); await c.close();
 }
 

@@ -27,6 +27,8 @@ export interface QualityBlock {
   observedRequests: number;
   pendingRequests: number;
   droppedEvents: number;
+  /** Earlier findings still open on a quiet result, with up to two representative ids. */
+  earlierOpen?: { count: number; ids: string[] };
   /** findings shown for the first time */
   newCount: number;
   /** known findings that happened again since they were last shown */
@@ -211,6 +213,7 @@ export function summarize(obs: Observer, o: { requestsBefore?: number; final?: b
   // a quiet result is clean only in its own scope: leads shown earlier that are still open are said, never dropped
   const earlier = shown.length ? { count: 0, top: [] as Finding[] } : { count: open.length, top: topTwo(open) };
   if (earlier.count) {
+    block.earlierOpen = {count: earlier.count, ids: earlier.top.map(f => f.id)};
     // which ones: said when it is not what the previous quiet result of the session said; the count is said every time
     const which = `${earlier.top.map((f) => `${f.id} ${f.severity.toUpperCase()}`).join(', ')}${earlier.count > 2 ? `, +${earlier.count - 2}` : ''}`;
     const known = !o.final && q.earlierSaid === which;

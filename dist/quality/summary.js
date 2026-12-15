@@ -183,6 +183,7 @@ export function summarize(obs, o = {}) {
     // a quiet result is clean only in its own scope: leads shown earlier that are still open are said, never dropped
     const earlier = shown.length ? { count: 0, top: [] } : { count: open.length, top: topTwo(open) };
     if (earlier.count) {
+        block.earlierOpen = { count: earlier.count, ids: earlier.top.map(f => f.id) };
         // which ones: said when it is not what the previous quiet result of the session said; the count is said every time
         const which = `${earlier.top.map((f) => `${f.id} ${f.severity.toUpperCase()}`).join(', ')}${earlier.count > 2 ? `, +${earlier.count - 2}` : ''}`;
         const known = !o.final && q.earlierSaid === which;

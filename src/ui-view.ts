@@ -173,7 +173,7 @@ export function humanResult(text: string, names: Map<string, string>): ViewModel
   else if ((m = /^FAILED (\d+) of (\d+) checks/.exec(first))) { v.status = 'failed'; v.headline = `${m[1]} of ${m[2]} checks failed`; }
   else if ((m = /^PAUSED after (\d+)\/(\d+) steps/.exec(first))) { v.status = 'paused'; v.headline = `Paused after step ${m[1]} of ${m[2]}`; }
   else if ((m = /^PAUSED script R-\d+ at (C-\d+)(?: "((?:[^"\\]|\\.)*)")?/.exec(first))) { v.status = 'paused'; v.checkpoint = { ...(m[2] ? { label: unq(m[2]) } : {}) }; v.headline = m[2] ? `Script paused at ${JSON.stringify(unq(m[2]))}` : 'Script paused at a checkpoint'; }
-  else if ((m = /^(PASSED|FAILED) script R-\d+ (?:in|after) \d+ms: ([^|]*)/.exec(first))) {
+  else if ((m = /^(PASSED|FAILED) script(?: R-\d+)? (?:in|after) \d+ms: ([^|]*)/.exec(first))) {
     v.status = m[1] === 'PASSED' ? 'passed' : 'failed';
     const counts = m[2].replace(/\(.*$/, '').split(',').map((s) => s.trim()).filter((s) => s && !/^0 /.test(s));
     v.headline = `Script ${m[1] === 'PASSED' ? 'finished' : 'failed'}${counts.length ? `: ${counts.join(', ')}` : ''}`;

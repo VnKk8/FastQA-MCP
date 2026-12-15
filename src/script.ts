@@ -37,6 +37,7 @@
  * run of another session (another process, a closed lane) is refused, never guessed (FQA-222, FQA-227).
  */
 import type { BrowserContext } from 'playwright';
+import { computeContext, releaseCompute } from './compute.js';
 import type { Session } from './session.js';
 import { runBatch, type BatchResult } from './exec.js';
 import { pageLeads } from './leads.js';
@@ -120,7 +121,7 @@ export interface ScriptResult {
   run: string; state: RunState; ok: boolean; cancelled?: boolean; checkpoint?: { id: string; label: string; data?: string; reason?: string; ask?: Question };
   returned?: string; error?: string; logs: string[]; ms: number; actions: number; reads: number; checks: Checks;
   /** the run's counts over all its segments, this one included; planItem: the plan item it tests (given at its start or a resume) */
-  total: RunTotal; planItem?: number;
+  total: RunTotal; planItem?: number; duplicate?: boolean;
   batches: BatchResult[]; failedLine?: string; leads?: string[]; requestsBefore: number; notes: string[]; journal: { from: number; to: number };
   /** a stopped run's operation did not settle in time: the lane waits for it before its next call */
   unsettled?: boolean;
@@ -576,6 +577,8 @@ function bridge(session: Session, run: Run) {
       // a pause asked for (or the segment's time) lands here, before the operation, never inside one
       if (run.pauseWanted && job.op !== 'checkpoint' && job.op !== 'ask') await reachCheckpoint(run, run.pauseWanted, undefined, run.pauseWanted);
       if (job.op === 'checkpoint') return reachCheckpoint(run, String(job.a.label ?? '').slice(0, 200), job.a.data);
+      if (job.op === 'ask' && [job.a.question, ...job.a.choices ?? []].some(c => session.redactor.text(c) !== c)) throw new ScriptError('A sensitive question or choice is not asked');
+      if (job.op === 'ask') session.omissions.questions++;
       if (job.op === 'ask') return reachCheckpoint(run, '', undefined, undefined, { message: session.redactor.text(job.a.question), ...(job.a.choices ? { choices: job.a.choices.map((c: string) => session.redactor.text(c)) } : {}) });
       if (++run.segOps > SEGMENT_OPS) throw new ScriptError(`more than ${SEGMENT_OPS} operations in one segment: pause with qa.checkpoint() or split the script`);
       run.inflightWhat = what;
@@ -617,7 +620,11 @@ async function stop(session: Session, run: Run): Promise<boolean> {
     if (!settled) session.unsettled = run.inflight.then(() => undefined, () => undefined);
   }
   await bounded(run.queue, settled ? 1_000 : 0);
-  if (run.ctx) await bounded(run.ctx.close(), CLOSE_MS);
+  if (run.ctx) {
+    await bounded(run.ctx.close(), CLOSE_MS);
+    releaseCompute(run.ctx);
+  }
+  run.page = undefined;
   run.ctx = undefined;
   return settled;
 }
@@ -726,8 +733,9 @@ export async function runScript(session: Session, code: string, o: RunHooks & { 
   run.tally.leads.push(...await Promise.race([pageLeads(session.page, session.leadsSaid, undefined, { entries: session.justSaved }), sleep(3_000).then(() => [] as string[])]));
   try {
     // no service workers, and no downloads: a blob the script makes is never written to disk
-    const ctx = await session.browser.newContext({ serviceWorkers: 'block', acceptDownloads: false });
+    const ctx = await computeContext(session.browser, session.signal);
     run.ctx = ctx;
+    if (run.ctl.signal.aborted || session.signal?.aborted || run.sealed) throw new ScriptError('cancelled');
     await ctx.addInitScript(hardenInPage);
     await ctx.route('**/*', (r) => r.abort());
     await ctx.exposeBinding('__fqCall', bridge(session, run));
@@ -759,10 +767,12 @@ export async function resumeRun(session: Session, id: string, o: RunHooks & { ch
   if (seen) {
     // what a repeat leaves out is what the command said; only a checkpoint or value it gives can differ
     if ((o.checkpoint && o.checkpoint !== seen.cp) || (o.value !== undefined && v !== seen.value)) return `Command ${q(o.command)} already resumed run ${run.id} at ${seen.cp} with another ${o.checkpoint && o.checkpoint !== seen.cp ? 'checkpoint' : 'value'}: one command id is one resume. Nothing ran.`;
-    return seen.result;
+    return { ...seen.result, duplicate: true };
   }
   if (run.state !== 'paused' || !run.cp) return `Run ${run.id} is ${run.state}: only a paused run resumes. Nothing ran.`;
   if (o.checkpoint && o.checkpoint !== run.cp.id) return `Run ${run.id} waits at ${run.cp.id}, not ${o.checkpoint}. Nothing ran.`;
+  if (run.cp.ask && o.value !== null && (typeof o.value !== 'string' || o.value.length > 2000 || (run.cp.ask.choices?.length && !run.cp.ask.choices.includes(o.value)))) return 'Invalid answer to the current question. Nothing ran.';
+  if (run.cp.ask && run.cpSeq > 1 && !o.checkpoint) return 'Name the checkpoint for this question. Nothing ran.';
   if (v === undefined || v.length > DATA_MAX) return `The value to resume with is not JSON of at most ${DATA_MAX.toLocaleString('en')} bytes. Nothing ran.`;
   run.hooks = { ...run.hooks, onChecked: o.onChecked, afterCheck: o.afterCheck };
   if (o.planItem !== undefined) run.planItem = o.planItem;
@@ -814,12 +824,15 @@ export async function cancel(session: Session, run: Run, why: 'cancelled' | 'exp
 }
 
 /** Cancels a run of the lane by id (act {run: {op: "cancel"}}). */
-export async function cancelRun(session: Session, id: string, gen?: string): Promise<string> {
+export async function cancelRun(session: Session, id: string, gen?: string, checkpoint?: string) {
   const run = registry(session).runs.get(id);
   const away = notHere(session, id, gen, run);
-  if (away) return away;
-  if (!run) return `There is no run ${q(id)} in this lane.`;
-  return cancel(session, run);
+  if (away || !run || TERMINAL.has(run.state) || (checkpoint && run.cp?.id !== checkpoint)) {
+    return { status: 'refused', message: away ?? (!run ? `There is no run ${q(id)} in this lane.` :
+      TERMINAL.has(run.state) ? `Run ${id} has ended (${run.state}): nothing to cancel.` : 'Checkpoint changed. Nothing was cancelled.') };
+  }
+  const message = await cancel(session, run);
+  return { status: run.state === 'cancelled' ? 'committed' : 'pending', message };
 }
 
 /** Ends the lane's live run when it waits for the person's answer (a task given up while it asked): nothing else is touched. */

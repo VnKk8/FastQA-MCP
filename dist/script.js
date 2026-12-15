@@ -1,3 +1,4 @@
+import { computeContext, releaseCompute } from './compute.js';
 import { runBatch } from './exec.js';
 import { pageLeads } from './leads.js';
 import { buildChain, chainTarget, ChainError } from './chain.js';
@@ -712,6 +713,10 @@ function bridge(session, run) {
                 await reachCheckpoint(run, run.pauseWanted, undefined, run.pauseWanted);
             if (job.op === 'checkpoint')
                 return reachCheckpoint(run, String(job.a.label ?? '').slice(0, 200), job.a.data);
+            if (job.op === 'ask' && [job.a.question, ...job.a.choices ?? []].some(c => session.redactor.text(c) !== c))
+                throw new ScriptError('A sensitive question or choice is not asked');
+            if (job.op === 'ask')
+                session.omissions.questions++;
             if (job.op === 'ask')
                 return reachCheckpoint(run, '', undefined, undefined, { message: session.redactor.text(job.a.question), ...(job.a.choices ? { choices: job.a.choices.map((c) => session.redactor.text(c)) } : {}) });
             if (++run.segOps > SEGMENT_OPS)
@@ -764,8 +769,11 @@ async function stop(session, run) {
             session.unsettled = run.inflight.then(() => undefined, () => undefined);
     }
     await bounded(run.queue, settled ? 1_000 : 0);
-    if (run.ctx)
+    if (run.ctx) {
         await bounded(run.ctx.close(), CLOSE_MS);
+        releaseCompute(run.ctx);
+    }
+    run.page = undefined;
     run.ctx = undefined;
     return settled;
 }
@@ -911,8 +919,10 @@ export async function runScript(session, code, o) {
     run.tally.leads.push(...await Promise.race([pageLeads(session.page, session.leadsSaid, undefined, { entries: session.justSaved }), sleep(3_000).then(() => [])]));
     try {
         // no service workers, and no downloads: a blob the script makes is never written to disk
-        const ctx = await session.browser.newContext({ serviceWorkers: 'block', acceptDownloads: false });
+        const ctx = await computeContext(session.browser, session.signal);
         run.ctx = ctx;
+        if (run.ctl.signal.aborted || session.signal?.aborted || run.sealed)
+            throw new ScriptError('cancelled');
         await ctx.addInitScript(hardenInPage);
         await ctx.route('**/*', (r) => r.abort());
         await ctx.exposeBinding('__fqCall', bridge(session, run));
@@ -944,12 +954,16 @@ export async function resumeRun(session, id, o) {
         // what a repeat leaves out is what the command said; only a checkpoint or value it gives can differ
         if ((o.checkpoint && o.checkpoint !== seen.cp) || (o.value !== undefined && v !== seen.value))
             return `Command ${q(o.command)} already resumed run ${run.id} at ${seen.cp} with another ${o.checkpoint && o.checkpoint !== seen.cp ? 'checkpoint' : 'value'}: one command id is one resume. Nothing ran.`;
-        return seen.result;
+        return { ...seen.result, duplicate: true };
     }
     if (run.state !== 'paused' || !run.cp)
         return `Run ${run.id} is ${run.state}: only a paused run resumes. Nothing ran.`;
     if (o.checkpoint && o.checkpoint !== run.cp.id)
         return `Run ${run.id} waits at ${run.cp.id}, not ${o.checkpoint}. Nothing ran.`;
+    if (run.cp.ask && o.value !== null && (typeof o.value !== 'string' || o.value.length > 2000 || (run.cp.ask.choices?.length && !run.cp.ask.choices.includes(o.value))))
+        return 'Invalid answer to the current question. Nothing ran.';
+    if (run.cp.ask && run.cpSeq > 1 && !o.checkpoint)
+        return 'Name the checkpoint for this question. Nothing ran.';
     if (v === undefined || v.length > DATA_MAX)
         return `The value to resume with is not JSON of at most ${DATA_MAX.toLocaleString('en')} bytes. Nothing ran.`;
     run.hooks = { ...run.hooks, onChecked: o.onChecked, afterCheck: o.afterCheck };
@@ -1015,14 +1029,15 @@ export async function cancel(session, run, why = 'cancelled') {
     return `Run ${run.id} ${why === 'expired' ? 'expired' : 'cancelled'}: ${run.tally.actions} action${run.tally.actions === 1 ? '' : 's'} of its last segment ran; what ran may have changed data (cancelling does not undo it).`;
 }
 /** Cancels a run of the lane by id (act {run: {op: "cancel"}}). */
-export async function cancelRun(session, id, gen) {
+export async function cancelRun(session, id, gen, checkpoint) {
     const run = registry(session).runs.get(id);
     const away = notHere(session, id, gen, run);
-    if (away)
-        return away;
-    if (!run)
-        return `There is no run ${q(id)} in this lane.`;
-    return cancel(session, run);
+    if (away || !run || TERMINAL.has(run.state) || (checkpoint && run.cp?.id !== checkpoint)) {
+        return { status: 'refused', message: away ?? (!run ? `There is no run ${q(id)} in this lane.` :
+                TERMINAL.has(run.state) ? `Run ${id} has ended (${run.state}): nothing to cancel.` : 'Checkpoint changed. Nothing was cancelled.') };
+    }
+    const message = await cancel(session, run);
+    return { status: run.state === 'cancelled' ? 'committed' : 'pending', message };
 }
 /** Ends the lane's live run when it waits for the person's answer (a task given up while it asked): nothing else is touched. */
 export async function endAskingRun(session) {

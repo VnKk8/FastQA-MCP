@@ -30,7 +30,12 @@ export async function saveFlow(name, steps, r = redactor, o = {}) {
     return p;
 }
 export async function loadFlow(name) {
-    return JSON.parse(await fs.readFile(flowPath(name), 'utf8'));
+    const flow = JSON.parse(await fs.readFile(flowPath(name), 'utf8'));
+    if (!Array.isArray(flow?.steps) || !flow.steps.length)
+        throw new Error('Empty flow. Record at least one step.');
+    if (flow.steps.some(s => !s || !s.do || s.do === 'ask' || s.do === 'pause'))
+        throw new Error('Replay requires non-interactive steps.');
+    return flow;
 }
 export async function listFlows() {
     try {
@@ -378,6 +383,8 @@ ${needsHelper ? '  const fq = fastqa(page);\n' : ''}${lines.join('\n')}
 export async function loadDataset(nameOrPath) {
     const p = /[\\/]|\.csv$/i.test(nameOrPath) ? path.resolve(nameOrPath) : path.join(FLOW_DIR(), 'data', `${safe(nameOrPath)}.csv`);
     const rows = (await fs.readFile(p, 'utf8')).split(/\r?\n/).filter((l) => l.trim()).map(splitCsv);
+    if (rows.length < 2)
+        throw new Error('Dataset has no data rows. Nothing ran.');
     const [head, ...data] = rows;
     return data.map((r) => Object.fromEntries(head.map((h, i) => [h.trim(), (r[i] ?? '').trim()])));
 }

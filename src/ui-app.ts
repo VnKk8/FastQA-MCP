@@ -279,9 +279,13 @@ const PAGE = `<!doctype html>
   /** the mark FastQA kept, from its answer; a host may hand the panel its own calls' answers without _meta (Claude
       Desktop does), and then the answer's words say it: "C-1 marked a bug …", never "Nothing was marked" */
   function markedOf(r, id, as, note) {
-    var m = metaOf(r).marked; if (m && m.mark) return m.mark;
+    var meta = metaOf(r), m = meta.marked, ack = meta.ack;
+    if (!r || r.isError || (ack && (ack.id !== id || ack.operation !== "mark" || (ack.status !== "committed" && ack.status !== "memory")))) return null;
+    if (m) return m.id === id && (as === "none" ? !m.mark : m.mark && m.mark.as === as) ? (m.mark || { as: as }) : null;
     var t = textOf(r);
-    return t.indexOf(id + " ") === 0 && !/Nothing was marked/.test(t) ? { as: as, note: note } : null;
+    if (as === "none") return t === id + ": the mark is taken back, it is not marked." || t === id + " was not marked." ? { as: as } : null;
+    var prefix = { bug: " marked a bug ", expected: " marked expected ", question: " a question for the owner (not sure), " };
+    return t.indexOf(id + prefix[as]) === 0 ? { as: as } : null;
   }
   /** the lane of the result, and the session id once its lane is closed */
   function scoped(a, meta) { meta = meta || lastMeta; if (meta.lane && !meta.closed) a.lane = meta.lane; if (meta.session) a.session = meta.session; return a; }
@@ -295,10 +299,13 @@ const PAGE = `<!doctype html>
   function say(text) { return send("ui/message", { role: "user", content: [{ type: "text", text: text }] }).then(function () { return true; }, function () { return false; }); }
   function sent(ok) { return el("span", "sent", ok ? "sent to the agent \\u2713" : "this host does not let the panel write in the chat: ask the agent"); }
 
-  function markedLine(id, as, li, told) {
+  function durability(r) {
+    return (metaOf(r).ack || {}).status === "memory" || textOf(r).indexOf("kept in this session") !== -1 ? " (kept in this session only)" : "";
+  }
+  function markedLine(id, as, li, told, where) {
     var done = el("div", "marked"), w = MARK_WORD[as] || MARK_WORD.question;
     done.appendChild(miniStamp(w[0], w[1]));
-    done.appendChild(el("span", "", id + " \\u00b7 marked by you \\u00b7 " + (told ? "the agent was told" : "FastQA keeps it for the agent")));
+    done.appendChild(el("span", "", id + " \\u00b7 marked by you \\u00b7 " + (told ? "the agent was told" : "FastQA keeps it for the agent") + (where || "")));
     if (host.serverTools) { var undo = linkBtn("Undo"); undo.addEventListener("click", function () { unmark(id, done, li); }); done.appendChild(undo); }
     return done;
   }
@@ -329,14 +336,16 @@ const PAGE = `<!doctype html>
     var m = { id: id, as: as }; if (note) m.note = note;
     box.querySelectorAll("button").forEach(function (b) { b.disabled = true; });
     call("evidence", scoped({ mark: m })).then(function (r) {
-      if (!markedOf(r, id, as, note)) { box.appendChild(el("div", "note", textOf(r) || "Not marked.")); box.querySelectorAll("button").forEach(function (b) { b.disabled = false; }); return; }
-      return tell("marked " + id + " " + MARK_SAID[as] + (note ? " (" + JSON.stringify(note) + ")" : "")).then(function (told) { box.replaceWith(markedLine(id, as, li, told)); });
+      var accepted = markedOf(r, id, as, note);
+      if (!accepted) { box.appendChild(el("div", "note", textOf(r) || "Not marked.")); box.querySelectorAll("button").forEach(function (b) { b.disabled = false; }); return; }
+      return tell("marked " + id + " " + MARK_SAID[as] + durability(r) + (accepted.note ? " (" + JSON.stringify(accepted.note) + ")" : "")).then(function (told) { box.replaceWith(markedLine(id, as, li, told, durability(r))); });
     }, function (e) { box.appendChild(el("div", "note", "Could not mark: " + e.message)); box.querySelectorAll("button").forEach(function (b) { b.disabled = false; }); });
   }
   function unmark(id, done, li) {
     touched = true;
-    call("evidence", scoped({ mark: { id: id, as: "none" } })).then(function () {
-      tell("took back the mark of " + id);
+    call("evidence", scoped({ mark: { id: id, as: "none" } })).then(function (r) {
+      if (!markedOf(r, id, "none")) { done.appendChild(el("div", "note", textOf(r) || "Not changed.")); return; }
+      tell("took back the mark of " + id + durability(r));
       done.replaceWith(judge({ id: id }, li));
     });
   }
@@ -346,7 +355,7 @@ const PAGE = `<!doctype html>
     call("act", a).then(function (r) {
       var first = textOf(r).split("\\n")[0] || "";
       // a host that hands the panel its own calls' answers without _meta: what FastQA said, in a line
-      if (!metaOf(r).view) { b.replaceWith(el("span", "sent", first || "no answer")); return; }
+      if (r.isError || !metaOf(r).view || !(metaOf(r).checks || []).some(function (x) { return x.id === c.id; })) { b.replaceWith(el("span", "sent", first || "no answer")); return; }
       show(r); touched = true; tell("ran " + c.id + " again: " + first);
     }, function (e) { b.disabled = false; b.parentNode.appendChild(el("span", "sent", "could not run it again: " + e.message)); });
   }
@@ -447,7 +456,7 @@ const PAGE = `<!doctype html>
       var mk = markedOf(r, item.id, as);
       if (!mk) { $("board").lastChild.textContent = textOf(r) || "Not marked."; return; }
       item.mark = mk;
-      tell("marked " + item.id + " " + MARK_SAID[as]);
+      tell("marked " + item.id + " " + MARK_SAID[as] + durability(r));
       renderReview(meta);
     }, function (e) { $("board").lastChild.textContent = "Could not mark: " + e.message; });
   }
@@ -456,6 +465,7 @@ const PAGE = `<!doctype html>
     var said = function (t) { $("board").lastChild.textContent = t; };
     call("evidence", scoped({ view: "review", report: true }, meta)).then(function (r) {
       var m2 = metaOf(r);
+      if (r.isError) { d.disabled = false; said("Report failed."); return; }
       if (m2.reports && m2.reports.length) { m2.closed = meta.closed; reports = { list: m2.reports, files: m2.files || [], i: 0, back: m2 }; renderReport(); tell("drafted " + m2.reports.length + " bug report" + (m2.reports.length === 1 ? "" : "s")); return; }
       // no report data back (a host that drops _meta from the panel's calls, as Claude Desktop does): each failed
       // check's report by id, drawn from FastQA's own words, the Markdown its answer carries
@@ -468,7 +478,7 @@ const PAGE = `<!doctype html>
           reports = { list: got, files: files, i: 0, back: meta }; renderReport(); tell("drafted " + got.length + " bug report" + (got.length === 1 ? "" : "s"));
           return;
         }
-        call("evidence", scoped({ report: true, finding: ids[k] }, meta)).then(function (x) { var p = parseReport(textOf(x), ids[k]); if (p) { got.push(p.report); files.push(p.file); } next(k + 1); }, function () { next(k + 1); });
+        call("evidence", scoped({ report: true, finding: ids[k] }, meta)).then(function (x) { var p = !x.isError && parseReport(textOf(x), ids[k]); if (p) { got.push(p.report); files.push(p.file); } next(k + 1); }, function () { next(k + 1); });
       };
       next(0);
     }, function (e) { d.disabled = false; said("Could not draft: " + e.message); });
@@ -648,7 +658,8 @@ const PAGE = `<!doctype html>
       var j = (r && r._meta && r._meta[KEY] && r._meta[KEY].journal) || null;
       if (j && j.elsewhere) { run.state = "elsewhere"; $("actions").hidden = true; $("askbox").hidden = true; $("note").textContent = "This run is not in the server process the host sent this view's call to (or its lane was opened again): ask the agent to go on with it."; return; }
       if (j) {
-        if (j.state) { run.state = j.state; var at = /^paused at (C-\\d+)/.exec(j.state); if (at) run.checkpoint = at[1]; if (!/^paused/.test(j.state)) run.ask = null; else wake(); head(run.state); buttons(); }
+        if (j.state) { run.state = j.state; var at = /^paused at (C-\\d+)/.exec(j.state); if (at && run.checkpoint && at[1] !== run.checkpoint) { run.state = "changed"; buttons(); $("note").textContent = "The checkpoint changed. Use the latest result."; return; }
+          if (at) run.checkpoint = at[1]; if (!/^paused/.test(j.state)) run.ask = null; else wake(); head(run.state); buttons(); }
         var ol = $("journal");
         // each event once, in order, whatever reads overlapped
         (j.events || []).forEach(function (e) {
@@ -673,15 +684,20 @@ const PAGE = `<!doctype html>
     var a = ofRun({ run: { op: op, id: id, command: "view-" + Math.random().toString(36).slice(2, 10) } });
     if (value !== undefined) a.run.value = value;
     // the checkpoint the person saw: a resume meant for it never resumes a later one
-    if (op === "resume" && run.checkpoint) a.run.checkpoint = run.checkpoint;
+    if (run.checkpoint) a.run.checkpoint = run.checkpoint;
     $("askbox").hidden = true;
     $("note").textContent = op === "resume" ? (asked ? "Sending your answer\\u2026" : "Resuming\\u2026") : "Cancelling\\u2026";
     send("tools/call", { name: "act", arguments: a }).then(function (r) {
-      var text = textOf(r);
+      var text = textOf(r), ack = metaOf(r).ack;
+      if (!run || run.id !== id || run.session !== a.run.session) return;
+      var accepted = ack && ack.operation === op && ack.id === id && ack.command === a.run.command && ack.status === "committed";
+      if (!ack) accepted = op === "cancel" ? text.indexOf("Run " + id + " cancelled:") === 0 :
+        ["PASSED", "FAILED", "PAUSED"].some(function (word) { return text.indexOf(word + " script " + id + " ") === 0; });
+      if (!accepted || r.isError) { $("note").textContent = text.split("\\n")[0] || "Action not confirmed."; buttons(); return; }
       $("note").textContent = "";
       show(r);
       poll();
-      var did = op === "cancel" ? "cancelled script run " + id : asked ? "answered " + JSON.stringify(String(value)) + " to the question of script run " + id + " (" + JSON.stringify(asked.message) + ")" : "resumed script run " + id;
+      var did = op === "cancel" ? "cancelled script run " + id : asked ? "answered " + (asked.choices ? JSON.stringify(String(value)) + " " : "") + "to the question of script run " + id + " (" + JSON.stringify(asked.message) + ")" : "resumed script run " + id;
       if (host.updateModelContext) send("ui/update-model-context", { content: [{ type: "text", text: "The person " + did + " in the FastQA run view. What it answered:\\n" + text }] }).catch(function () {});
     }, function (e) { $("note").textContent = "Could not " + op + ": " + e.message; buttons(); });
   }
