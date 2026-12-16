@@ -2,7 +2,8 @@
 // Nothing is published. Needs network access (or a warm npm cache) for the dependencies.
 // Usage: node bench/package-smoke.mjs      (after npm run build)
 import { execFileSync, execSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
+import { SkillsClient } from '@modelcontextprotocol/client/ext/skills';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -19,7 +20,10 @@ const sh = (cmd, cwd, env = {}) => execSync(cmd, { cwd, encoding: 'utf8', stdio:
 // ---- 1. what would be published
 const packed = JSON.parse(sh(`npm pack --json --pack-destination "${work}"`))[0];
 const files = packed.files.map((f) => f.path);
-check('tarball: only dist/, README.md, LICENSE and package.json', files.every((f) => f.startsWith('dist/') || ['README.md', 'LICENSE', 'package.json'].includes(f)), files.filter((f) => !f.startsWith('dist/')).join(', '));
+check('tarball: only dist/, skills/, README.md, LICENSE and package.json', files.every((f) => f.startsWith('dist/') || f.startsWith('skills/') || ['README.md', 'LICENSE', 'package.json'].includes(f)), files.filter((f) => !f.startsWith('dist/') && !f.startsWith('skills/')).join(', '));
+// 1.3.0: the Agent Skills ship in the package, exactly the files of the repo's skills/ folder
+const skillFiles = (function walk(d) { return readdirSync(d, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]); })('skills').map((p) => p.split(path.sep).join('/')).sort();
+check(`tarball: the ${skillFiles.length} skill files of skills/ and no others`, JSON.stringify(files.filter((f) => f.startsWith('skills/')).sort()) === JSON.stringify(skillFiles), files.filter((f) => f.startsWith('skills/')).join(', '));
 for (const need of ['dist/index.js', 'dist/ordering.js', 'dist/cookies.js', 'dist/upload.js', 'dist/exec.js', 'dist/config.js', 'dist/observation/observer.js', 'dist/correlation/actions.js', 'dist/quality/engine.js', 'dist/privacy/redact.js', 'dist/evidence/bundle.js', 'dist/discovery/graph.js', 'dist/contract/openapi.js', 'dist/quality/explain.js', 'dist/permissions.js', 'dist/forms.js', 'dist/visual.js', 'dist/guide.js', 'dist/util/text.js', 'README.md', 'LICENSE'])
   check(`tarball contains ${need}`, files.includes(need));
 check('tarball: no sources, tests, docs or local data', !files.some((f) => /^(src|bench|docs|\.fastqa|\.github|\.claude)\//.test(f)));
@@ -57,6 +61,19 @@ await c.connect(new StdioClientTransport({ command: RUNTIME.exe, args: RUNTIME.a
 const call = async (name, args = {}) => (await c.callTool({ name, arguments: args })).content.map((x) => x.text ?? '').join('\n');
 has('server reports the package version', JSON.stringify(c.getServerVersion()), `"version":"${pkg.version}"`);
 has('eight tools', (await c.listTools()).tools.map((t) => t.name).join(','), 'open,act,snapshot,screenshot,audit,evidence,flow,close');
+{
+  // the installed package serves its own skills, started from an unrelated folder
+  const sk = new SkillsClient(c);
+  const { skills } = await sk.list();
+  check('installed package serves the eight skills', sk.supported && skills.length === 8, skills.map((x) => x.frontmatter.name).join(','));
+  let same = 0;
+  for (const e of skills) for (const r of e.resources) {
+    const rel = r.uri.replace('skill://', 'skills/');
+    const f = await sk.read(e, r.uri);
+    if (f.verified && Buffer.from(f.bytes).equals(readFileSync(path.join(installed, rel)))) same++;
+  }
+  check('installed skills read back verified and byte-identical to the installed files', same === skillFiles.length, `${same} of ${skillFiles.length}`);
+}
 has('open works from the installed package', await call('open', { url: `${base}/orders?notify=500`, fresh: true }), 'title: Orders', 'button "Place order"');
 let out = await call('act', { steps: [{ do: 'click', target: 'Place order' }, { do: 'expect_text', value: 'Thank you for your order' }] });
 has('act + continuous QA', out, /^PASSED 2\/2/, 'F-001 HIGH NET-5XX POST /api/notifications returned 500');
