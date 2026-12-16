@@ -2,7 +2,18 @@
 
 All notable changes to `fastqa-mcp`. Versions follow [semantic versioning](https://semver.org/).
 
-## Unreleased
+## 1.3.0 (2026-12-16)
+
+Still eight tools and six runtime dependencies. FastQA now ships **Agent Skills**: eight short Markdown skills that a host supporting the MCP Skills extension lists by name and description and loads only when its model decides one helps. They add knowledge, not a procedure: no skill is required, none loads another, and a simple test needs none. Clients without skills support see the same eight tools and the same guide as before.
+
+### Added
+
+- **Eight skills in the package (`skills/`), served through the MCP SDK's own Skills extension (SEP-2640).** `fastqa-adaptive-investigation` (recoverable blockers and missing prerequisites, other authorized sources), `fastqa-business-understanding` (the business rules that change a test decision, intended versus implemented behaviour), `fastqa-execution` (batches, reads and scripts), `fastqa-qa-intelligence` (what a finding or lead establishes), `fastqa-verification` (evidence that proves the intended outcome), `fastqa-parallelism` (lanes and subagents without shared-state conflicts), `fastqa-interactive` (checkpoints, resumes and questions) and `fastqa-reproducibility` (handoff evidence, flows and replay). Four of them have a reference file with call shapes that the test suite runs.
+- The catalog is read once per server process, before the connection, and only when FastQA runs as an MCP server. It is all or nothing: a catalog that is not exactly the eight valid skills is not served at all, the tools work as usual, and one line on stderr says so.
+- **Claude Code** (2.1.332 or later, interactive sessions) lists them as `/fastqa:fastqa-…`. **OpenCode** 2.5.1 serves them with `"experimental": {"mcp_skills": true}`, and keeps FastQA's server instructions next to them. Codex and other clients: nothing to set up; they use the tools.
+- The guide's stop line adds one sentence: FastQA is one capability in the agent's environment, so other authorized tools, repositories or documentation are worth considering before calling an objective blocked, and an unsuccessful action is not repeated without new information.
+
+## 1.2.2 (2026-12-15)
 
 - Keep internal script and image processing off the visible application browser. Skip decoding a JPEG that already meets the scale tolerance.
 - Route native MCP forms through the original question, including with Tasks and Apps. Invalid answers can be corrected. A broken form transport pauses for a reply in chat.

@@ -38,6 +38,7 @@ import { VERSION } from './version.js';
 import { COOKIE_CHOICES } from './cookies.js';
 import { closest, pageLine, eventText, tieLine, describedLine, nowLine, FACT } from './facts.js';
 import { AGENT_GUIDE } from './guide.js';
+import { attachSkills } from './skills.js';
 import { Plan, noPlan } from './plan.js';
 import { formIdeas, renderFormIdeas, ideaExamples } from './forms.js';
 import { visualAuditInPage, renderVisual, sanitizeVisual, sanitizeCover, mergeVisual } from './visual.js';
@@ -2066,6 +2067,9 @@ else {
     // MCP SDK v2: serveStdio decides the protocol era of the connection from its opening (a 2025 initialize is served
     // as before, a 2026-07-28 opening as the modern protocol) and pins this one server to it. FastQA owns the transport
     // so that its call order (ordering.ts) sees every message first and its warm-up sees the tool list go out.
+    // 1.3.0: the package's Agent Skills, served through the SDK's Skills extension (skills.ts). Loaded once, before the
+    // connection (the extension must be attached first); a catalog that cannot be used leaves the tools as they were.
+    await attachSkills(server);
     const transport = new StdioServerTransport();
     serveStdio(() => server, { transport, onerror: (e) => console.error(`fastqa: ${redactor.text(String(e?.message ?? e).split('\n')[0]).slice(0, 300)}`) });
     gate = inArrivalOrder(transport);
