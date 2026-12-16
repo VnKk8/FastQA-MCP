@@ -4,7 +4,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "fastqa-mcp@1.2.2"
+        "fastqa-mcp@1.3.0"
       ]
     }
   }
