@@ -2215,8 +2215,9 @@ export class Session {
   async screenshotMask(): Promise<{ mask: Locator[]; maskColor: string; note: string }> {
     const page = this.page;
     if (!page) return { mask: [], maskColor: MASK_COLOR, note: '' };
-    // every capture asks here first: what the headed indicator drew is gone before any image is taken
-    if (this.indicator.on || this.indicator.busy) await this.indicator.off();
+    // every capture asks here first: what the headed indicator shows is gone before any image is taken, and is back
+    // when the call has ended (index.ts indicate)
+    if (this.indicator.on || this.indicator.busy) await this.indicator.hide();
     const shown = (l: Locator) => l.evaluateAll((els) => els.filter((e) => e.getClientRects().length).length).catch(() => 0);
     const pw = page.locator('input[type=password]');
     // only the positions leave the page, never a value; when the page cannot be asked, every password field is covered

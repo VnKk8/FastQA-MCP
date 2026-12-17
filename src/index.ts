@@ -278,9 +278,9 @@ function tool<A extends { lane?: unknown }>(fn: (a: A, lane: Lane) => Promise<Re
         lane.session.unsettled = undefined;
       }
       lane.session.signal = task ?? extra?.mcpReq?.signal;
-      // what the headed indicator drew after the call before is taken away, and that is confirmed, before this one reads,
-      // acts on or captures anything (indicator.ts)
-      if (lane.session.indicator.on || lane.session.indicator.busy) await lane.session.indicator.off();
+      // a headed indicator that is being removed just now (its stretch faded out) is gone before this call goes on;
+      // one that is shown stays through the call and is taken away only for a capture (indicator.ts)
+      if (lane.session.indicator.busy) await lane.session.indicator.off();
       askCtx.set(lane.session, context);
       if (showsApps(extra?.mcpReq?.envelope, server.server.getClientCapabilities() as never)) panelSessions.add(lane.session);
       if (o.files && wantsRoots(extra)) {
@@ -303,27 +303,31 @@ function tool<A extends { lane?: unknown }>(fn: (a: A, lane: Lane) => Promise<Re
     } finally {
       if (reserved) defaultOpening = false; // from here on its context counts, when it has one
       running--;
-      if (lane) { lane.session.signal = undefined; askCtx.delete(lane.session); lane.session.indicator.landed = undefined; }
+      if (lane) { lane.session.signal = undefined; askCtx.delete(lane.session); lane.session.indicator.landed = undefined; lane.session.indicator.aimed = false; lane.session.indicator.resume = false; }
       if (id !== undefined) gate?.exit(id);
     }
   };
 }
 
 /**
- * The headed indicator, drawn when a call has ended and has nothing more to read of the page: the cursor where an
- * action of this call was sent by a point, or the glow while the session still holds a frame that can be acted on.
- * A session without a frame and without such an action leaves here after two reads.
+ * The headed indicator, set when a call has ended. The glow is steady through a stretch of visual work: it stays while
+ * the session holds a frame that can be acted on, the cursor is added where an action of this call was sent by a
+ * point, and a point that was refused leaves what is shown as it is. A call that ends with none of these ends the
+ * stretch, and the glow fades. A session that never asked for a frame leaves here after three reads.
  */
 function indicate(session: Session): void {
   const ind = session.indicator;
   const landed = ind.landed;
-  if (!landed && !session.visual) return;
-  ind.landed = undefined;
+  if (!landed && !session.visual && !ind.on) return;
+  const aimed = ind.aimed;
+  ind.landed = undefined; ind.aimed = false;
   const page = session.page;
-  if (!page || page.isClosed() || !session.watched) return;
+  if (!page || page.isClosed() || !session.watched) { ind.end(); return; }
   const f = session.visual;
+  const held = !!f && f.page === page && f.docGen === session.docGen && f.inputGen === session.inputGen && !expired(f);
   if (landed?.page === page) ind.show(page, landed.at);
-  else if (f && f.page === page && f.docGen === session.docGen && f.inputGen === session.inputGen && !expired(f)) ind.show(page);
+  else if (held) { if (!ind.shows(page)) ind.show(page); }
+  else if (!(aimed && ind.shows(page))) ind.end();
 }
 
 /** FASTQA_COOKIES: what every open does with a cookie banner unless the call says otherwise. */

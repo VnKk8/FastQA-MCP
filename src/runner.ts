@@ -521,6 +521,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
       // page does with it is observed like any click's.
       recorded = undefined;
       if (o.replay) throw new Error('a step aimed by a point is not replayed: it was aimed by an image a model looked at; nothing was done');
+      session.indicator.aimed = true;
       const tAim = performance.now();
       const a = await aim(session, s);
       const tSend = performance.now();

@@ -1,13 +1,18 @@
 // The headed indicator: what a person who watches the browser window is shown of visual targeting. While the agent
-// holds a visual frame, a soft teal glow around the page and a small "FastQA · Visual" label; where an action aimed by
-// a point landed, a cursor with a halo. A session that asks for no frame, a headless browser and an attached one do
+// aims by sight, a soft teal glow around the page and a small "FastQA · Visual" label; where an action aimed by a
+// point landed, a cursor with a halo. A session that asks for no frame, a headless browser and an attached one do
 // none of this work.
 //
-// It is one element in the page, and that has a price: a script of the application that watches the children of <html>
-// can see it come and go. So it is kept away from everything fastqa does:
-//   · it is drawn only between calls: after a call has read and written all it will, never during one;
-//   · it is taken away, and that is confirmed, at the start of every call of the lane and before every capture, so no
-//     listing, probe, check, screenshot, frame or finding is made of a page that holds it;
+// The glow is steady for the whole stretch of visual work: from the first frame until a call ends that neither holds
+// a frame nor aimed by a point (or a minute passes without one). A glow that went off for every call and came back
+// after it flickered, which is what a person watching may not be shown.
+//
+// It is one element in the page, and that has a price: during such a stretch a script of the application that looks
+// at the children of <html> can see it, and so can a selector that matches every child of <html>. What limits that:
+//   · it is drawn or changed only when a call has ended, never in the middle of one;
+//   · it is taken away, and that is confirmed, before every capture, so no screenshot, frame or failure image holds
+//     it, and it is back when that call has ended;
+//   · fastqa's own watch of the page does not count it (probe.ts), and it has no text, no size and no role;
 //   · it is built in a world of its own (an isolated world of the browser): the page's scripts share no object with it,
 //     cannot reach into its closed shadow root, and what they changed of the built-in objects does not change it;
 //   · it is made with DOM and CSSOM calls only, which no Content-Security-Policy or Trusted Types setting refuses;
@@ -15,7 +20,7 @@
 // When taking it away cannot be confirmed, nothing more is drawn in that session.
 import type { CDPSession, Page } from 'playwright';
 
-/** How long the glow stays while a frame is held and no call comes, and the cursor after an action landed. */
+/** How long the glow stays when nothing more is asked of the session, and the cursor after an action landed. */
 export const HOLD_MS = 60_000;
 export const LANDED_MS = 4_000;
 /**
@@ -32,26 +37,32 @@ const WORLD = 'fastqa-visual';
  * Builds the layer. Runs in the page, in the indicator's own world. `at`: where the input went, in CSS pixels of the
  * view; `ttl`: when it fades by itself (the element is removed from outside, see Indicator).
  */
-export function layerInPage(o: { ttl: number; at?: { x: number; y: number } }): string {
+export function layerInPage(o: { ttl: number; at?: { x: number; y: number }; atTtl?: number; instant?: boolean }): string {
   const NS = 'http://www.w3.org/2000/svg';
-  const g = globalThis as unknown as { __fqv?: Element };
-  if (g.__fqv) { g.__fqv.remove(); g.__fqv = undefined; }
+  const g = globalThis as unknown as { __fqv?: Element; __fqvOut?: () => void };
+  // the layer that is there (built by this world or by an earlier one) is replaced in the same task: the window is
+  // never painted without it, and the glow of the new one does not fade in again
+  const old = Array.from(document.documentElement.children).filter((e) => e.localName === 'fastqa-visual');
+  for (const e of old) e.remove();
+  g.__fqv = undefined;
+  const quick = !!o.instant || old.length > 0;
   const host = document.createElement('fastqa-visual');
   host.setAttribute('aria-hidden', 'true');
   // its own inline style, each line important: a rule of the page cannot move, show or hide it
   for (const [k, v] of [['all', 'initial'], ['position', 'fixed'], ['left', '0'], ['top', '0'], ['width', '0'], ['height', '0'], ['margin', '0'], ['pointer-events', 'none'], ['z-index', '2147483647'], ['display', 'block']]) host.style.setProperty(k, v, 'important');
   const root = host.attachShadow({ mode: 'closed' });
   const sheet = new CSSStyleSheet();
-  const life = (inMs: number) => `animation: in ${inMs}ms ease-out both, out 260ms ease-in ${o.ttl}ms forwards`;
+  // (a part that is there at once has no animation in: it is painted whole in its first frame)
+  const life = (inMs: number, ttl = o.ttl) => `animation: ${inMs ? `in ${inMs}ms ease-out both, ` : ''}out 260ms ease-in ${ttl}ms forwards`;
   sheet.replaceSync(`
     :host { color-scheme: only light }
     * { box-sizing: border-box; pointer-events: none }
-    .glow { position: fixed; inset: 0; box-shadow: inset 0 0 70px 12px rgba(25,168,143,.27), inset 0 0 30px 3px rgba(25,168,143,.24), inset 0 0 9px 0 rgba(25,168,143,.24); ${life(160)} }
+    .glow { position: fixed; inset: 0; box-shadow: inset 0 0 70px 12px rgba(25,168,143,.27), inset 0 0 30px 3px rgba(25,168,143,.24), inset 0 0 9px 0 rgba(25,168,143,.24); ${life(quick ? 0 : 160)} }
     .tag { position: fixed; white-space: nowrap; width: max-content; display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 11px 0 8px;
       font: 600 12px/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; letter-spacing: .01em; color: #17302c;
-      background: rgba(255,255,255,.94); border-radius: 13px; box-shadow: 0 0 0 1px rgba(25,168,143,.28), 0 2px 10px rgba(0,60,52,.16); ${life(160)} }
+      background: rgba(255,255,255,.94); border-radius: 13px; box-shadow: 0 0 0 1px rgba(25,168,143,.28), 0 2px 10px rgba(0,60,52,.16); ${life(quick ? 0 : 160)} }
     .tag svg { flex: none }
-    .at { position: fixed; left: 0; top: 0; width: 0; height: 0; ${life(140)} }
+    .at { position: fixed; left: 0; top: 0; width: 0; height: 0; ${life(140, o.atTtl ?? o.ttl)} }
     .halo { position: absolute; left: -26px; top: -26px; width: 52px; height: 52px; border-radius: 50%;
       background: radial-gradient(circle, rgba(25,168,143,.30) 0, rgba(25,168,143,.20) 34%, rgba(25,168,143,.07) 58%, rgba(25,168,143,0) 72%) }
     .ring { position: absolute; left: -15px; top: -15px; width: 30px; height: 30px; border-radius: 50%;
@@ -92,13 +103,16 @@ export function layerInPage(o: { ttl: number; at?: { x: number; y: number } }): 
   }
   document.documentElement.appendChild(host);
   g.__fqv = host;
+  // the end of a stretch: what is shown fades, and the element is removed from outside when it has (Indicator.end)
+  g.__fqvOut = () => { for (const e of Array.from(root.children)) (e as HTMLElement).style.animation = 'out 260ms ease-in forwards'; };
   return free ? 'label' : 'no label';
 }
 
 /** Takes the layer away, in the world that built it. Answers how many are left in the document: 0 confirms it. */
 export function clearInPage(): number {
-  const g = globalThis as unknown as { __fqv?: Element };
-  g.__fqv?.remove(); g.__fqv = undefined;
+  const g = globalThis as unknown as { __fqv?: Element; __fqvOut?: () => void };
+  g.__fqv?.remove(); g.__fqv = undefined; g.__fqvOut = undefined;
+  for (const e of Array.from(document.documentElement.children)) if (e.localName === 'fastqa-visual') e.remove();
   return document.documentElement.querySelectorAll(':scope > fastqa-visual').length;
 }
 
@@ -109,6 +123,12 @@ export class Indicator {
   busy = false;
   /** where an action of the running call was sent by a point: shown when the call has ended (index.ts) */
   landed?: { page: Page; at: { x: number; y: number } };
+  /** a step of the running call aimed by a point, sent or refused: the agent is still aiming by sight */
+  aimed = false;
+  /** the layer was taken away for a capture of the running call: when it comes back, it does not fade in */
+  resume = false;
+  /** the stretch has ended and what is shown fades: a layer asked for now is drawn anew */
+  private fading = false;
   /** taking a layer away could not be confirmed: nothing more is drawn in this session */
   broken = false;
   private page?: Page;
@@ -119,6 +139,9 @@ export class Indicator {
   private timer?: ReturnType<typeof setTimeout>;
   private readonly links = new WeakMap<Page, Promise<CDPSession | undefined>>();
 
+  /** `hold`: how long the layer stays when nothing more is asked (a test gives a short one). */
+  constructor(private readonly hold = HOLD_MS) {}
+
   /** One connection of its own to the page, made once. A browser without one (not Chromium): no indicator. */
   private link(page: Page): Promise<CDPSession | undefined> {
     let p = this.links.get(page);
@@ -126,23 +149,30 @@ export class Indicator {
     return p;
   }
 
+  /** A layer is in this page and stays: asking for the glow again would change nothing. */
+  shows(page: Page): boolean { return this.on && this.page === page && !this.fading; }
+
   /**
-   * Draws the layer: the glow and the label, and with `at` the cursor where an action landed. Never awaited by the call
-   * that asks for it and never an error of that call. Call it only when the call has nothing more to read of the page.
+   * Draws the layer: the glow and the label, and with `at` the cursor where an action landed (the cursor fades after
+   * LANDED_MS, the glow stays). A layer that is there is replaced without a gap. Never awaited by the call that asks
+   * for it and never an error of that call. Call it only when the call has ended.
    */
   show(page: Page, at?: { x: number; y: number }): void {
     if (this.broken || page.isClosed()) return;
+    if (this.on && this.page !== page) void this.off(); // another window: the layer of the one before goes
     clearTimeout(this.timer);
-    this.on = true; this.page = page;
-    const ttl = at ? LANDED_MS : HOLD_MS;
-    this.work = this.work.then(async () => {
+    const instant = this.resume;
+    this.on = true; this.page = page; this.fading = false; this.resume = false;
+    const ttl = this.hold;
+    const gone = this.gone;
+    this.work = Promise.all([this.work, gone]).then(async () => {
       if (!this.on || this.page !== page) return; // taken away before the browser was asked: not drawn afterwards
       const s = await this.link(page);
       if (!s) return;
       const { frameTree } = await s.send('Page.getFrameTree');
       const { executionContextId } = await s.send('Page.createIsolatedWorld', { frameId: frameTree.frame.id, worldName: WORLD });
       this.ctx = executionContextId; this.drawn = true; // from here on a layer may be in the page: off() asks
-      await s.send('Runtime.evaluate', { expression: `(${layerInPage})(${JSON.stringify({ ttl, ...(at ? { at } : {}) })})`, contextId: executionContextId, returnByValue: true });
+      await s.send('Runtime.evaluate', { expression: `(${layerInPage})(${JSON.stringify({ ttl, ...(at ? { at, atTtl: LANDED_MS } : {}), ...(instant ? { instant } : {}) })})`, contextId: executionContextId, returnByValue: true });
     }).catch(() => {});
     // cleanup only: after it has faded nothing of it stays in the document, also when no call comes
     this.timer = setTimeout(() => { this.busy = true; void this.off().finally(() => { this.busy = false; }); }, ttl + FADE_MS + 140);
@@ -150,12 +180,37 @@ export class Indicator {
   }
 
   /**
-   * Takes the layer away and waits until that is confirmed: called at the start of every tool call and before every
-   * capture. A document that was replaced took the layer with it.
+   * The stretch of visual work has ended: what is shown fades and is then removed. Not awaited; a capture or a new
+   * frame that comes while it fades takes it away or replaces it as usual.
+   */
+  end(): void {
+    this.resume = false;
+    if (!this.on || this.fading) return;
+    this.fading = true;
+    const page = this.page;
+    clearTimeout(this.timer);
+    this.work = this.work.then(async () => {
+      if (!this.on || this.page !== page || !page || this.ctx === undefined) return;
+      const s = await this.links.get(page);
+      await s?.send('Runtime.evaluate', { expression: 'globalThis.__fqvOut && globalThis.__fqvOut()', contextId: this.ctx });
+    }).catch(() => {});
+    this.timer = setTimeout(() => { this.busy = true; void this.off().finally(() => { this.busy = false; }); }, FADE_MS + 140);
+    this.timer.unref?.();
+  }
+
+  /** Takes the layer away for a capture, confirmed like off(); when the call has ended it is back without fading in. */
+  hide(): Promise<void> {
+    if (this.on && !this.fading) this.resume = true;
+    return this.off();
+  }
+
+  /**
+   * Takes the layer away and waits until that is confirmed: before every capture, when the stretch has faded out and
+   * when no call came for HOLD_MS. A document that was replaced took the layer with it.
    */
   off(): Promise<void> {
     if (!this.on) return this.gone;
-    this.on = false;
+    this.on = false; this.fading = false;
     clearTimeout(this.timer);
     const page = this.page; this.page = undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;

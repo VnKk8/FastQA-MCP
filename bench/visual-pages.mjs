@@ -14,7 +14,7 @@ window.flush = () => navigator.sendBeacon('/api/events', JSON.stringify(sent.spl
 // every change of the document, counted: what reads the page for a frame makes none
 // and every new global, told to the server as it happens
 // an element fastqa's headed indicator puts under <html>, in the order of the pointer events: when it was there
-new MutationObserver((m) => { for (const r of m) { for (const n of r.addedNodes) if (n.localName === 'fastqa-visual') sent.push({ t: 'layer+' }); for (const n of r.removedNodes) if (n.localName === 'fastqa-visual') sent.push({ t: 'layer-' }); } }).observe(document.documentElement, { childList: true });
+new MutationObserver((m) => { for (const r of m) { for (const n of r.addedNodes) if (n.localName === 'fastqa-visual') sent.push({ t: 'layer+', at: Math.round(performance.now()) }); for (const n of r.removedNodes) if (n.localName === 'fastqa-visual') sent.push({ t: 'layer-', at: Math.round(performance.now()) }); } }).observe(document.documentElement, { childList: true });
 // (?quiet: a page that does not answer a change of its document with a request of its own)
 if (!new URLSearchParams(location.search).has('quiet')) new MutationObserver((m) => navigator.sendBeacon('/api/seen', 'mutation ' + m.length)).observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
 let globals = Object.getOwnPropertyNames(window).length; setInterval(() => { const n = Object.getOwnPropertyNames(window).length; if (n !== globals) { globals = n; navigator.sendBeacon('/api/seen', 'global'); } }, 50);

@@ -62,6 +62,12 @@ const clear = async (buf) => (await teal(buf, 'jpeg', 'edges')) < 300;
   const about = () => p.evaluate(([x, y]) => JSON.stringify({ at: document.elementFromPoint(x, y)?.tagName, text: document.body.innerText, w: document.documentElement.scrollWidth, h: document.documentElement.scrollHeight, sx: scrollX, sy: scrollY,
     focus: document.activeElement?.tagName, kids: document.body.children.length, corner: document.elementFromPoint(innerWidth - 60, 26)?.tagName }), [AT.rows.edit[0].x, AT.rows.edit[0].y]);
   const layers = () => p.evaluate(() => document.getElementsByTagName('fastqa-visual').length);
+  // the parts of the layer that fade in, by the length of that fade, since the last time this was asked (read by the
+  // browser's own protocol: the page cannot reach into the layer, and neither can this test)
+  const cdp = await ctx.newCDPSession(p); await cdp.send('Animation.enable');
+  const fades = [];
+  cdp.on('Animation.animationStarted', (e) => { if (e.animation.name === 'in') fades.push(Math.round(e.animation.source.duration)); });
+  const comesIn = () => fades.splice(0).sort((a, b) => a - b).join();
   const cleanShot = await shot(); const clean = await teal(cleanShot, 'png'); const cleanAbout = await about();
   const cleanAria = await p.locator('body').ariaSnapshot();
   const ind = new Indicator();
@@ -72,6 +78,7 @@ const clear = async (buf) => (await teal(buf, 'jpeg', 'edges')) < 300;
   await pause(450);
   const glowShot = await shot(); const glow = await teal(glowShot, 'png');
   check('the glow lies around the whole page', glow > clean + 8000, `${clean} → ${glow}`);
+  check('the first glow of a stretch fades in', comesIn() === '160,160', fades.join());
   for (const [side, clip] of [['top', [200, 0, 400, 6]], ['bottom', [200, 494, 400, 6]], ['left', [0, 150, 6, 200]], ['right', [794, 150, 6, 200]]]) {
     const n = await teal(glowShot, 'png', clip);
     check(`…on its ${side} edge`, n > 600, String(n));
@@ -83,11 +90,12 @@ const clear = async (buf) => (await teal(buf, 'jpeg', 'edges')) < 300;
   check('the page reads as before: its text, its size, its scroll, its focus, what lies where', (await about()) === cleanAbout, await about());
   check('…and so does its accessibility tree', (await p.locator('body').ariaSnapshot()) === cleanAria);
   // the cursor where an action landed
-  ind.show(p, AT.rows.edit[0]); await pause(400);
+  comesIn(); ind.show(p, AT.rows.edit[0]); await pause(400);
   const curShot = await shot();
   const near = [AT.rows.edit[0].x - 30, AT.rows.edit[0].y - 30, 60, 60];
   check('the cursor and its halo are drawn at the point', (await teal(curShot, 'png', near)) > (await teal(glowShot, 'png', near)) + 300, `${await teal(glowShot, 'png', near)} → ${await teal(curShot, 'png', near)}`);
   check('…with one layer in the page, not two', (await layers()) === 1);
+  check('…and the glow that was there does not fade in again: only the cursor does', comesIn() === '140', fades.join());
   check('what lies at the point is still the button', JSON.parse(await about()).at === 'BUTTON');
   await p.mouse.click(AT.rows.edit[0].x, AT.rows.edit[0].y);
   await p.evaluate(() => window.flush()); await pause(300);
@@ -107,9 +115,30 @@ const clear = async (buf) => (await teal(buf, 'jpeg', 'edges')) < 300;
   ind.show(p); await pause(200);
   check('…and it is drawn in the new document when asked again', (await layers()) === 1);
   await ind.off();
-  // it goes by itself when no call comes
-  ind.show(p, { x: 100, y: 100 }); await pause(LANDED_MS + 1100);
-  check('without another call it fades and is removed by itself', (await layers()) === 0 && ind.on === false);
+  // taken away for a capture and shown again: it is back at once
+  ind.show(p); await pause(250); await ind.hide(); comesIn();
+  check('taken away for a capture: gone when the capture is made', (await layers()) === 0);
+  ind.show(p); await pause(250);
+  check('…and back afterwards without fading in', (await layers()) === 1 && comesIn() === '', fades.join());
+  await ind.off();
+  // the cursor goes after a few seconds, the glow stays for the stretch
+  ind.show(p, { x: 100, y: 100 }); await pause(400);
+  const spot = [70, 70, 60, 60];
+  const withCursor = await teal(await shot(), 'png', spot);
+  await pause(LANDED_MS + 300);
+  const later = await shot();
+  check('the cursor fades after a few seconds', (await teal(later, 'png', spot)) < withCursor - 300, `${withCursor} → ${await teal(later, 'png', spot)}`);
+  check('…and the glow stays', (await layers()) === 1 && ind.on === true && (await teal(later, 'png', [200, 0, 400, 6])) > 600);
+  // the stretch ends: it fades and is removed by itself
+  ind.end(); await pause(150);
+  check('when the stretch ends the layer fades: it is still there for a moment', (await layers()) === 1);
+  await pause(700);
+  check('…and is then removed by itself', (await layers()) === 0 && ind.on === false);
+  // nothing more is asked of the session: it does not stay for good
+  const brief = new Indicator(300); brief.show(p); await pause(200);
+  check('a layer of a session that is asked nothing more…', (await layers()) === 1);
+  await pause(1100);
+  check('…fades and is removed by itself', (await layers()) === 0 && brief.on === false);
   // many episodes
   const t2 = performance.now();
   for (let i = 0; i < 100; i++) { ind.show(p, i % 2 ? { x: 50 + i, y: 60 } : undefined); if (i % 3 === 0) await pause(1); await ind.off(); }
@@ -178,7 +207,24 @@ const story = async (s) => {
   return out.join('\n=====\n').replace(/V-[0-9a-f]{8}/g, 'V-x').replace(/\d+(\.\d+)?\s?ms\b/g, 'Nms').replace(/session time [^\n·]+/g, 'session time T').replace(/:\d{4,5}\//g, ':PORT/').replace(/\b\d{2}:\d{2}:\d{2}(\.\d+)?\b/g, 'HH:MM:SS').replace(/\+\d+(\.\d+)?s\b/g, '+Ns').replace(/ {2,}/g, ' ');
 };
 const layerLog = () => app.state.events.filter((e) => /^layer|^mousedown$|^click$/.test(e.t)).map((e) => e.t).join(' ');
+// what the page-wide readings of a session say: an accessibility audit, checks and a full listing while a frame is held
+const wide = async (s) => {
+  const out = [];
+  out.push(await s.call('open', { url: `${app.base}/rows?quiet` }));
+  const f = frameOf(await s.raw('screenshot', { visual: true }));
+  await pause(500); // in a headed window the glow is shown now, and stays through what follows
+  out.push(await s.call('audit', {}));
+  out.push(await s.call('act', { keep_going: true, steps: [{ do: 'expect_accessible' }, { do: 'read' }, { do: 'expect_visible', target: 'Flush log' }, { do: 'expect_count', target: 'css=button', value: '0' }, { do: 'expect_count', target: 'css=body *', value: '0' }, { do: 'expect_no_errors', value: 'strict' }] }));
+  out.push(await s.call('snapshot', { mode: 'full' }));
+  out.push(await s.call('act', { steps: [{ do: 'click', point: { frame: f.id, ...AT.rows.edit[0] } }, { do: 'expect_text', value: 'Editing: Invoice 1000' }, { do: 'expect_accessible' }] }));
+  out.push(await s.call('audit', {}));
+  out.push(await s.call('evidence', { view: 'review' }));
+  out.push(await s.call('act', { steps: [{ do: 'click', target: 'Flush log' }] }));
+  await pause(300);
+  return out.join('\n=====\n').replace(/V-[0-9a-f]{8}/g, 'V-x').replace(/\d+(\.\d+)?\s?ms\b/g, 'Nms').replace(/session time [^\n·]+/g, 'session time T').replace(/:\d{4,5}\//g, ':PORT/').replace(/\b\d{2}:\d{2}:\d{2}(\.\d+)?\b/g, 'HH:MM:SS').replace(/\+\d+(\.\d+)?s\b/g, '+Ns').replace(/[^\s"]*shot-\d+\.jpg|[^\s"]*fail-\d+\.jpg/g, 'FILE').replace(/ {2,}/g, ' ');
+};
 let headlessStory = '';
+let headlessWide = '';
 {
   // a headless session over MCP: frames and points work, and the page never gets the element
   app.state.events.length = 0; app.state.edits.length = 0;
@@ -187,6 +233,10 @@ let headlessStory = '';
   has('headless: frames and points work, with nothing to show', headlessStory, 'PASSED 2/2', 'input sent to button "Edit"');
   check('…and the page never held the element', layerLog() === 'mousedown click', layerLog());
   await s.close();
+  const w = await connect({ prefix: 'fq-ind-wide-headless-', env: { FASTQA_HEADED: '' } });
+  headlessWide = await wide(w);
+  has('headless: the audit, the checks and the listing of the page-wide story ran', headlessWide, 'expect_accessible', 'input sent to button "Edit"');
+  await w.close();
 }
 
 const headed = process.env.FASTQA_TEST_HEADED !== '0' && (process.platform !== 'linux' || !!process.env.DISPLAY || !!process.env.WAYLAND_DISPLAY);
@@ -198,9 +248,20 @@ else {
     const s = await connect({ prefix: 'fq-ind-headed-', env: { FASTQA_HEADED: '1' } });
     const headedStory = await story(s);
     check('headed: every result reads as in a headless browser (listing, steps, QA line, timeline)', headedStory === headlessStory, `--- headless\n${headlessStory}\n--- headed\n${headedStory}`);
-    // the glow after the frame, away before the click; the cursor after the action, away before the next call
-    check('the element is in the page only between calls: never while a click is sent', layerLog() === 'layer+ layer- mousedown click layer+ layer-', layerLog());
+    // the glow comes with the frame and stays while the click is sent; when the action has landed the layer is replaced
+    // by one with the cursor (in one task: no gap); it goes when a call ends that has nothing visual (after the log was sent)
+    check('the glow is steady: the element stays in the page while the click is sent, and is replaced once when it landed', /^layer\+ mousedown click layer- layer\+( layer-)?$/.test(layerLog()), layerLog());
     check('…and the click was sent once', app.state.edits.join() === '1000', app.state.edits.join());
+    await s.close();
+  }
+  {
+    // the glow is in the page while fastqa reads the whole of it: what it reads is the same
+    app.state.events.length = 0; app.state.edits.length = 0;
+    const s = await connect({ prefix: 'fq-ind-wide-headed-', env: { FASTQA_HEADED: '1' } });
+    const headedWide = await wide(s);
+    check('with the glow in the page, the accessibility audit, the checks, the counts, the listing and the review read as in a headless browser', headedWide === headlessWide, `--- headless\n${headlessWide}\n--- headed\n${headedWide}`);
+    // (one gap before the click: the failure screenshot of the checks, which must not hold it)
+    check('…and the glow was there through all of it: drawn with the frame, taken away once for the failure screenshot of the checks, replaced when the click landed', /^layer\+ layer- layer\+ mousedown click layer- layer\+/.test(layerLog()), layerLog());
     await s.close();
   }
   {
