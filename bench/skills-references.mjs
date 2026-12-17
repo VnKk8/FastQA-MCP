@@ -29,6 +29,7 @@ const srv = http.createServer((req, res) => {
     <table id="orders"><thead><tr><th>Order</th><th>Qty</th><th>Price</th><th>Total</th></tr></thead>
     <tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table>
     <button onclick="fetch('/api/recalculate').then(() => { document.getElementById('st').textContent = 'Recalculated'; })">Recalculate</button>
+    <a href="/orders/1001" target="_blank">Open order 1001</a>
     <div role="status" id="st"></div>`));
   if (u.pathname === '/search') return res.end(page('Search', `<h1>Search</h1>
     <label>Search <input id="q" onkeydown="if (event.key === 'Enter') fetch('/api/search?q=' + encodeURIComponent(this.value)).then(r => r.json()).then(j => { document.getElementById('res').textContent = 'Found: ' + j.hits.join(', '); })"></label>
@@ -72,6 +73,12 @@ const script = (body) => s.call('act', { script: body });
   await s.call('open', { url: `${base}/orders` });
   const out = await script(loop.body);
   has('the script example returns coverage and the one discrepancy', out, /returned: \{"rows":3,"checked":3,"mismatches":\[\{"id":"1003","expected":"7.25","shown":"7.52"\}\],"unreadable":\[\]\}/);
+  // the window examples: a link opens a second window, the batch acts in it and goes back; the next call closes it
+  const [goBack, closeIt] = refs['fastqa-execution/scripts-and-batches.md'].filter((b) => b.lang === 'json' && /"do": "window"/.test(b.body));
+  check('the reference holds the two window examples', !!goBack && !!closeIt);
+  await s.call('open', { url: `${base}/orders`, fresh: true });
+  has('the window example acts in the window a link opened and goes back to the first', await run('act', goBack.body), /PASSED 4\/4 steps/, /window 1 \/orders is acted on now/);
+  has('…and the close example closes the other window', await run('act', closeIt.body), /closed window 2 \/orders\/1001/, /window 1 \/orders is acted on/);
 }
 
 // 3. runs-and-questions.md

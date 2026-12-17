@@ -1,6 +1,6 @@
 # Batches, reads and scripts
 
-Call shapes for FastQA 1.3.0, and for visual targeting 1.4.0. The live tool schema wins if it differs. Each block is an `act` call unless it names another tool.
+Call shapes for FastQA 1.3.0, and for windows and visual targeting 1.4.0. The live tool schema wins if it differs. Each block is an `act` call unless it names another tool.
 
 ## A batch that proves its outcome
 
@@ -48,6 +48,31 @@ return out;
 - Every action and check is an ordinary FastQA step: strict targets, QA findings, recorded for replay.
 - A failed action or check stops the script. What ran before stays done, and running the script again repeats it: read the state before repeating a mutation.
 - Bounds: 600 operations a segment (40 s), 16,000 characters of returned JSON. Return identity, counts, discrepancies and what was skipped, not a transcript.
+
+## Another window (1.4.0)
+
+A link or a button may open another window (a tab or a popup). FastQA acts in the new one from then on, and each result lists the open windows with their numbers, such as `windows: 1 /orders · 2 /orders/1001 (acted on)`. A `window` step acts in another, chosen by its number or by a part of its address or title that only one open window has:
+
+```json act
+{"steps": [
+  {"do": "click", "target": "Open order 1001"},
+  {"do": "expect_text", "value": "Order 1001"},
+  {"do": "window", "target": "1"},
+  {"do": "expect_text", "value": "Orders"}
+]}
+```
+
+With the value `close` the step closes a window; the one acted on before it takes over:
+
+```json act
+{"steps": [{"do": "window", "target": "/orders/1001", "value": "close"}]}
+```
+
+- A name that the window acted on does not hold, and another window does, is said under the failed step (`"Save" is in window 1 …`): the `window` step goes before the step, the step is not repeated blindly.
+- A target that matches no open window, or several, is refused with the open windows listed: give the number.
+- Refs such as `e5` belong to the window they were listed in. After a `window` step, target by name or by the listing of that result.
+- In a script: `await qa.window(2)` or `await qa.window("checkout")`.
+- A flow that changes window replays in FastQA; a strict export to a spec refuses it, since a spec of one page does not follow the change.
 
 ## Visual targeting: a point of a screenshot (1.4.0)
 
