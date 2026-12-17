@@ -180,6 +180,8 @@ export async function writeBundle(obs: Observer, extra: BundleExtra = {}): Promi
   await writeAtomic(path.join(dir, 'actions.jsonl'), obs.actions.actions.map((a) => line({
     actionId: a.actionId, batchId: a.batchId, batchKind: batches.get(a.batchId)?.kind, scope: batches.get(a.batchId)?.scope, index: a.index, do: a.do, label: a.label,
     ok: a.ok, pageId: a.pageId, startedMs: Math.round(a.startedMs), endedMs: a.endedMs === undefined ? undefined : Math.round(a.endedMs), requests: a.requests,
+    // aimed by a point of a screenshot, not by a name: where, what lay there, and whether input left for the page
+    ...(a.visual ? { targeting: 'visual', visual: a.visual } : {}),
   }, obs.redactor)).join(''));
   await writeAtomic(path.join(dir, 'findings.json'), pretty({ schemaVersion: 1, sessionId: obs.sessionId, runId: obs.runId, note: 'Candidates are leads to verify, not confirmed defects.', findingsNotKept: obs.quality.findingsDropped, findings: obs.quality.findings }, obs.redactor));
   const files: Record<string, unknown> = { actions: 'actions.jsonl', observations: 'observations.jsonl', findings: 'findings.json', observationEvents: obsLines, bytes: obsBytes };

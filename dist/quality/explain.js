@@ -61,6 +61,11 @@ export function explain(f, describe) {
             return { relation, impact: 'the server answered 2xx but its result says the operation failed; the page may show success anyway (not verified)', next: 'check the resulting state without submitting again; if this envelope is how the endpoint reports failure, add a businessRules entry so it is judged exactly' };
         case 'KEYED-RETRY':
             return { relation, impact: 'the client retried with one idempotency key; that is safe only if the backend honours the key (not verified)', next: `check that only one record or charge exists ${noResubmit}` };
+        case 'RAW-DOCUMENT':
+            // the fact: the window shows data, not a page. Why is not known: the two usual causes are named as possibilities
+            return /was a page/.test(f.actual ?? '')
+                ? { relation, impact: 'a person who comes back to this address sees data in place of the page: possibly the browser kept the data answer of an address that serves both a page and data, told apart only by a request header (not verified)', next: 'go back and open the address again with a goto step: if the page comes then, compare the two answers in evidence {view:"network"} (a Vary header that names the request header is what keeps a browser from mixing them)' }
+                : { relation, impact: `a person who does this sees data in place of the application${write ? ', and whether the submission took effect is not shown' : ''}: possibly the browser sent a form or followed a link that the page's script should have handled (the script was not ready or failed), or the control points at a data address (not verified)`, next: `go back with a back step and look at the page as it is then${write ? '; check the resulting state there, ' + noResubmit : ''}. If it only happens when the control is used right after the page loads, the script was not ready: say so, it is the finding` };
         case 'DEAD-CLICK':
             return { relation, impact: 'the control did nothing visible; it may be broken, or it may need a precondition', next: 'check in a snapshot whether the control is disabled or waits for a precondition (a selection, a required field); do not click it again to find out' };
         case 'DEAD-SUBMIT':

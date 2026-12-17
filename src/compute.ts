@@ -62,6 +62,16 @@ export async function computeContext(app: Browser, signal?: AbortSignal): Promis
 // The only input here is Playwright's JPEG. SOF dimensions suffice for the
 // pixel budget even if the image is rotated. Unknown encodings use the decoder.
 export function jpegPixels(b: Buffer): number | undefined {
+  const s = jpegSize(b);
+  return s ? s.width * s.height : undefined;
+}
+
+/**
+ * The width and height a JPEG declares in its frame header (SOF0-2), read from the bytes that are returned: the truth
+ * of an image whose pixels are coordinates (visual-frame.ts). Bounded to the first 256 KiB of headers; a file that is
+ * cut, a size of 0 and an encoding it does not know give undefined, never a guess.
+ */
+export function jpegSize(b: Buffer): { width: number; height: number } | undefined {
   if (b.length < 4 || b.readUInt16BE(0) !== 0xffd8 || b.readUInt16BE(b.length - 2) !== 0xffd9) return;
   const end = Math.min(256 * 1024, b.length - 2);
   for (let i = 2; i + 4 <= end;) {
@@ -74,7 +84,8 @@ export function jpegPixels(b: Buffer): number | undefined {
     if (size < 2 || i + size > end) return;
     if (tag === 0xc0 || tag === 0xc1 || tag === 0xc2) {
       if (size < 11 || b[i+2] !== 8 || size !== 8 + 3 * b[i+7]) return;
-      return b.readUInt16BE(i+3) * b.readUInt16BE(i+5) || undefined;
+      const height = b.readUInt16BE(i+3); const width = b.readUInt16BE(i+5);
+      return width && height ? { width, height } : undefined;
     }
     i += size;
   }

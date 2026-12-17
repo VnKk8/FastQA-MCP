@@ -1,5 +1,5 @@
 /** Steps whose page-side effects are read with the probe. */
-export const PROBED = /^(click|dblclick|rightclick|press|select|check|uncheck|upload)$/;
+export const PROBED = /^(click|dblclick|rightclick|drag|press|select|check|uncheck|upload)$/;
 const READ = /^(GET|HEAD|OPTIONS)$/;
 /** a submission: a first-party call that is not a read and not a page navigation */
 const submission = (r) => !READ.test(r.method) && !r.navigation;
@@ -67,6 +67,10 @@ export function deadClick(e) {
         || (c.tag === 'input' && ['submit', 'button', 'image'].includes(c.type))
         || (c.tag === 'a' && !!c.href);
     if (!control)
+        return false;
+    // a canvas draws what it does: a click that changed its picture changes nothing the document or the network shows,
+    // so a canvas that carries a role is not judged by them (a click that did nothing there cannot be told from one that did)
+    if (c.tag === 'canvas')
         return false;
     // a filled form that was not sent is said as that (deadSubmit), not as a click without effect
     if (deadSubmit(e))

@@ -203,7 +203,7 @@ export function queryEvidence(obs: Observer, q: EvidenceQuery): string {
       type Row = { t: number; line: string; action?: string; batch?: string };
       const rows: Row[] = [];
       for (const b of obs.actions.batches) rows.push({ t: b.startedMs, batch: b.batchId, line: `${b.batchId} ${b.kind}${b.scope ? ` scope=${b.scope}` : ''}${b.ok === false ? ' ✗' : ''}` });
-      for (const a of obs.actions.actions) rows.push({ t: a.startedMs, action: a.actionId, batch: a.batchId, line: `${a.actionId} ${a.label} ${a.ok === false ? '✗' : '✓'}${a.endedMs !== undefined ? ` (${ms(a.endedMs - a.startedMs)}, ${a.requests} requests)` : ''}` });
+      for (const a of obs.actions.actions) rows.push({ t: a.startedMs, action: a.actionId, batch: a.batchId, line: `${a.actionId} ${a.label} ${a.ok === false ? '✗' : '✓'}${a.visual ? ` [aimed by point ${a.visual.x},${a.visual.y}${a.visual.to ? ` to ${a.visual.to.x},${a.visual.to.y}` : ''} of ${a.visual.frame}${a.visual.hit ? `: ${a.visual.hit}` : ''}; ${a.visual.refused ? `${a.visual.sent === 'uncertain' ? 'input may have run' : 'refused before input'} (${a.visual.refused})` : 'input sent'}]` : ''}${a.endedMs !== undefined ? ` (${ms(a.endedMs - a.startedMs)}, ${a.requests} requests)` : ''}` });
       for (const e of obs.store.all()) rows.push({ t: e.elapsedMs, action: e.action.actionId, batch: e.batchId, line: `  ${eventLine(e)}${e.action.actionId ? ` [${e.action.actionId} ${e.action.confidence}]` : e.action.confidence === 'ambiguous' ? ` [ambiguous ${e.action.candidateActionIds?.join('/')}]` : ''}` });
       const list = rows.filter((r) => (!q.batch || r.batch === q.batch) && (!q.action || r.action === q.action)).sort((a, b) => a.t - b.t);
       const p = page('timeline', list, q);
