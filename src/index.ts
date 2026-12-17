@@ -18,7 +18,7 @@ import { matchesCall, clearQuestions, takeAnswer, askLater, acceptsForms, native
 import { Marks, checkKey, checkPlace, failedWords, expectedWords, pagePath, reviewItems, reviewText, reviewForm, marksFromForm, checkReport, findingReport, allReports, FORM_MAX, type FailedCheck, type CheckRun, type FindingItem, type ReportContext, type Report, type MarkAs, type ScopeItem } from './marks.js';
 import { pageLeads } from './leads.js';
 import { STEP_KINDS, labelOf } from './runner.js';
-import { runBatch, READS_MAX, qualityOf, structured, type BatchResult, type QualityResult } from './exec.js';
+import { runBatch, READS_MAX, READS_ONLY, qualityOf, structured, type BatchResult, type QualityResult } from './exec.js';
 import { saveFlow, loadFlow, listFlows, runSuite, exportFlow, recentRuns, FLOW_DIR, MAX_WORKERS, type FlowRun } from './flows.js';
 import { renderMatrix } from './permissions.js';
 import { recordBehaviour } from './quality/baseline.js';
@@ -35,12 +35,14 @@ import { redactor, Redactor } from './privacy/redact.js';
 import { queryEvidence } from './evidence/query.js';
 import { installServices, exportBundle, bugDraft, mergeDiscovery, discoveryView, recordBaseline, noteSnapshot } from './services.js';
 import type { Observer } from './observation/observer.js';
+import type { RequestRecord } from './observation/types.js';
+import { captureFrame, endFrame, expired, frameText, pointProblem } from './visual-frame.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 import { VERSION } from './version.js';
 import { COOKIE_CHOICES, type CookieChoice } from './cookies.js';
-import { closest, pageLine, eventText, tieLine, describedLine, nowLine, FACT, type Tied } from './facts.js';
+import { closest, pageLine, eventText, tieLine, describedLine, nowLine, rawLine, rawKind, FACT, type Tied, type PageFacts } from './facts.js';
 import { AGENT_GUIDE } from './guide.js';
 import { attachSkills } from './skills.js';
 import { Plan, noPlan } from './plan.js';
@@ -276,6 +278,9 @@ function tool<A extends { lane?: unknown }>(fn: (a: A, lane: Lane) => Promise<Re
         lane.session.unsettled = undefined;
       }
       lane.session.signal = task ?? extra?.mcpReq?.signal;
+      // a headed indicator that is being removed just now (its stretch faded out) is gone before this call goes on;
+      // one that is shown stays through the call and is taken away only for a capture (indicator.ts)
+      if (lane.session.indicator.busy) await lane.session.indicator.off();
       askCtx.set(lane.session, context);
       if (showsApps(extra?.mcpReq?.envelope, server.server.getClientCapabilities() as never)) panelSessions.add(lane.session);
       if (o.files && wantsRoots(extra)) {
@@ -285,6 +290,7 @@ function tool<A extends { lane?: unknown }>(fn: (a: A, lane: Lane) => Promise<Re
         else { try { adoptRoots(await server.server.listRoots(undefined, { timeout: 10_000, signal: extra?.mcpReq?.signal })); } catch { rootsDone = true; } }
       }
       const r = await viewed(a, extra, lane, await fn(a, lane));
+      indicate(lane.session);
       // where the files are, once, after they moved to the client's root (or to the home folder, see dirs.ts)
       if (isInputRequiredResult(r)) return r;
       const filesNote = o.files ? (rootsNote ?? takeHomeNote()) : undefined;
@@ -297,10 +303,31 @@ function tool<A extends { lane?: unknown }>(fn: (a: A, lane: Lane) => Promise<Re
     } finally {
       if (reserved) defaultOpening = false; // from here on its context counts, when it has one
       running--;
-      if (lane) { lane.session.signal = undefined; askCtx.delete(lane.session); }
+      if (lane) { lane.session.signal = undefined; askCtx.delete(lane.session); lane.session.indicator.landed = undefined; lane.session.indicator.aimed = false; lane.session.indicator.resume = false; }
       if (id !== undefined) gate?.exit(id);
     }
   };
+}
+
+/**
+ * The headed indicator, set when a call has ended. The glow is steady through a stretch of visual work: it stays while
+ * the session holds a frame that can be acted on, the cursor glides to where an action of this call was sent by a
+ * point and stays there, and a point that was refused leaves what is shown as it is. A call that ends with none of these ends the
+ * stretch, and the glow fades. A session that never asked for a frame leaves here after three reads.
+ */
+function indicate(session: Session): void {
+  const ind = session.indicator;
+  const landed = ind.landed;
+  if (!landed && !session.visual && !ind.on) return;
+  const aimed = ind.aimed;
+  ind.landed = undefined; ind.aimed = false;
+  const page = session.page;
+  if (!page || page.isClosed() || !session.watched) { ind.end(); return; }
+  const f = session.visual;
+  const held = !!f && f.page === page && f.docGen === session.docGen && f.inputGen === session.inputGen && !expired(f);
+  if (landed?.page === page) ind.show(page, landed.at, landed.via);
+  else if (held) { if (!ind.shows(page)) ind.show(page); }
+  else if (!(aimed && ind.shows(page))) ind.end();
 }
 
 /** FASTQA_COOKIES: what every open does with a cookie banner unless the call says otherwise. */
@@ -644,7 +671,7 @@ server.registerTool('open', {
   }
   const t0 = Date.now();
   session.tape = [];
-  session.omissions = { questions: 0, failures: 0 };
+  session.omissions = { questions: 0, failures: 0, visual: 0 };
   const choice = cookies === 'keep' ? undefined : cookies ?? COOKIES_DEFAULT;
   const steps = [{ do: 'goto', value: url }, ...(choice ? [{ do: 'cookies', value: choice }] : [])];
   const b = await runBatch(session, steps, { kind: 'open', settleMs: 2000, onRecorded: (r) => { session.tape.push(r); } });
@@ -654,7 +681,7 @@ server.registerTool('open', {
   noteSnapshot(session.obs, snap.url, session.lastLines);
   session.pictureLine(snap.url, snap.pics, false); // a page's first listing says nothing of its pictures, it remembers them
   const page = listing(session, snap, false);
-  const said = textLine(session.textFacts(snap.url, snap.texts, snap), page);
+  const said = snap.page?.raw?.text !== undefined ? '' : textLine(session.textFacts(snap.url, snap.texts, snap), page);
   const q = qualityOf(session.obs, b.requestsBefore);
   const banner = b.lines.slice(1).map((l) => `\n${l}`).join(''); // what the cookies step did, when one ran
   // a check the open itself makes (the page loads, the banner is refused) is a plan item like any other; an open that
@@ -746,11 +773,50 @@ const FOLD = !/^(off|0|false|no)$/i.test((process.env.FASTQA_FOLD || '').trim())
  * is on the screen, with a line for the rest; what is folded there is judged on those lines, and what is gone on the
  * whole listing.
  */
-function listing(session: Session, snap: Parameters<typeof Session.render>[0] & { screen?: Outside & { items: SnapItem[] } }, fold: boolean, same?: Diff): string {
+function listing(session: Session, snap: Parameters<typeof Session.render>[0] & { screen?: Outside & { items: SnapItem[] }; page?: PageFacts }, fold: boolean, same?: Diff, how = false): string {
   const shown = snap.screen ? { ...snap, items: snap.screen.items, top: [], outside: snap.screen } : snap;
-  if (fold && FOLD) return session.renderFolded(shown, session.redactor, same?.removed, snap.screen && same ? session.diff(shown.items, { before: session.lastCut }) : same);
-  session.noteShown(shown.items.map((i) => i.line));
-  return Session.render(shown, session.redactor);
+  const body = fold && FOLD ? session.renderFolded(shown, session.redactor, same?.removed, snap.screen && same ? session.diff(shown.items, { before: session.lastCut }) : same)
+    : (session.noteShown(shown.items.map((i) => i.line)), Session.render(shown, session.redactor));
+  // after the title: a document that is no page says so, and with several windows open which one this is
+  const extra = placeLines(session, snap.page, how);
+  if (!extra) return body;
+  const at = body.indexOf('\n', body.indexOf('\n') + 1);
+  return at < 0 ? body + extra : body.slice(0, at) + extra + body.slice(at);
+}
+
+/**
+ * The lines that say where the session is when that is not plainly "a page in the one window": a raw document (JSON, a
+ * PDF: facts.ts rawLine) and the open windows with the one acted on (Session.windowsLine). '' on an ordinary page in
+ * one window, so nothing is added to an ordinary result. Each starts with a line break.
+ */
+function placeLines(session: Session, page: PageFacts | undefined, how = false): string {
+  // what the document reads is said once: a second listing of the same document names it only
+  const key = page?.raw ? `${session.docGen} ${session.page?.url() ?? ''} ${page.raw.chars ?? ''}` : '';
+  const again = !!key && session.rawTold === key;
+  if (key) session.rawTold = key;
+  const raw = page?.raw ? rawLine(again ? { type: page.raw.type } : page.raw, (t) => session.redactor.text(t)) : '';
+  const win = session.windowsLine(how);
+  return (raw ? '\n' + raw : '') + (win ? '\n' + win : '');
+}
+
+/**
+ * The window shows a raw data answer and an action of this batch brought it there: told to the quality engine, which
+ * decides whether it is a lead (engine.ts rawDocument). `wasPage`: the same address answered with a page earlier in the
+ * session. Read from what the observer already holds: nothing is asked of the page.
+ */
+function noteRawDocument(session: Session, by: { actionId: string; do: string; label: string } | undefined, snap: { url: string; page?: PageFacts }): void {
+  const raw = snap.page?.raw; const obs = session.obs;
+  if (!raw || !by || !obs) return;
+  const kind = rawKind(raw.type);
+  if (!/^(JSON|XML|CSV|plain text|text)$/.test(kind)) return; // a PDF or a picture a link opens is a document to look at
+  let path = ''; try { path = new URL(snap.url).pathname; } catch { return; }
+  const url = obs.redactor.networkUrl(stripHash(snap.url));
+  let rec: RequestRecord | undefined; let wasPage = false;
+  for (const r of obs.requests.values()) {
+    if (!r.main || r.url !== url || r.status === undefined) continue;
+    if (/html/.test(r.contentType ?? '')) { if (r.status < 400) wasPage = true; } else rec = r;
+  }
+  obs.quality.rawDocument(by, { kind, type: raw.type, path: session.redactor.text(path.slice(0, 200)), wasPage }, rec);
 }
 
 /**
@@ -791,11 +857,14 @@ function textLine(f: { same: boolean; first?: boolean; view?: boolean; lines: st
 const StepSchema = z.object({
   do: z.enum(STEP_KINDS),
   target: z.string().optional().describe('ref "e5", visible text/label like "Log in" or "Email", or a selector: "#id", "css=..", "testid=..". expect_request: "POST /api/orders" or "/regex/". expect_no_errors: optional text to ignore.'),
-  value: z.string().optional().describe('text to fill, key to press, option to select, url, expected text/url (use /regex/ for regex). {{name}} reads env FASTQA_VAR_name so secrets never pass through the model. expect_request: status "200"/"2xx"/"<400". expect_no_errors: "strict" also fails on 4xx. expect_accessible: lowest failing impact, default "serious". cookies: "accept" or "reject". dialog: "accept", "dismiss" or "accept:<answer>". swipe (needs target): "<dir> [px|%] [from left|right|top|bottom|N% of it] [in ms]": "up", "down 300", "left 40%", "left 300 from right", "left 150 in 80ms". upload: files made from a name "photo.png", "big.jpg:6MB", "a.png|b.pdf", or "files/x.pdf" from .fastqa/files; "" clears. expect_permission: "allowed"/"denied" for target "POST /api/x" or a control.'),
+  value: z.string().optional().describe('text to fill, key to press, option to select, url, expected text/url (use /regex/ for regex). {{name}} reads env FASTQA_VAR_name so secrets never pass through the model. expect_request: status "200"/"2xx"/"<400". expect_no_errors: "strict" also fails on 4xx. expect_accessible: lowest failing impact, default "serious". cookies: "accept" or "reject". dialog: "accept", "dismiss" or "accept:<answer>". swipe (needs target): "<dir> [px|%] [from left|right|top|bottom|N% of it] [in ms]": "up", "down 300", "left 40%", "left 300 from right", "left 150 in 80ms". upload: files made from a name "photo.png", "big.jpg:6MB", "a.png|b.pdf", or "files/x.pdf" from .fastqa/files; "" clears. expect_permission: "allowed"/"denied" for target "POST /api/x" or a control. window (target: its number, or part of its address or title): acts in another open window; "close" closes it.'),
   timeout: z.number().optional().describe('ms, default 5000'),
   frame: z.string().optional().describe('only search inside this iframe (title, name, id or src fragment). Usually not needed: targets are searched in the page, shadow DOM and all iframes.'),
   within: z.string().optional().describe('only inside this container: ref, selector or text of its row/card ("Invoice 1001"). Never widened.'),
   scope: z.enum(['action', 'batch']).optional().describe('expect_request only: "action" (default) judges the latest request of the latest action; "batch" passes on any matching request since the batch started.'),
+  point: z.object({ frame: z.string().max(40), x: z.number(), y: z.number() }).strict().optional().describe('in place of target, for what a name cannot say (a canvas, look-alike controls): a pixel of the image of screenshot {visual: true}, with its frame id. click, dblclick, rightclick, hover, scroll, drag. One action per frame.'),
+  to: z.object({ x: z.number(), y: z.number() }).strict().optional().describe('drag only: where the button is released, same frame as point'),
+  intent: z.string().max(120).optional().describe('with point: what you aim at, in a few words (shown on the step; not checked)'),
 });
 
 /**
@@ -856,6 +925,9 @@ async function scriptText(session: Session, lane: Lane, s: ScriptResult, plan_it
     if (why) notes.push('Review is available in this session only. The shared file could not be written.');
   }
   const shot = call?.shot();
+  // where a script that failed stands: a raw document (one read of its type, on a failure only) and the open windows
+  const docType = !s.ok && session.page && !session.page.isClosed() ? String(await session.page.evaluate(() => document.contentType).catch(() => '')).toLowerCase() : '';
+  const place = placeLines(session, docType && !/^(text\/html|application\/xhtml\+xml|image\/svg\+xml)$/.test(docType) ? { raw: { type: docType.slice(0, 60) } } as PageFacts : undefined, !s.ok);
   const body = [
     ...(s.state === 'paused' && bad ? [`↳ the run has ${badWords(T.checks)} so far: it does not pass, whatever follows`] : []),
     ...(many && s.state === 'paused' ? [`↳ the run so far: ${countWords(T)}`] : []),
@@ -869,7 +941,7 @@ async function scriptText(session: Session, lane: Lane, s: ScriptResult, plan_it
     ...(s.logs.length ? [`log:\n${s.logs[0]}`] : []),
     ...(s.leads ?? []).map((l) => `↳ lead: ${l}`),
     ...notes,
-    ...(session.page ? [`url: ${session.redactor.pageUrl(session.page.url())}`] : []),
+    ...(session.page ? [`url: ${session.redactor.pageUrl(session.page.url())}${place}`] : []),
     // a question the client could not show the person (qa.ask): the agent puts it to them and resumes with their answer
     ...(s.state === 'paused' && s.checkpoint?.ask ? [`↳ the script asks the person: ${JSON.stringify(s.checkpoint.ask.message)}${s.checkpoint.ask.choices ? ` (${s.checkpoint.ask.choices.map((c) => JSON.stringify(c)).join(' / ')})` : ''}: this client cannot show them the question; ask them, then act {run: {op: "resume", id: "${s.run}", checkpoint: "${s.checkpoint.id}", value: <their answer, or null if they decline>}} · stop: {op: "cancel"}`] : []),
     ...(s.state === 'paused' && !s.checkpoint?.ask ? [`↳ go on: act {run: {op: "resume", id: "${s.run}"}} (value: what qa.checkpoint returns) · stop: {op: "cancel"} · what happened: evidence {view: "run", run: "${s.run}"} · the lane can be read and acted on meanwhile`] : []),
@@ -900,7 +972,7 @@ server.registerTool('act', {
     'The result ends with a "QA:" line: issues fastqa noticed by itself (failed first-party calls, JS exceptions); "lead:" lines say what it saw in the pages\' data (a list sorted as text, a total that does not add up, a date or an amount out of format, a counter that contradicts its list, a value you entered shown cut or changed). ' +
     'They are leads, not confirmed bugs: check them with evidence before reporting success; do not blindly repeat steps with side effects.',
   inputSchema: z.object({
-      script: z.string().max(20_000).optional().describe('JavaScript with a Playwright-like page. To ask the person use await qa.ask(question, {choices}). Branch on an exact answer before any dependent action.'),
+      script: z.string().max(20_000).optional().describe('JavaScript with a Playwright-like page. To ask the person use await qa.ask(question, {choices}). Branch on an exact answer before any dependent action. With several windows open, await qa.window(numberOrText) acts in another.'),
       steps: z.array(StepSchema).min(1).max(50).optional().describe('the steps (or a script)'),
       snapshot: z.enum(['diff', 'full', 'none']).optional().describe('What to return after the steps. Default diff. full: the page, with lines shown before folded.'),
       strict: z.boolean().optional().describe('Fail when a target matches several elements; the error lists refs.'),
@@ -1027,10 +1099,21 @@ server.registerTool('act', {
     steps = [...steps, ...held.rest];
   }
   if (!steps.length) return text(session, 'No steps: give steps, or resume a paused batch. Nothing ran.');
+  // a point with parts that do not go together (a point and a name, a drag with one end): the whole call is refused
+  // before anything runs, so no step before it has changed the page for nothing
+  for (const [i, st] of steps.entries()) { const why = pointProblem(st as Step); if (why) return text(session, `Step ${i + 1} (${st.do}): ${why}. Nothing ran.`); }
+  const aimed = steps.findIndex((st) => st.point !== undefined);
+  if (aimed >= 0 && steps.filter((st) => st.point !== undefined).length > 1) return text(session, 'A frame is for one action: this call aims by a point in more than one step. Send the first with the checks that follow it, then ask for a new frame if another point is needed. Nothing ran.');
+  // a step before the point that may change the page would end the frame the point was read from: said now, not after it ran
+  const early = aimed > 0 ? steps.slice(0, aimed).find((st) => !READS_ONLY.test(st.do)) : undefined;
+  if (early) return text(session, `Step ${aimed + 1} aims by a point of a frame, and "${early.do}" before it may change what that frame shows: the step with the point goes first (only expect_* and read steps before it), the rest after it. Nothing ran.`);
   const nReads = steps.filter((s) => s.do === 'read').length;
   if (nReads > READS_MAX) return text(session, `${nReads} read steps: one act holds at most ${READS_MAX}. Nothing ran; split them over several acts.`);
   const t0 = Date.now();
   const urlBefore = session.page.url();
+  // another window acted on since (one the page opened, a window step) is another page, whatever its address
+  const pageBefore = session.page;
+  const moved = (u: string) => session.page !== pageBefore || stripHash(u) !== stripHash(urlBefore);
   const savedBefore = session.entriesSaved;
   let formError: string | undefined;
   const ask = actx?.form || back ? async (qn: Question): Promise<Answer | 'later' | undefined> => {
@@ -1075,7 +1158,7 @@ server.registerTool('act', {
   if (formError) b.text.push(formError + '. No answer received.');
 
   // a batch while a script run waits at a checkpoint: an intervention, said in the run's journal (the run looks its locators up again)
-  noteIntervention(session, `act ${b.batchId}: ${b.lines.length} of ${steps.length} step${steps.length === 1 ? '' : 's'} ran, ${b.ok ? 'passed' : 'failed'}${b.lines.length ? ` (last: ${b.lines[b.lines.length - 1]})` : ''}`);
+  noteIntervention(session, `act ${b.batchId}: ${b.lines.length} of ${steps.length} step${steps.length === 1 ? '' : 's'} ran, ${b.ok ? 'passed' : 'failed'}${b.lines.some((l) => / \[visual\]/.test(l)) ? ', one of them aimed by a point of a screenshot' : ''}${b.lines.length ? ` (last: ${b.lines[b.lines.length - 1]})` : ''}`);
   // what did not run waits for act {resume}: after a pause, or after the step that failed (never that step again)
   if (b.rest?.length && !b.cancelled) session.held = { ...remainder, rest: b.rest };
   if (b.rest?.length && !b.cancelled && b.paused === undefined) b.text.push(`${FACT}${b.rest.length} step${b.rest.length === 1 ? '' : 's'} after it did not run: act {resume: "${b.batchId}"} runs them (after the steps you give, if any); the failed step is not run again`);
@@ -1086,7 +1169,7 @@ server.registerTool('act', {
   const checksOnly = failed && b.failedAt === undefined && !!b.softFailed;
   const stopped = failed && !checksOnly;
   // the screen part of a long page is read only for a result that lists the page: a diff on the same page needs none
-  const lists = stopped || snapshot === 'full' || (snapshot === 'diff' && stripHash(session.page.url()) !== stripHash(urlBefore));
+  const lists = stopped || snapshot === 'full' || (snapshot === 'diff' && moved(session.page.url()));
   // after a failed step the page may not be readable (a goto that timed out on a page with no body yet): the failure is
   // still returned, with the page said to be unreadable, instead of an error that hides the step's own line
   let unread = '';
@@ -1108,11 +1191,24 @@ server.registerTool('act', {
     if (checked.some((r) => !r.ok)) { const v = session.page.viewportSize(); if (v) marks.viewport = `${v.width}×${v.height}`; }
     callChecks.set(session, checked.map((r) => ({ id: r.id, at: r.at, ok: r.ok, runs: r.runs, fails: r.fails, again: r.again })));
   }
+  // a target that matched nothing while other windows are open: the listing says how another window is acted on
+  const miss = stopped ? /No visible element matches "((?:[^"\\]|\\.)*)"/.exec(b.lines[b.lines.length - 1] ?? '') : null;
   if (stopped) {
     // a target that matched nothing: the closest names on the page now, with their refs, so the retry needs no snapshot
-    const miss = /No visible element matches "((?:[^"\\]|\\.)*)"/.exec(b.lines[b.lines.length - 1] ?? '');
     const near = miss ? closest(miss[1], lines) : [];
     if (near.length) shown.push(`${FACT}closest: ${near.join(', ')}`);
+    // with other windows open: the ones that show the name (a step meant for the window the session came from)
+    let name = ''; try { name = miss ? String(JSON.parse(`"${miss[1]}"`)) : ''; } catch { /* not a plain name */ }
+    if (name && !/^(e\d+$|#|\.|\[|css=|testid=|xpath=|\/\/)/.test(name) && session.windows().length > 1) {
+      const there = await session.windowsShowing(name);
+      if (there.length) shown.push(`${FACT}${JSON.stringify(session.redactor.text(name))} is in ${there.map((w) => `window ${w}`).join(' and ')}, not in the window acted on: {do: "window", target: "${there[0].split(' ')[0]}"} before the step acts there`);
+    }
+    // a pointer step whose name matched nothing, on a page that draws on a canvas: what is drawn there has no name.
+    // Said once a session, and only here: the way to aim at it, which is no way around a control that refuses
+    if (miss && !session.visualTold && /^✗ (click|dblclick|rightclick|hover) /.test(b.lines[b.lines.length - 1] ?? '') && session.page) {
+      const canvas = await session.page.evaluate(() => { for (const c of document.querySelectorAll('canvas')) { const r = c.getBoundingClientRect(); if (r.width >= 100 && r.height >= 60 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth) return `${Math.round(r.width)}×${Math.round(r.height)}`; } return ''; }).catch(() => '');
+      if (canvas) { session.visualTold = true; shown.push(`${FACT}the page draws on a canvas (${canvas} px): what is drawn there has no name to target. screenshot {visual: true} gives the screen as a frame, and a step aims at a point of it (point: {frame, x, y})`); }
+    }
   }
   // The error messages a step brought that the page ties to one field: each said with that field, under its step. The
   // field is named as this listing names it, found by the id the probe told it by; a field of a page the batch has left
@@ -1149,7 +1245,7 @@ server.registerTool('act', {
   }
   // on the same page, the listing compared with its previous one: what is gone ("- e12 button …"), what was not there
   // before and what stands in a new order
-  const same = stripHash(snap.url) === stripHash(urlBefore) ? session.diff(snap.items, { before: session.lastCut, now: snap.truncated, fate: snap.fate }) : undefined;
+  const same = !moved(snap.url) ? session.diff(snap.items, { before: session.lastCut, now: snap.truncated, fate: snap.fate }) : undefined;
   let tail = '';
   let shot = '';
   if (failed) {
@@ -1167,7 +1263,7 @@ server.registerTool('act', {
     // the page after a failure, and the page asked for with "full": what is new, what is gone, and one line for the
     // lines shown before. Agents ask for "full" on most calls, so listing everything again was most of a session's text;
     // the snapshot tool still lists every line
-    tail = shot + '\n--- page now ---\n' + (unread ? `not read, the page is not ready: ${unread}` : listing(session, snap, true, same));
+    tail = shot + '\n--- page now ---\n' + (unread ? `not read, the page is not ready: ${unread}` : listing(session, snap, true, same, !!miss));
   } else if (snapshot === 'full') {
     tail = '\n--- page now ---\n' + listing(session, snap, true, same);
   } else if (snapshot === 'diff' && !same) {
@@ -1178,7 +1274,7 @@ server.registerTool('act', {
     const added = lines.filter((_, i) => !stood[i] && !(o && i >= o.from && i <= o.to));
     const order = Session.orderLines(lines, same);
     session.noteShown(same.added);
-    const urlLine = `url: ${session.redactor.pageUrl(snap.url)}`;
+    const urlLine = `url: ${session.redactor.pageUrl(snap.url)}` + placeLines(session, snap.page);
     // lines that the cut of one of the two listings left out are counted, not said to be gone or new
     const cutLines = [
       ...(pastOn ? [`… ${lines_(pastOn)} of the previous listing now ${pastOn === 1 ? 'stands' : 'stand'} past the ${MAX_LINES}-line cut, still on the page`] : []),
@@ -1201,6 +1297,7 @@ server.registerTool('act', {
       : checksOnly
         ? `FAILED ${b.softFailed} of ${b.assertions.passed + b.assertions.failed} checks (${total}/${total} steps ran) after ${Date.now() - t0}ms`
         : `PASSED ${total}/${total} steps in ${Date.now() - t0}ms`;
+  noteRawDocument(session, b.arrivedBy, snap);
   const q = qualityOf(session.obs, b.requestsBefore, b.assertions, sessionClock(session), failed);
   // a batch that ends with a read has just said what the page holds: its text line would say it again
   // (only a read of the whole page, the page the batch ends on: the text facts are still taken, so later lines compare
@@ -1208,15 +1305,15 @@ server.registerTool('act', {
   const last = steps[steps.length - 1];
   const textSaid = textLine(session.textFacts(snap.url, snap.texts, snap), tail);
   // data leads of a page the batch arrived at, or listed in full: only when it holds a table (one evaluation)
-  const leadsAt = !failed && (snapshot === 'full' || stripHash(snap.url) !== stripHash(urlBefore) || session.entriesSaved !== savedBefore) ? await pageLeads(session.page, session.leadsSaid, (snap.page?.tables ?? 0) > 0, { typed: session.typed, entries: session.justSaved }) : [];
+  const leadsAt = !failed && (snapshot === 'full' || moved(snap.url) || session.entriesSaved !== savedBefore) ? await pageLeads(session.page, session.leadsSaid, (snap.page?.tables ?? 0) > 0, { typed: session.typed, entries: session.justSaved }) : [];
   const leadLines = leadsAt.map((l) => `\n↳ lead: ${l}`).join('');
-  const said = last.do === 'read' && !last.target && !last.value && !failed && b.paused === undefined ? '' : textSaid;
+  const said = (last.do === 'read' && !last.target && !last.value && !failed && b.paused === undefined) || snap.page?.raw?.text !== undefined ? '' : textSaid;
   // a large picture on the screen that shows something else than before the batch (a gallery moved on): one line
   const pics = session.pictureLine(snap.url, snap.pics, true);
   // a page the batch arrived at: its facts as open gives them (forms and test ideas, a bot check) and its layout leads
   let arrived = '';
   const busy = busyLine(session);
-  if (stripHash(snap.url) !== stripHash(urlBefore)) {
+  if (moved(snap.url)) {
     const ideas = snap.page?.forms ? formIdeas(lines) : undefined;
     const nIdeas = ideas ? ideas.ideas.length + ideas.omitted : 0;
     const examples = ideas ? ideaExamples(ideas, session.ideasSaid) : undefined;
@@ -1331,15 +1428,27 @@ server.registerTool('screenshot', {
   // not read-only: with artifacts.screenshots (the default) the image is also written into .fastqa/artifacts, and the
   // oldest such files beyond maxScreenshots are removed. Only FastQA's own files, as evidence report writes its own
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-  description: 'JPEG screenshot. Only use when layout/visuals matter — text snapshots are much cheaper. To read what a page says, use the ↳ text lines of act or snapshot mode=full.',
+  description: 'JPEG screenshot. Only use when layout/visuals matter — text snapshots are much cheaper. To read what a page says, use the ↳ text lines of act or snapshot mode=full. visual: true returns the screen as a frame whose pixels an act step can aim at (point), for what a name cannot target.',
   inputSchema: z.object({
       target: z.string().optional().describe('element to capture (ref/text/selector)'),
       full_page: z.boolean().optional(),
+      visual: z.boolean().optional().describe('the screen as it is, with a frame id: act steps take point: {frame, x, y} in its pixels. Not with target or full_page.'),
       lane: LANE,
     }),
-}, tool(async ({ target, full_page }: { target?: string; full_page?: boolean; lane?: string }, lane) => {
+}, tool(async ({ target, full_page, visual }: { target?: string; full_page?: boolean; visual?: boolean; lane?: string }, lane) => {
   const session = lane.session;
   if (!session.page) return text(session, 'No page open. Call open first.');
+  if (visual && (target || full_page)) return text(session, 'visual: true is the screen as it is: not with target or full_page (a point of a part or of the whole page is not a place on the screen). Nothing was captured.');
+  if (visual) {
+    // one image and the frame its pixels are coordinates of (visual-frame.ts): never scaled, so a pixel is a place
+    endFrame(session, 'a newer frame was asked for');
+    const got = await captureFrame(session, await session.screenshotMask());
+    if ('refused' in got) return text(session, got.refused);
+    session.visual = got.frame;
+    const file = session.cfg.artifacts.screenshots ? await saveShot(got.image, lane.key, session.cfg.artifacts.maxScreenshots) : undefined;
+    const words = [frameText(got.frame), got.covered, file ? `screenshot saved: ${file}` : ''].filter(Boolean).join('\n');
+    return { content: [{ type: 'image' as const, data: got.image.toString('base64'), mimeType: 'image/jpeg' }, { type: 'text' as const, text: words }] };
+  }
   const { mask, maskColor, note: covered } = await session.screenshotMask();
   // an image that may be of more than the screen turns a phone's touch screen off (see keepTouch): told again while the
   // image is saved and scaled, or before a failed capture is reported. A screenshot of the screen, as failure
@@ -1530,12 +1639,15 @@ server.registerTool('flow', {
   const session = lane.session;
   switch (action) {
     case 'start': {
-      session.omissions = { questions: 0, failures: 0 };
+      session.omissions = { questions: 0, failures: 0, visual: 0 };
       session.tape = session.page ? [{ do: 'goto', value: session.page.url(), code: `await page.goto(${JSON.stringify(session.page.url())});` }] : [];
       return text(session, `Recording from ${session.page?.url() ?? '(no page)'}`);
     }
     case 'save': {
       if (!name) return text(session, 'name is required');
+      // an action aimed by a point changed the page and cannot be replayed: a flow without it would run the steps after
+      // it on a page in another state and call that a replay. Refused, before any file is written
+      if (session.omissions.visual) return text(session, `Not saved: ${session.omissions.visual} action${session.omissions.visual === 1 ? '' : 's'} of this recording ${session.omissions.visual === 1 ? 'was' : 'were'} aimed by a point of a screenshot (visual targeting). A replay has no image and no one to look at it, so the flow would leave ${session.omissions.visual === 1 ? 'it' : 'them'} out and run the rest on a page in another state. flow {action: "start"} records from the page as it is now; what ran is in evidence {view: "timeline"}.`);
       if (!session.tape.length) return text(session, 'Nothing recorded yet.');
       // FQA-21: a lane never silently replaces another lane's flow. The default session keeps its 1.0 behaviour (a save
       // replaces its own earlier save of that name); a named lane creates the file only when it does not exist yet, which

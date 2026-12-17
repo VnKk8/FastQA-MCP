@@ -35,6 +35,10 @@ export async function loadFlow(name) {
         throw new Error('Empty flow. Record at least one step.');
     if (flow.steps.some(s => !s || !s.do || s.do === 'ask' || s.do === 'pause'))
         throw new Error('Replay requires non-interactive steps.');
+    // a step aimed by a point of an image is never in a flow fastqa saved: a file that holds one was written by hand, and
+    // a click at a pixel without the image it was read from is not replayed, shown as code or exported
+    if (flow.steps.some((s) => s.do === 'drag' || s.point !== undefined || s.to !== undefined))
+        throw new Error('This flow holds a step aimed by a point of an image (a visual step): such a step is not replayed or exported. Nothing ran.');
     return flow;
 }
 export async function listFlows() {
@@ -346,8 +350,15 @@ export async function exportFlow(name, strict = false, r = redactor) {
         if (s.do === 'read')
             return `  // step ${i + 1}: read (what the page said; nothing to run or check)`;
         const code = stepCode(s);
+        // a step after which the session went on in another window: its code runs, and the steps after it would act in
+        // the first window. Counted as not exportable, so a strict export refuses instead of writing a spec that misleads
+        if (code && !/^\/\//.test(code) && /\/\/ fastqa:window /.test(code)) {
+            parity.unsupported.push({ step: i + 1, do: s.do, reason: 'the flow goes on in another window, which a spec of one page does not follow' });
+            return '  ' + code;
+        }
         if (!code || /^\/\//.test(code)) {
-            const reason = /fastqa:unsupported/.test(code ?? '') ? 'semantic target cannot be exported faithfully' : code ? 'recorded without executable code' : 'no code recorded';
+            const reason = /fastqa:unsupported window /.test(code ?? '') ? 'which window is acted on cannot be exported to a spec of one page'
+                : /fastqa:unsupported/.test(code ?? '') ? 'semantic target cannot be exported faithfully' : code ? 'recorded without executable code' : 'no code recorded';
             parity.unsupported.push({ step: i + 1, do: s.do, reason });
             return `  // fastqa:unsupported step ${i + 1}: ${s.do} ${q(s.target ?? '')}${s.value !== undefined ? ' ' + q(s.value) : ''} — ${reason}; enforced by fastqa replay only`;
         }

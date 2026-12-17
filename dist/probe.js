@@ -623,10 +623,17 @@ export function probeInit() {
             win.messages.set(id, { el, kind: kindOf(el), text, ...toneOf(el, text) });
         track(id, el, text, rendered(el));
     };
+    // fastqa's own headed indicator (indicator.ts) is put under <html> after a call and taken away before the next one:
+    // not a change of the page, as the ref a listing stamps on an element is none
+    const ownLayer = (r) => r.type === 'childList' && [...Array.from(r.addedNodes), ...Array.from(r.removedNodes)].every((n) => n.localName === 'fastqa-visual');
     new MutationObserver((records) => {
         win.mutations += records.length;
         let budget = 40;
         for (const r of records) {
+            if (r.target === document.documentElement && ownLayer(r)) {
+                win.mutations--;
+                continue;
+            }
             if (budget <= 0)
                 break;
             if (r.type === 'attributes') {

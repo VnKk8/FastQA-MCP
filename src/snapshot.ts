@@ -53,7 +53,7 @@ export interface SnapItem {
   seen?: 0 | 1 | 2;
 }
 
-export function snapshotInPage(opts: SnapOptions): { items: SnapItem[]; truncated: boolean; url: string; title: string; maxRef: number; page: { forms: number; fields: number; required: number; tables?: number; botCheck?: string; captcha: boolean }; /** visible text lines of the page (not with `root`) */ texts: string[]; /** a full listing asked for in whole ran out of its budget of whole text (SnapOptions.whole), and what was left of it */ wholeCut?: boolean; wholeLeft?: number; /** those of them that stand more than once, with how often (at most 100) */ repeats?: Array<[string, number]>; /** with repeats: the places in `texts` in the order the texts stand, repeats included (left out past 1000) */ order?: number[]; /** `root` was given and matched nothing, or is not a CSS selector */ rootProblem?: 'missing' | 'invalid'; /** lines of an open dialog listed after the cut */ onTop?: number; /** opts.screen on a page that was cut */ screen?: ScreenPart; /** opts.seek: lines searched and lines that match */ seek?: { searched: number; matched: number }; /** the large pictures on the screen (not with root or seek) */ pics?: Picture[];
+export function snapshotInPage(opts: SnapOptions): { items: SnapItem[]; truncated: boolean; url: string; title: string; maxRef: number; page: { forms: number; fields: number; required: number; tables?: number; raw?: { type: string; text?: string; chars?: number }; botCheck?: string; captcha: boolean }; /** visible text lines of the page (not with `root`) */ texts: string[]; /** a full listing asked for in whole ran out of its budget of whole text (SnapOptions.whole), and what was left of it */ wholeCut?: boolean; wholeLeft?: number; /** those of them that stand more than once, with how often (at most 100) */ repeats?: Array<[string, number]>; /** with repeats: the places in `texts` in the order the texts stand, repeats included (left out past 1000) */ order?: number[]; /** `root` was given and matched nothing, or is not a CSS selector */ rootProblem?: 'missing' | 'invalid'; /** lines of an open dialog listed after the cut */ onTop?: number; /** opts.screen on a page that was cut */ screen?: ScreenPart; /** opts.seek: lines searched and lines that match */ seek?: { searched: number; matched: number }; /** the large pictures on the screen (not with root or seek) */ pics?: Picture[];
   /** opts.mark, after an earlier marked listing of this document: per line of that listing, what its element is now. 2 listed; 1 still shown, past this listing's cut; 0 gone (out of the page, hidden, or no line any more) */ fate?: Array<0 | 1 | 2> } {
   const w = window as any;
   w.__fq = w.__fq || { n: 0 };
@@ -876,7 +876,13 @@ export function snapshotInPage(opts: SnapOptions): { items: SnapItem[]; truncate
   const heading = clip(document.querySelector('h1')?.textContent || '', 60);
   const botCheck = forms === 0 ? (BOT.test(document.title.trim()) ? clip(document.title, 60) : BOT.test(heading) ? heading : undefined) : undefined;
   const captcha = Array.from(document.querySelectorAll('iframe')).some((f) => /recaptcha\/api2\/(anchor|bframe)|hcaptcha\.com|challenges\.cloudflare\.com|turnstile/i.test(f.src) && !/size=invisible/i.test(f.src) && visible(f));
-  const page = { forms, fields, required, botCheck, captcha, tables: document.querySelectorAll('table').length };
+  // A document that is no page: the answer of a data address (JSON, XML, text, a CSV file) or a file the browser shows
+  // by itself (a PDF, an image). The browser says what it is; an SVG document can be an application and is left out.
+  // Its first words go with it: a listing has no line for them, and they say which answer it is.
+  const docType = String(document.contentType || '').toLowerCase();
+  const raw = !docType || /^(text\/html|application\/xhtml\+xml|image\/svg\+xml)$/.test(docType) ? undefined
+    : { type: docType.slice(0, 60), ...(/^text\/|json|xml|javascript|yaml/.test(docType) ? (() => { const t = (document.body?.innerText ?? document.documentElement?.textContent ?? '').replace(/\s+/g, ' ').trim(); return { text: t.slice(0, 300), chars: t.length }; })() : {}) };
+  const page = { forms, fields, required, botCheck, captcha, tables: document.querySelectorAll('table').length, ...(raw ? { raw } : {}) };
 
   // The large pictures on the screen (<img>, also inside <picture>): at least 150 by 150 CSS pixels, at least half of
   // each side on the screen and inside every parent that cuts its content off (a carousel's frame), for at most 20.

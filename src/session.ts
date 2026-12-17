@@ -15,6 +15,8 @@ import { install, launchHint, exePath, HEADLESS, INSTALL_WAIT_MS } from './brows
 import type { Entry } from './leads.js';
 import { buildChain, parseChainTarget, ChainError } from './chain.js';
 import { pwFirstLine } from './pw-message.js';
+import type { VisualFrame } from './visual-frame.js';
+import { Indicator } from './indicator.js';
 
 /** value: what expect_value reads, a field or a control with a state or a number (a checkbox, a switch, a progress bar) */
 export type Intent = 'click' | 'fill' | 'any' | 'value';
@@ -36,6 +38,12 @@ export interface Step {
   scope?: 'action' | 'batch';
   /** expect_value: the whole value, exactly (a script's toHaveValue); not part of the tool schema, set by scripts only */
   exact?: boolean;
+  /** a place in the image of a visual frame (visual-frame.ts), in place of a target: never recorded, never replayed */
+  point?: { frame: string; x: number; y: number };
+  /** drag: where the button is released, in the pixels of the same frame */
+  to?: { x: number; y: number };
+  /** what the agent says it aims at with a point: its words on the step's line, never checked against the page */
+  intent?: string;
 }
 
 /** Who an element is, as the snapshot showed it: role and accessible name. Never a value the person typed. */
@@ -298,7 +306,20 @@ export class Session {
   plan?: Plan;
   /** steps a pause or a failed step left, for act {resume: id} (one batch's, once; any other act or open drops them) */
   /** `before`: the lines and the number of the steps that ran before an ask step that waits for the client to ask (ask.ts) */
-  omissions = { questions: 0, failures: 0 };
+  /** `visual`: actions aimed by a point that ran, or may have run: a flow cannot replay them (index.ts flow save) */
+  omissions = { questions: 0, failures: 0, visual: 0 };
+  /** The lane's one visual frame (visual-frame.ts): the latest screenshot {visual: true}, until anything ends it. */
+  visual?: VisualFrame;
+  /** the way to aim at what a canvas draws was said (index.ts): once a session */
+  visualTold = false;
+  /** the frame that ended last and why, so a step that still names it is told */
+  visualGone?: { id: string; why: string };
+  /** counts the actions of the session (exec.ts): a frame captured before one of them no longer shows the page as it is */
+  inputGen = 0;
+  /** what a person who watches a headed window is shown of visual targeting (indicator.ts); never drawn otherwise */
+  readonly indicator = new Indicator();
+  /** A window a person can watch: a headed browser fastqa started itself (not a headless one, not one it attached to). */
+  get watched(): boolean { return !HEADLESS && !!this.browser && browserKind(this.browser) !== 'cdp' && !knownHeadless(this.browser); }
   held?: {
     id: string; rest: Step[]; planItem?: number; scope?: string; strict?: boolean; keepGoing?: boolean;
     prior: { passed: number; failed: number };
@@ -554,7 +575,9 @@ export class Session {
       return !!p && !this.attachedPages.has(p);
     };
     const stranger = (p: Page | null | undefined) => cdp && !!p && !this.attachedPages.has(p);
-    on('page', (p: Page) => { this.page = p; this.attachPage(p); this.obs.onPage(p, 'page_opened'); });
+    // a window the page opens (a link with a target, window.open) is the one acted on from then: it is what a person
+    // looks at. The window before it stays open, and a window step goes back to it (see windows)
+    on('page', (p: Page) => { if (this.page && this.page !== p) this.cameFrom.set(p, this.page); this.page = p; this.rawAt = undefined; this.attachPage(p); this.obs.onPage(p, 'page_opened'); });
     on('console', (m: import('playwright').ConsoleMessage) => {
       if (/favicon/.test(m.location()?.url || '')) return;
       if (stranger(m.page())) return;
@@ -641,10 +664,109 @@ export class Session {
     if (!allowed.includes(o)) this.leftTo = this.redactor.pageUrl(url);
   }
 
+  // ---- windows: a session can hold several (a link that opens a tab, a popup window the page opens). One is acted on.
+  private winNo = new WeakMap<Page, number>();
+  private winSeq = 0;
+  /** how to change window was said in this session (said once, and again with a target that was not found) */
+  private windowsTold = false;
+  /** The open windows of the session (tabs and popup windows alike), in the order they opened. A window keeps its number. */
+  windows(): Array<{ n: number; page: Page; here: boolean }> {
+    const open = (this.context?.pages() ?? []).filter((p) => !p.isClosed() && this.winNo.has(p));
+    return open.map((p) => ({ n: this.winNo.get(p)!, page: p, here: p === this.page })).sort((a, b) => a.n - b.n);
+  }
+  /** The number of a window, for a line that names it; 0 for a page that is none of the session's. */
+  windowNo(page?: Page): number { return (page && this.winNo.get(page)) || 0; }
+  /** A window's address as a line names it: its path on the site of the window acted on, its full address elsewhere. */
+  private windowUrl(page: Page): string {
+    const u = this.redactor.pageUrl(page.url());
+    try { const x = new URL(u); const here = this.page && !this.page.isClosed() ? new URL(this.page.url()).origin : ''; return x.origin === here ? (x.pathname + x.search) || '/' : u; } catch { return u || 'about:blank'; }
+  }
+  windowName(page: Page): string { return `${this.windowNo(page)} ${this.windowUrl(page)}`; }
+  /**
+   * "windows: 1 /orders · 2 /help (acted on)" while more than one window is open, '' otherwise: which window a result
+   * speaks of, and that the others are still there. How to change window is said once per session (`how` asks again).
+   */
+  windowsLine(how = false): string {
+    const w = this.windows();
+    if (w.length < 2) return '';
+    const tell = how || !this.windowsTold;
+    this.windowsTold = true;
+    const shown = w.slice(0, 8).map((x) => `${this.windowName(x.page)}${x.here ? ' (acted on)' : ''}`).join(' · ');
+    return `windows: ${shown}${w.length > 8 ? ` · +${w.length - 8} more` : ''}${tell ? ' — {do: "window", target: "<number, or part of its address or title>"} acts in another; value "close" closes it' : ''}`;
+  }
+  /**
+   * The other open windows that show a text a step did not find in this one (as a text, a label, a placeholder, a title
+   * or the name of a button or link): for the hint under a failed step, so the next call names the window instead of
+   * looking for it. Read only, no waiting, four windows at most; a window that cannot be read is left out.
+   */
+  async windowsShowing(text: string): Promise<string[]> {
+    const out: string[] = [];
+    for (const w of this.windows().filter((x) => !x.here).slice(0, 4)) {
+      const p = w.page;
+      const loc = p.getByText(text).or(p.getByLabel(text)).or(p.getByPlaceholder(text)).or(p.getByTitle(text)).or(p.getByRole('button', { name: text })).or(p.getByRole('link', { name: text })).first();
+      if (await loc.isVisible().catch(() => false)) out.push(this.windowName(p));
+    }
+    return out;
+  }
+  /**
+   * The window a `window` step means: its number, or the only open one whose address or title holds the text (any case).
+   * Never a guess: no match and several matches are refused with the open windows.
+   */
+  async findWindow(target: string): Promise<{ n: number; page: Page }> {
+    const all = this.windows();
+    const t = target.trim();
+    const open = () => all.map((x) => this.windowName(x.page)).join(' · ');
+    if (/^\d+$/.test(t)) {
+      const hit = all.find((x) => x.n === Number(t));
+      if (!hit) throw new Error(`no window ${t} is open. Open: ${open()}`);
+      return hit;
+    }
+    const low = t.toLowerCase();
+    const titles = await Promise.all(all.map((x) => x.page.title().catch(() => '')));
+    const hits = all.filter((x, i) => x.page.url().toLowerCase().includes(low) || titles[i].toLowerCase().includes(low));
+    if (hits.length === 1) return hits[0];
+    throw new Error(hits.length ? `${hits.length} open windows match ${JSON.stringify(t)} (${hits.map((x) => this.windowName(x.page)).join(' · ')}): give the number` : `no open window matches ${JSON.stringify(t)} by address or title. Open: ${open()}`);
+  }
+  /**
+   * Acts on another window from now on. Refs belong to the window they were listed in: those given before are stale
+   * (docGen), and the next result lists this window. A headed browser shows it in front, as a person switching does.
+   */
+  async useWindow(page: Page): Promise<void> {
+    if (page === this.page) return;
+    if (this.page) this.cameFrom.set(page, this.page);
+    this.page = page; this.docGen++;
+    this.rawAt = undefined;
+    await page.bringToFront().catch(() => {});
+  }
+
+  /** per window: the one that was acted on when it took over (it opened, or a window step chose it) */
+  private cameFrom = new WeakMap<Page, Page>();
+  /** The window acted on is closed: the one acted on before it takes over, else the window opened last. */
+  leaveClosed(): void {
+    const was = this.page;
+    if (!was || !was.isClosed()) return;
+    const open = this.windows();
+    if (!open.length) return;
+    const back = this.cameFrom.get(was);
+    this.page = back && !back.isClosed() && this.winNo.has(back) ? back : open[open.length - 1].page;
+    this.docGen++; this.rawAt = undefined;
+  }
+
+  /** The last listing of the page found a raw document (snapshot.ts `raw`): it stays one until the window goes elsewhere. */
+  private rawAt?: { page: Page; gen: number; type: string };
+  /** the raw document whose first words a listing has given (index.ts placeLines): they are said once */
+  rawTold?: string;
+  /** The type of the raw document the window shows ("application/json"), when the last listing found one; else undefined. */
+  rawNow(): string | undefined {
+    const r = this.rawAt;
+    return r && r.page === this.page && r.gen === this.docGen ? r.type : undefined;
+  }
+
   private attachedPages = new WeakSet<Page>();
   private attachPage(page: Page) {
     if (this.attachedPages.has(page)) return;
     this.attachedPages.add(page);
+    this.winNo.set(page, ++this.winSeq);
     if (this.cpu) void this.throttle(page); // a popup runs on the same slow CPU
     const nav = (f: Frame) => { if (f === page.mainFrame()) { this.docGen++; this.checkOrigin(f.url()); } this.obs.onNavigated(page, f); };
     const closed = () => {
@@ -653,8 +775,8 @@ export class Session {
       for (const r of [...this.pending] as import('playwright').Request[]) { try { if (r.frame().page() === page) this.pending.delete(r); } catch { /* no frame: leave it */ } }
       for (const r of [...this.loading] as import('playwright').Request[]) { try { if (r.frame().page() === page) this.loading.delete(r); } catch { /* no frame: leave it */ } }
       this.inflight = this.pending.size;
-      // a popup that closes hands control back to the page that is still open
-      if (this.page === page) { const open = this.context?.pages().filter((p) => !p.isClosed()) ?? []; if (open.length) this.page = open[open.length - 1]; }
+      // a window that closes hands control back to the one that was acted on before it, when that is still open
+      this.leaveClosed();
     };
     // Native dialogs: recorded for the step's facts and handled exactly as Playwright does when nobody listens:
     // beforeunload is accepted (leaving goes ahead), alert / confirm / prompt are dismissed. Behaviour is unchanged.
@@ -689,6 +811,8 @@ export class Session {
   async closeContext(maxMs?: number) {
     for (const d of this.detachers.splice(0)) try { d(); } catch { /* context already gone */ }
     this.attachedPages = new WeakSet(); // a context that stays open (CDP) must get its page listeners again next time
+    this.winNo = new WeakMap(); this.winSeq = 0; this.windowsTold = false; this.rawAt = undefined;
+    this.visual = undefined; this.visualGone = undefined; this.visualTold = false;
     if (this.obs && !this.obs.disposed) {
       this.obs.dispose();
       try { await this.onEnd?.(this.obs); } catch (e) { console.error(`fastqa: could not finalize session ${this.obs.sessionId}: ${String(e).split('\n')[0]}`); }
@@ -847,6 +971,10 @@ export class Session {
     }
     if (!res) throw new Error('Page kept navigating; could not take a snapshot');
     if (res.rootProblem) return { items: [] as SnapItem[], truncated: false, url: res.url, title: res.title, page: res.page, texts: [] as string[], rootProblem: res.rootProblem };
+    // a raw document (the answer of a data address shown as text): remembered, so that steps on it do not wait for
+    // controls that a document without scripts will never get
+    const rawType = (res.page as { raw?: { type: string } }).raw?.type;
+    if (!root) this.rawAt = rawType ? { page, gen: this.docGen, type: rawType } : undefined;
     this.refBase = Math.max(this.refBase, res.maxRef);
     const items: SnapItem[] = [...res.items];
     const texts: string[] = [...res.texts];
@@ -2087,6 +2215,9 @@ export class Session {
   async screenshotMask(): Promise<{ mask: Locator[]; maskColor: string; note: string }> {
     const page = this.page;
     if (!page) return { mask: [], maskColor: MASK_COLOR, note: '' };
+    // every capture asks here first: what the headed indicator shows is gone before any image is taken, and is back
+    // when the call has ended (index.ts indicate)
+    if (this.indicator.on || this.indicator.busy) await this.indicator.hide();
     const shown = (l: Locator) => l.evaluateAll((els) => els.filter((e) => e.getClientRects().length).length).catch(() => 0);
     const pw = page.locator('input[type=password]');
     // only the positions leave the page, never a value; when the page cannot be asked, every password field is covered

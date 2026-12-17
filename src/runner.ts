@@ -14,6 +14,8 @@ import { heldInPage, type Held } from './kept.js';
 import { pageLeads } from './leads.js';
 import { buildChain, chainCode, parseChainTarget } from './chain.js';
 import { pwFirstLine } from './pw-message.js';
+import { aim, sendInput, doneNote, hitWords, VisualRefusal } from './visual-frame.js';
+import type { ActionRecord } from './observation/types.js';
 
 /** How long an upload step waits for the file picker once its click on an element that is not a file input has landed. */
 const CHOOSER_WAIT_MS = 2000;
@@ -23,11 +25,13 @@ const WAIT_CAP_MS = 10000;
 const ACTED: Record<string, string> = { click: 'clicked', dblclick: 'double-clicked', rightclick: 'right-clicked', hover: 'hovered', check: 'checked', uncheck: 'unchecked' };
 /** Steps that read no value: one given to them is refused, never silently ignored. */
 const NO_VALUE = /^(click|dblclick|rightclick|hover|check|uncheck)$/;
+/** How long a step waits for its target on a raw document (see Session.rawNow), unless it has a timeout of its own. */
+const RAW_DOC_WAIT_MS = 1000;
 /** How long, once a right-click has landed, its contextmenu event is still awaited: only when it was not seen at once. */
 const MENU_LATE_MS = 250;
 
 export const STEP_KINDS = [
-  'goto', 'click', 'dblclick', 'rightclick', 'hover', 'fill', 'type', 'press', 'select', 'check', 'uncheck', 'wait', 'cookies', 'upload', 'dialog', 'swipe', 'scroll', 'back', 'read', 'pause', 'ask',
+  'goto', 'click', 'dblclick', 'rightclick', 'hover', 'fill', 'type', 'press', 'select', 'check', 'uncheck', 'wait', 'cookies', 'upload', 'dialog', 'swipe', 'scroll', 'drag', 'back', 'window', 'read', 'pause', 'ask',
   'expect_text', 'expect_no_text', 'expect_url', 'expect_title', 'expect_value',
   'expect_visible', 'expect_hidden', 'expect_enabled', 'expect_disabled', 'expect_count',
   'expect_request', 'expect_no_errors', 'expect_accessible', 'expect_permission',
@@ -52,6 +56,8 @@ export interface StepResult {
   submitted?: Array<{ ref: string; v: string }>;
   /** …and the listing that names those fields, when one had to be taken for them (the form had not been listed). */
   listed?: string[];
+  /** the step was aimed by a point of a visual frame: what was aimed at and whether input left for the page (never recorded) */
+  visual?: NonNullable<ActionRecord['visual']>;
   /** read: what the page (or a field) said, line by line, redacted; `total` lines before the filter (see exec.ts readFacts) */
   read?: { url: string; lines: string[]; total: number; filter?: string; field?: string; leads?: string[] };
 }
@@ -304,6 +310,8 @@ export function shownTarget(t: string): string {
 }
 
 export function labelOf(L: Step): string {
+  // aimed by a point: the agent's own words for what it aims at, marked as that; the place is on the step's line
+  if (L.point !== undefined || L.do === 'drag') return `${L.do} [visual]${L.intent ? ' ' + q(L.intent.replace(/\s+/g, ' ').trim().slice(0, 80)) : ''}${L.do === 'scroll' && L.value ? ' ' + q(L.value) : ''}`;
   const value = L.value === undefined ? '' : ' ' + q(L.do === 'fill' || L.do === 'type' ? maskish(L) : L.do === 'dialog' ? dialogLabel(L.value) : L.value);
   return `${L.do}${L.target ? ' ' + shownTarget(L.target) : ''}${L.within ? ` within ${q(L.within)}` : ''}${value}`;
 }
@@ -329,6 +337,13 @@ async function severalNote(many: Locator): Promise<string> {
 }
 
 /** In the page: true for a choice that shows it is chosen now: a checked radio button (or the label of one), a selected option, tab or row. */
+/** In the page: the control at a point of the viewport (through open shadow roots), or the element there. */
+function controlAtInPage([x, y]: [number, number]): Element | null {
+  let el = document.elementFromPoint(x, y);
+  for (let d = 0; el && el.shadowRoot && d < 12; d++) { const inner = el.shadowRoot.elementFromPoint(x, y); if (!inner || inner === el) break; el = inner; }
+  return el?.closest('button,a[href],input,select,textarea,[role=button],[role=link],[role=menuitem],[role=tab],[role=option],[role=radio]') ?? el;
+}
+
 function clickedInPage(x: Element): { selected: boolean; form?: Array<{ ref: string; v: string }>; unlisted?: number } {
   const el: any = x.tagName === 'LABEL' && (x as any).control ? (x as any).control : x;
   const role = el.getAttribute('role') || '';
@@ -427,7 +442,8 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
   const V = (bound: string) => (tmpl?.value && /\{\{\w+\}\}/.test(tmpl.value) ? envLiteral(tmpl.value) : q(bound));
   const page = session.page!;
   const t0 = Date.now();
-  const timeout = s.timeout ?? DEFAULT_TIMEOUT;
+  // a raw document (JSON or text the browser shows) runs no script: what it does not hold now, it never will
+  const timeout = s.timeout ?? (session.rawNow() ? Math.min(DEFAULT_TIMEOUT, RAW_DOC_WAIT_MS) : DEFAULT_TIMEOUT);
   const label = labelOf(tmpl ?? s);
   let recorded: RecordedStep | undefined = { ...s };
   let note = '';
@@ -440,6 +456,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
   let listed: StepResult['listed'];
   let read: StepResult['read'];
   let target: Locator | undefined; // the element the step acted on, to explain a failure
+  let visual: StepResult['visual'];
   // the container limit and the recorded identity go with every target lookup, and back into the recording
   const opt = { within: s.within, identity: s.id };
   // a recording that a replay may refuse (FQA-14) is said in the step's facts, while the agent can still add within
@@ -498,7 +515,37 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
       const meant = s.do === 'click' ? (/right/i.test(given) ? 'a right-click is the step "rightclick"' : /double|dbl/i.test(given) ? 'a double-click is the step "dblclick"' : '') : '';
       throw new Error(`"${s.do}" takes no value${meant ? `: ${meant}` : ''}; nothing was done`);
     }
-    switch (s.do) {
+    if (s.point !== undefined || s.to !== undefined || s.do === 'drag') {
+      // Aimed by a point of a visual frame (visual-frame.ts). Never recorded: a replay has no image and no one to look
+      // at it. Every check runs here, at the moment of the input and inside the action the batch began, so what the
+      // page does with it is observed like any click's.
+      recorded = undefined;
+      if (o.replay) throw new Error('a step aimed by a point is not replayed: it was aimed by an image a model looked at; nothing was done');
+      session.indicator.aimed = true;
+      const tAim = performance.now();
+      const a = await aim(session, s);
+      const tSend = performance.now();
+      visual = { frame: a.frame.id, x: s.point!.x, y: s.point!.y, ...(s.to ? { to: { x: s.to.x, y: s.to.y } } : {}), hit: hitWords(a.hit), sent: 'no',
+        ms: { capture: a.frame.captureMs, held: Math.round(tAim - a.frame.at), validate: Math.round(tSend - tAim) } };
+      // a click on a control of the document: what a form is sent with and whether a choice was already made are read
+      // from that control, as for a click by name. On a canvas there is nothing of the kind to read.
+      if (s.do === 'click' && a.hit.kind === 'control') {
+        const h = await page.evaluateHandle(controlAtInPage, [a.at.x, a.at.y] as [number, number]).catch(() => undefined);
+        const before = await h?.asElement()?.evaluate(clickedInPage).catch(() => undefined);
+        await h?.dispose().catch(() => {});
+        submitted = before?.form;
+        if (before?.selected) facts.push('it was already selected before the click');
+      }
+      visual.sent = 'uncertain';
+      session.omissions.visual++;
+      const tDispatch = performance.now();
+      await sendInput(session, s, a);
+      visual.sent = 'yes';
+      visual.ms!.dispatch = Math.round(performance.now() - tDispatch);
+      // shown to a person who watches the window, once this call has ended (index.ts)
+      if (session.watched) session.indicator.landed = { page, at: a.to ?? a.at, ...(a.to ? { via: a.at } : {}) };
+      note = doneNote(s, a);
+    } else switch (s.do) {
       case 'goto': {
         const url = need(s, 'value');
         const allowed = session.cfg?.browser.allowedOrigins ?? [];
@@ -589,6 +636,30 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
         if ((await earlierEntry(page)) === null) facts.push('no earlier page in this tab: a person pressing Back here leaves the site');
         else await page.goBack({ waitUntil: 'domcontentloaded', timeout: Math.max(timeout, 15000) });
         recorded.code = 'await page.goBack();';
+        break;
+      }
+      case 'window': {
+        // Another window of the session (a tab a link opened, a popup window the page opened) is acted on from now, or
+        // closed. Chosen by its number or by a part of its address or title that only one open window has: never guessed.
+        const v = (s.value ?? '').trim().toLowerCase();
+        if (v && v !== 'close') throw new Error(`window takes the value "close" or none, not ${q(s.value)}; nothing was done`);
+        const all = session.windows();
+        if (!v) {
+          const w = await session.findWindow(need(s, 'target'));
+          const same = w.page === session.page;
+          await session.useWindow(w.page);
+          note = same ? `window ${session.windowName(w.page)} is the one acted on already` : `window ${session.windowName(w.page)} is acted on now (${all.length} open)`;
+        } else {
+          const w = s.target?.trim() ? await session.findWindow(s.target) : all.find((x) => x.here);
+          if (!w) throw new Error('no window is acted on');
+          if (all.length < 2) throw new Error('the only open window is not closed by a step (the close tool ends the session); nothing was done');
+          const name = session.windowName(w.page);
+          await w.page.close();
+          session.leaveClosed();
+          note = `closed window ${name}; window ${session.page ? session.windowName(session.page) : '?'} is acted on`;
+        }
+        // which window a spec acts on is not written into it: the step is enforced by fastqa replay only
+        recorded.code = `// fastqa:unsupported window ${q(s.target ?? '')} (which window is acted on; enforced by fastqa replay only)`;
         break;
       }
       case 'click': case 'dblclick': case 'rightclick': case 'hover': case 'check': case 'uncheck': {
@@ -1394,8 +1465,14 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
     }
     // a value read from the target (expect_text with no value) is kept as recorded above
     if (recorded && exact === undefined && tmpl?.value !== undefined && tmpl.value !== '' && s.do !== 'dialog') recorded.value = tmpl.value;
-    return { ok: true, ms: Date.now() - t0, line: `✓ ${label}${tookPart(took)}${taken}${nth ?? ''}${whole}${note ? ' — ' + note : ''} (${Date.now() - t0}ms)`, recorded, facts, after, ...(entered ? { entered } : {}), ...(submitted ? { submitted } : {}), ...(read ? { read } : {}), ...(listed ? { listed } : {}) };
+    return { ok: true, ms: Date.now() - t0, line: `✓ ${label}${tookPart(took)}${taken}${nth ?? ''}${whole}${note ? ' — ' + note : ''} (${Date.now() - t0}ms)`, recorded, facts, after, ...(visual ? { visual } : {}), ...(entered ? { entered } : {}), ...(submitted ? { submitted } : {}), ...(read ? { read } : {}), ...(listed ? { listed } : {}) };
   } catch (e: any) {
+    // a point that was not acted on is a refusal, said as that and with its reason: not a failure of the application
+    if (e instanceof VisualRefusal) {
+      const v = { ...(visual ?? { frame: String(s.point?.frame ?? '').slice(0, 20), x: Number(s.point?.x), y: Number(s.point?.y) }), sent: e.sent ? 'uncertain' as const : 'no' as const, refused: e.code };
+      if (!e.sent && visual?.sent === 'uncertain') session.omissions.visual--; // counted before the input, which never left
+      return { ok: false, ms: Date.now() - t0, line: `✗ ${label} — ${e.sent ? 'input may have run' : 'refused before input'} (${e.code}): ${e.message}${e.sent ? '' : '; nothing was sent'}`, facts, visual: v };
+    }
     const full = String(e?.message || e);
     const msg = pwFirstLine(full);
     return { ok: false, ms: Date.now() - t0, line: `✗ ${label}${tookPart(took)}${taken}${whole} — ${msg}`, facts: [...facts, ...await explain(full, s, target)] };

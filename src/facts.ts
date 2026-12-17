@@ -68,8 +68,12 @@ export function effectLine(e: ActionEffects, own: SessionEvent[], gone: Set<stri
     parts.push(g.length > 1 ? `${callName(g)} ${outcome(r)} ×${g.length}${paths > 1 ? ` (${paths} different paths)` : ''}` : `${callName(g)} ${outcome(r)}${reason ? ` ${q(reason)}` : ''}${ms !== undefined ? ` ${ms}ms` : ''}`);
   }
   if (list.length > 3) parts.push(`+${list.length - 3} more calls`);
-  if (e.navigatedTo) parts.push(`→ ${e.navigatedTo}`);
-  if (e.newPage) parts.push('a new tab opened');
+  // another window is acted on: said as that (exec.ts where), not as an address the page went to
+  if (e.windowNote) parts.push(e.windowNote);
+  else {
+    if (e.navigatedTo) parts.push(`→ ${e.navigatedTo}`);
+    if (e.newPage) parts.push('a new window opened');
+  }
   for (const ev of own.slice(0, 3)) parts.push(eventText(ev));
   const p = e.probe;
   if (p) {
@@ -241,7 +245,26 @@ function lev(a: string, b: string): number {
   return prev[b.length];
 }
 
-export interface PageFacts { forms: number; fields: number; required: number; botCheck?: string; captcha: boolean }
+/** A document that is no page (snapshot.ts): its type as the browser names it, and its first words when it is text. */
+export interface RawDoc { type: string; text?: string; chars?: number }
+export interface PageFacts { forms: number; fields: number; required: number; botCheck?: string; captcha: boolean; raw?: RawDoc }
+
+/** What a raw document is, in a word: "JSON" for application/json and application/problem+json, "a PDF", "an image". */
+export function rawKind(type: string): string {
+  return /json/.test(type) ? 'JSON' : /xml/.test(type) ? 'XML' : /csv/.test(type) ? 'CSV' : type === 'text/plain' ? 'plain text'
+    : type === 'application/pdf' ? 'a PDF' : /^image\//.test(type) ? 'an image' : /^(audio|video)\//.test(type) ? 'a media file' : /^text\//.test(type) ? 'text' : 'a file';
+}
+/**
+ * The line a listing gives a raw document, after its title: what it is, that nothing on it can be acted on, how to leave
+ * it, and its first words (redacted by the caller's `red`). A person who lands on one sees an answer meant for a script.
+ */
+export function rawLine(raw: RawDoc, red: (t: string) => string): string {
+  const kind = rawKind(raw.type);
+  const texty = /^(JSON|XML|CSV|plain text|text)$/.test(kind);
+  const what = texty ? `raw ${kind} (${raw.type}), shown by the browser as text` : `${kind} (${raw.type}), shown by the browser itself`;
+  const reads = !texty || raw.text === undefined ? '' : raw.text ? ` It reads: ${red(raw.text)}${(raw.chars ?? 0) > raw.text.length ? `… (${raw.chars} characters; a read step gives more)` : ''}` : ' It is empty.';
+  return `document: ${what}: not a page of the application, nothing on it to act on (a back step returns to the page before it).${reads}`;
+}
 
 /**
  * The one line about a page that open adds, or '' when there is nothing to say. `ideas`: form test ideas available;

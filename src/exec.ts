@@ -20,9 +20,11 @@ import { sentIdeas, type SentField, type Refusal } from './forms.js';
 const SUSPECT_WAIT_MS = 1000;
 
 /** Steps after which the page is given a bounded moment to settle (the 0.3 set, plus cookies, upload, swipe, scroll and back). */
-const SETTLE_AFTER = /^(goto|back|click|dblclick|rightclick|swipe|scroll|press|select|check|uncheck|cookies|upload)$/;
+const SETTLE_AFTER = /^(goto|back|click|dblclick|rightclick|swipe|scroll|drag|press|select|check|uncheck|cookies|upload)$/;
 /** Steps whose frames are counted when the session's CPU is slowed down (open cpu): the ones that make a page move. */
-const FRAMED = /^(click|dblclick|rightclick|hover|swipe|scroll|press|select|check|uncheck)$/;
+/** Steps that only read the page: a visual frame stays good across them. */
+export const READS_ONLY = /^(expect_|read$)/;
+const FRAMED = /^(click|dblclick|rightclick|hover|swipe|scroll|drag|press|select|check|uncheck)$/;
 /** The frames of such a step are counted until at least this long after it, longer while a finite animation runs. */
 const FRAMES_MIN_MS = 1000;
 const FRAMES_CAP_MS = 3000;
@@ -31,7 +33,7 @@ const FRAMES_CAP_MS = 3000;
  * page around it. Not another entry (a fill, typed keys), and not a navigation: a page loaded again has lost what was
  * only typed.
  */
-const READ_AFTER = /^(click|dblclick|rightclick|press|select|check|uncheck|upload)$/;
+const READ_AFTER = /^(click|dblclick|rightclick|drag|press|select|check|uncheck|upload)$/;
 
 export interface BatchOptions {
   kind: 'open' | 'act' | 'flow';
@@ -70,6 +72,8 @@ export interface BatchResult {
   steps: number;
   assertions: Assertions;
   requestsBefore: number;
+  /** the last action of the batch after which another address or window was shown: what brought the page where it is */
+  arrivedBy?: { actionId: string; do: string; label: string };
   /** the tool call was cancelled: the batch stopped before a step (see FQA-18) */
   cancelled?: boolean;
   /** keep_going: checks that failed without stopping the batch. With failedAt unset, every step ran. */
@@ -233,6 +237,7 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
       const probed = PROBED.test(step.do) && !!session.page;
       const urlBefore = session.page?.url() ?? '';
       const pagesBefore = session.context?.pages().length ?? 0;
+      const pageBefore = session.page;
       if (probed) await drain(lastOwner, 'gap'); // what happened until now belongs to the previous action's gap
       const action = obs.actions.beginAction(step.do, labelOf(step), session.page ? obs.pageId(session.page) : undefined);
       if (action.interactive) session.lastAction = { id: action.actionId, startedMs: action.startedMs, t: Date.now(), label: labelOf(step) };
@@ -251,8 +256,12 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
       try {
         // a value is tracked only where it can be said: facts are shown and a step that may change it follows
         const track = !!o.facts && steps.slice(i + 1).some((x) => READ_AFTER.test(x.do));
+        // a step that may change the page is about to run: a visual frame captured before it no longer shows the page as
+        // it is. A step aimed by a point is checked against its frame first and uses it up itself (visual-frame.ts)
+        if (step.point === undefined && !READS_ONLY.test(step.do)) session.inputGen++;
         const r = await runStep(session, bind(step, o.vars ?? {}, session.redactor), step, { replay: o.kind === 'flow', track });
         obs.actions.executed(action); // what follows is the settle phase
+        if (r.visual) action.visual = r.visual;
         const executedAt = Date.now();
         stepOk = r.ok;
         if (r.ok && r.submitted && o.facts) submits.set(i, { fields: r.submitted, lines: r.listed ?? session.lastLines });
@@ -308,11 +317,16 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
         // FQA-22: only now is the step's result final. A step a guard failed is neither recorded for replay nor counted
         // as a passed assertion.
         if (step.do.startsWith('expect_') && !cancelled) { assertions[stepOk ? 'passed' : 'failed']++; o.onChecked?.(step, stepOk, lines[lines.length - 1] ?? '', i); }
-        if (stepOk && r.recorded) o.onRecorded?.(r.recorded);
+        if (stepOk && r.recorded) {
+          // the session goes on in another window (one the step opened, or the one left when its window closed): a
+          // spec of one page cannot follow it, so the step says so where the export reads it (flows.ts)
+          if (session.page !== pageBefore && step.do !== 'window' && r.recorded.code && !r.recorded.code.startsWith('//')) r.recorded.code += ' // fastqa:window the steps after this one act in another window';
+          o.onRecorded?.(r.recorded);
+        }
         // the window since the last drain is the wait itself (plus what the page still did after the step before it)
         if (r.ok && fixedWait) waited = await drain(lastOwner, 'gap');
         if (r.ok && INTERACTIVE.test(step.do)) {
-          watched[i] = { action, probed, executedAt, endedAt: Date.now(), ...where(session, urlBefore, pagesBefore) };
+          watched[i] = { action, probed, executedAt, endedAt: Date.now(), ...where(session, urlBefore, pagesBefore, pageBefore) };
           if (probed || NAVIGATES.test(step.do)) { await drain(i, 'own'); lastOwner = i; }
         }
         // the values entered are saved once this step's write was answered 2xx or 3xx, unless the page still holds them
@@ -455,7 +469,9 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
       }),
     ];
   }
-  return { ok, lines, text, events: [earlier, ...events], failedAt, ms: Date.now() - t0, batchId: batch.batchId, steps: steps.length, assertions, requestsBefore, ...(cancelled ? { cancelled } : {}), ...(softFailed ? { softFailed } : {}), ...(ties.length ? { ties } : {}), ...(paused !== undefined ? { paused } : {}), ...(rest?.length ? { rest } : {}), ...(asked ? { asked } : {}) };
+  let arrivedBy: BatchResult['arrivedBy'];
+  for (const w of watched) if (w && (w.navigatedTo || w.newPage || w.windowNote)) arrivedBy = { actionId: w.action.actionId, do: w.action.do, label: w.action.label };
+  return { ok, lines, text, events: [earlier, ...events], failedAt, ms: Date.now() - t0, batchId: batch.batchId, steps: steps.length, assertions, requestsBefore, ...(arrivedBy ? { arrivedBy } : {}), ...(cancelled ? { cancelled } : {}), ...(softFailed ? { softFailed } : {}), ...(ties.length ? { ties } : {}), ...(paused !== undefined ? { paused } : {}), ...(rest?.length ? { rest } : {}), ...(asked ? { asked } : {}) };
 }
 
 /**
@@ -480,11 +496,11 @@ function controlOf(lines: string[]): (label: string) => boolean {
 /** Nothing a person would notice happened in the window: no DOM change, new text, message, validation, form state or scroll. */
 const quiet = (p: ProbeData) => !p.mutations && !p.texts.length && !p.messages.length && !p.invalid.length && !p.marked && !p.changed && !p.scrolled;
 
-interface Watched { action: ActionRecord; probed: boolean; executedAt: number; endedAt: number; navigatedTo?: string; newPage: boolean }
+interface Watched { action: ActionRecord; probed: boolean; executedAt: number; endedAt: number; navigatedTo?: string; newPage: boolean; windowNote?: string }
 interface ProbeWindow { owner: number; kind: 'own' | 'gap'; data?: ProbeData; at: number }
 
 /** Where the page went during the action: a new URL (redacted, path only on the same origin), a new tab. */
-function where(session: Session, urlBefore: string, pagesBefore: number): { navigatedTo?: string; newPage: boolean } {
+function where(session: Session, urlBefore: string, pagesBefore: number, pageBefore?: Session['page']): { navigatedTo?: string; newPage: boolean; windowNote?: string } {
   const page = session.page;
   const strip = (u: string) => u.split('#')[0];
   let navigatedTo: string | undefined;
@@ -492,7 +508,15 @@ function where(session: Session, urlBefore: string, pagesBefore: number): { navi
     const now = session.obs.redactor.pageUrl(page.url());
     try { const a = new URL(now); const b = new URL(urlBefore); navigatedTo = a.origin === b.origin ? a.pathname + a.search : now; } catch { navigatedTo = now; }
   }
-  return { navigatedTo, newPage: (session.context?.pages().length ?? 0) > pagesBefore };
+  // another window is acted on than before the step: one the page opened (the one before it stays open), or the one
+  // that takes over because the window acted on closed. Said as that, never as a page that went to another address
+  let windowNote: string | undefined;
+  if (page && pageBefore && page !== pageBefore && !page.isClosed()) {
+    windowNote = pageBefore.isClosed()
+      ? `the window closed: window ${session.windowName(page)} is acted on again`
+      : `a new window opened and is acted on now: window ${session.windowName(page)}; window ${session.windowNo(pageBefore)} stays open`;
+  }
+  return { navigatedTo, newPage: (session.context?.pages().length ?? 0) > pagesBefore, ...(windowNote ? { windowNote } : {}) };
 }
 
 /** The effects of every watched action, from the windows and events known now. */
@@ -516,7 +540,7 @@ function judge(session: Session, watched: Array<Watched | undefined>, windows: P
     let others: RequestRecord[] | undefined;
     out.push({
       action: w.action, requests: session.obs.requestsOf(w.action.actionId), bodyKey: session.obs.bodyKey,
-      navigatedTo: w.navigatedTo, newPage: w.newPage, events: evs,
+      navigatedTo: w.navigatedTo, newPage: w.newPage, ...(w.windowNote ? { windowNote: w.windowNote } : {}), events: evs,
       probe: ownAt >= 0 ? windows[ownAt].data : undefined,
       gap: mergeProbes(gaps.map((g) => g.data)),
       after: ownAt >= 0 ? mergeProbes(windows.slice(ownAt + 1).map((x) => x.data)) : undefined,

@@ -13,6 +13,8 @@ export interface ActionEffects {
   /** the page's URL changed (redacted path), or undefined */
   navigatedTo?: string;
   newPage: boolean;
+  /** another window is acted on since the action (one the page opened, or the one left when a window closed): said in place of an address */
+  windowNote?: string;
   /** dialogs, downloads and file pickers during the action and until the next action that is watched */
   events: SessionEvent[];
   /** the action's own window, from its start until it settled; undefined when no probe could be read */
@@ -46,7 +48,7 @@ export interface Judging {
 }
 
 /** Steps whose page-side effects are read with the probe. */
-export const PROBED = /^(click|dblclick|rightclick|press|select|check|uncheck|upload)$/;
+export const PROBED = /^(click|dblclick|rightclick|drag|press|select|check|uncheck|upload)$/;
 const READ = /^(GET|HEAD|OPTIONS)$/;
 /** a submission: a first-party call that is not a read and not a page navigation */
 const submission = (r: RequestRecord) => !READ.test(r.method) && !r.navigation;
@@ -114,6 +116,9 @@ export function deadClick(e: ActionEffects): boolean {
     || (c.tag === 'input' && ['submit', 'button', 'image'].includes(c.type))
     || (c.tag === 'a' && !!c.href);
   if (!control) return false;
+  // a canvas draws what it does: a click that changed its picture changes nothing the document or the network shows,
+  // so a canvas that carries a role is not judged by them (a click that did nothing there cannot be told from one that did)
+  if (c.tag === 'canvas') return false;
   // a filled form that was not sent is said as that (deadSubmit), not as a click without effect
   if (deadSubmit(e)) return false;
   return !e.requests.length && !e.navigatedTo && !e.newPage && !e.events.length && !changedIn(p) && !changedIn(e.gap)

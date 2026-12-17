@@ -114,6 +114,20 @@ export interface ActionRecord {
   told?: string[];
   /** the accessible name of the control a ref pointed at (the label only shows "e12") */
   control?: string;
+  /**
+   * The action was aimed by a point of a visual frame, not by a name (visual-frame.ts): the frame, the place in its
+   * image, what lay there as the document names it, and whether input left for the page. `sent` 'uncertain': it may
+   * have. What the agent said it aimed at is in the label; none of this says the intended thing was hit.
+   */
+  visual?: {
+    frame: string; x: number; y: number; to?: { x: number; y: number }; hit?: string; sent: 'no' | 'yes' | 'uncertain'; refused?: string;
+    /**
+     * Clocks of this action, in ms, each measured on its own (they are not parts of one total): `capture` the frame's
+     * image, `held` from the frame's result to this action (the agent's time with the image, not the browser's),
+     * `validate` the checks before input, `dispatch` the input itself. One that was not reached is absent.
+     */
+    ms?: { capture?: number; held?: number; validate?: number; dispatch?: number };
+  };
 }
 
 export interface BatchRecord {

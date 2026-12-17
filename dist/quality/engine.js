@@ -26,6 +26,7 @@ export const RULES = [
     { id: 'DUPLICATE-SUBMIT', version: 2, description: 'One action sent the same submission (method, URL and body) more than once' },
     // an idempotency key marks the client's intent, not the backend's behaviour: reported as a lead to verify (info)
     { id: 'KEYED-RETRY', version: 1, description: 'One action sent the same idempotency key more than once: possibly a safe retry, not verified that only one operation took effect' },
+    { id: 'RAW-DOCUMENT', version: 1, description: 'An action on a page left the application for a raw data answer (JSON, XML, CSV, plain text) that the browser shows as text; or an address that was a page earlier in the session now shows such an answer' },
     { id: 'DEAD-CLICK', version: 1, description: 'A click on a button or link changed nothing while it was watched: no call to the site, navigation, DOM or form change, dialog, download or picker' },
     { id: 'DEAD-SUBMIT', version: 1, description: 'A click submitted a form that held values and nothing came of it: no request, no navigation, the text of the page unchanged, no field marked invalid, the form still there with its values' },
     { id: 'BROKEN-IMAGE', version: 1, description: 'A first-party image arrived but could not be shown (its request did not fail)' },
@@ -329,6 +330,38 @@ export class QualityEngine {
                 title: `${e.action.label} had no visible effect`, actual: `${s.none}, no navigation, no DOM change, no dialog, no scroll${s.meanwhile}`, expected: 'a visible reaction to the click',
             });
         }
+    }
+    /**
+     * The window shows a raw data answer in place of a page (snapshot.ts `raw`), and an action of the batch brought it
+     * there. A lead in two cases only: a click, a key or a choice on a page left the application for it (a form the
+     * browser sent itself, a link to a data address), or an address that was a page earlier in the session shows data now
+     * (`wasPage`: the browser kept the data answer of an address that serves both). An address the agent went to itself
+     * and that never was a page is what was asked for: no lead. Nor is a link to a file by its name (/feed.xml,
+     * /robots.txt, /data.json) or to a feed: the link says what it gives. A link to any other data address is a lead of
+     * low severity (it may be meant: "View as JSON"); a form the browser sent itself is the stronger one.
+     */
+    rawDocument(a, doc, rec) {
+        if (!this.enabled)
+            return;
+        const moved = /^(goto|back)$/.test(a.do);
+        if (moved && !doc.wasPage)
+            return;
+        const sent = !!rec && rec.method !== 'GET';
+        // an address that failed (404, 500) and says so in plain text or JSON: the failure is the lead, and the status rules
+        // report it with what it means. A form the server refused that way stays a lead here: its answer replaced the page
+        if (!sent && rec?.status !== undefined && rec.status >= 400)
+            return;
+        if (!sent && !doc.wasPage && (/\.(json|xml|csv|tsv|txt|log|md|ya?ml|rss|atom|map)$/i.test(doc.path) || /rss|atom/.test(`${doc.type} ${rec?.contentType ?? ''}`)))
+            return; // a feed is told by the type the server gave: the browser shows it as plain text
+        const association = rec?.association ?? { actionId: a.actionId, confidence: 'inferred', reason: 'the window showed it when the batch of the action ended' };
+        const answer = rec && rec.status !== undefined ? ` (${rec.method} ${rec.path} answered ${rec.status} ${doc.type})` : ` (${doc.type})`;
+        this.report({
+            ruleId: 'RAW-DOCUMENT', severity: sent || doc.wasPage ? 'medium' : 'low', confidence: 'medium', rec, association, signature: `${doc.wasPage ? 'was-page' : 'left'}|${doc.path}`,
+            title: doc.wasPage
+                ? `${a.label}: ${doc.path} is shown as raw ${doc.kind}${answer}; the same address was a page earlier in this session`
+                : `${a.label} left the application: the browser shows raw ${doc.kind} at ${doc.path}${answer}`,
+            actual: doc.wasPage ? `raw ${doc.kind} at an address that was a page before` : `raw ${doc.kind} shown as text in place of a page`, expected: 'a page of the application',
+        });
     }
     /** A first-party image the page could not show. Only when its request did not fail: a failed one is already NET-*. */
     brokenImage(url, association, emptySrcAlt) {

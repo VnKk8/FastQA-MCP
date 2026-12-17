@@ -35,7 +35,7 @@ const CHECK_MAX_MS = 15_000;
 const RUNS_KEPT = 8;
 export class ScriptError extends Error {
 }
-const OPS = new Set(['goto', 'reload', 'back', 'url', 'title', 'wait', 'load', 'key', 'act', 'read', 'expect', 'checkpoint', 'ask']);
+const OPS = new Set(['goto', 'reload', 'back', 'window', 'url', 'title', 'wait', 'load', 'key', 'act', 'read', 'expect', 'checkpoint', 'ask']);
 /** In the page under test: the element gets a ref as a snapshot gives one, with a selector path and its role and name. */
 function stampInPage(el, base) {
     const w = window;
@@ -318,6 +318,8 @@ async function operate(session, run, op, a, o) {
         }
         case 'reload': return step({ do: 'goto', value: page.url() }, 'reload');
         case 'back': return step({ do: 'back' }, 'back');
+        // another open window is acted on from here (its number, or part of its address or title); close: it is closed
+        case 'window': return step({ do: 'window', target: String(a.target ?? ''), ...(a.close ? { value: 'close' } : {}) }, `window ${q(String(a.target ?? ''))}${a.close ? ' close' : ''}`);
         case 'url': return session.redactor.pageUrl(page.url());
         case 'title': return text(await page.title());
         case 'wait': {
@@ -629,6 +631,8 @@ function sandboxMain(code) {
     };
     const qa = {
         checkpoint: (label, data) => call('checkpoint', { label: label === undefined ? '' : String(label), data: enc(data) }),
+        // with several windows open: the page is the named window from here on (its number, or part of its address or title)
+        window: (target, opts) => call('window', { target: target === undefined ? '' : String(target), ...(opts?.close ? { close: true } : {}) }),
         // the person's answer (a string), or null when they declined; a client that cannot ask pauses the run instead
         ask: (question, opts) => call('ask', { question: question === undefined ? '' : String(question), ...(Array.isArray(opts?.choices) ? { choices: opts.choices.map((c) => String(c)) } : {}) }),
     };
@@ -902,6 +906,7 @@ async function segment(session, run, from) {
 }
 /** Starts a script as a new run of the lane and gives its first segment. */
 export async function runScript(session, code, o) {
+    session.inputGen++; // a script acts on the page: a visual frame captured before it is not acted on after it
     if (!session.browser)
         throw new ScriptError('no browser');
     const reg = registry(session);
@@ -939,6 +944,7 @@ export async function runScript(session, code, o) {
 }
 /** Resumes a paused run at its checkpoint: `value` is what qa.checkpoint returns. A repeated command id gives the same answer, nothing runs again. */
 export async function resumeRun(session, id, o) {
+    session.inputGen++; // the script goes on: a visual frame captured while it was paused no longer shows the page as it is
     const reg = registry(session);
     const run = reg.runs.get(id);
     const away = notHere(session, id, o.session, run);

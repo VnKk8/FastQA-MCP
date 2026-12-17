@@ -58,6 +58,9 @@ const noRefs = (s: string, names: Map<string, string>) => s.replace(/\b(e\d+)\b(
 /** Steps whose one quoted part is the value (the others: the target). */
 const VALUE_FIRST = new Set(['goto', 'press', 'wait', 'expect_text', 'expect_no_text', 'expect_url', 'expect_title', 'dialog', 'cookies', 'expect_no_errors', 'expect_accessible']);
 
+/** What a step aimed by a point did, as a person reads it. */
+const VISUAL_VERB: Record<string, string> = { click: 'Clicked', dblclick: 'Double-clicked', rightclick: 'Right-clicked', hover: 'Moved the pointer', scroll: 'Turned the wheel', drag: 'Dragged' };
+
 function stepSentence(kind: string, args: string[], names: Map<string, string>): string {
   const [t0, v0] = args.length >= 2 ? args : VALUE_FIRST.has(kind) ? [undefined, args[0]] : [args[0], undefined];
   const T = target(t0, names);
@@ -79,6 +82,7 @@ function stepSentence(kind: string, args: string[], names: Map<string, string>):
     case 'read': return t0 ? `Read ${T}` : 'Read the page';
     case 'pause': return 'Paused';
     case 'back': return 'Went back';
+    case 'window': return v === 'close' ? `Closed window ${t0 ?? ''}`.trim() : `Went on in window ${t0 ?? ''}`.trim();
     case 'scroll': return t0 ? `Scrolled ${T}` : 'Scrolled the page';
     case 'swipe': return `Swiped ${T}${v ? ` ${v}` : ''}`;
     case 'upload': return `Uploaded ${V} to ${T}`;
@@ -218,9 +222,12 @@ export function humanResult(text: string, names: Map<string, string>): ViewModel
       if (dash >= 0) { reason = rest.slice(dash + 3); rest = rest.slice(0, dash); }
       // a script's own check or action, as code
       const code = /^(expect\(.*\)\.(?:not\.)?\w+\(.*?\)) failed: (.*)$/.exec(rest);
+      const visual = /^([a-z]+) \[visual\](?: "((?:[^"\\]|\\.)*)")?/.exec(rest);
       let text: string;
       if (code) { text = checkWords(code[1]) ?? code[1]; reason = code[2]; }
       else if (/^expect\(/.test(rest)) text = checkWords(rest) ?? rest;
+      // aimed by a point of a screenshot: the quoted part is what the agent said it aimed at, not a name on the page
+      else if (visual) text = `${VISUAL_VERB[visual[1]] ?? cap(visual[1])} at a point of a screenshot${visual[2] ? `, aiming at ${JSON.stringify(unq(visual[2]))}` : ''}`;
       else {
         const k = /^([a-z_]+)(.*)$/.exec(rest);
         const kind = k?.[1] ?? '';

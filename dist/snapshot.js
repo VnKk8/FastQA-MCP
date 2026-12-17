@@ -1101,7 +1101,13 @@ export function snapshotInPage(opts) {
     const heading = clip(document.querySelector('h1')?.textContent || '', 60);
     const botCheck = forms === 0 ? (BOT.test(document.title.trim()) ? clip(document.title, 60) : BOT.test(heading) ? heading : undefined) : undefined;
     const captcha = Array.from(document.querySelectorAll('iframe')).some((f) => /recaptcha\/api2\/(anchor|bframe)|hcaptcha\.com|challenges\.cloudflare\.com|turnstile/i.test(f.src) && !/size=invisible/i.test(f.src) && visible(f));
-    const page = { forms, fields, required, botCheck, captcha, tables: document.querySelectorAll('table').length };
+    // A document that is no page: the answer of a data address (JSON, XML, text, a CSV file) or a file the browser shows
+    // by itself (a PDF, an image). The browser says what it is; an SVG document can be an application and is left out.
+    // Its first words go with it: a listing has no line for them, and they say which answer it is.
+    const docType = String(document.contentType || '').toLowerCase();
+    const raw = !docType || /^(text\/html|application\/xhtml\+xml|image\/svg\+xml)$/.test(docType) ? undefined
+        : { type: docType.slice(0, 60), ...(/^text\/|json|xml|javascript|yaml/.test(docType) ? (() => { const t = (document.body?.innerText ?? document.documentElement?.textContent ?? '').replace(/\s+/g, ' ').trim(); return { text: t.slice(0, 300), chars: t.length }; })() : {}) };
+    const page = { forms, fields, required, botCheck, captcha, tables: document.querySelectorAll('table').length, ...(raw ? { raw } : {}) };
     // The large pictures on the screen (<img>, also inside <picture>): at least 150 by 150 CSS pixels, at least half of
     // each side on the screen and inside every parent that cuts its content off (a carousel's frame), for at most 20.
     // Their place is in document coordinates, so a page that scrolled shows the same picture at the same place. What one
