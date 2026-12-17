@@ -1,6 +1,6 @@
 # Batches, reads and scripts
 
-Call shapes for FastQA 1.3.0. The live tool schema wins if it differs. Each block is an `act` call.
+Call shapes for FastQA 1.3.0, and for visual targeting 1.4.0. The live tool schema wins if it differs. Each block is an `act` call unless it names another tool.
 
 ## A batch that proves its outcome
 
@@ -48,3 +48,39 @@ return out;
 - Every action and check is an ordinary FastQA step: strict targets, QA findings, recorded for replay.
 - A failed action or check stops the script. What ran before stays done, and running the script again repeats it: read the state before repeating a mutation.
 - Bounds: 600 operations a segment (40 s), 16,000 characters of returned JSON. Return identity, counts, discrepancies and what was skipped, not a transcript.
+
+## Visual targeting: a point of a screenshot (1.4.0)
+
+For what a name cannot target: a node drawn on a canvas, one of several controls that look the same. First the screen as a frame:
+
+```json screenshot visual
+{"visual": true}
+```
+
+The result is the image and one line such as `Visual frame V-3f9c1e0a · 1280×800 px`. A point is a pixel of that image, `0,0` at its top left. One action aims by it, and checks by name prove the outcome in the same call:
+
+```json act visual
+{"steps": [
+  {"do": "click", "point": {"frame": "V-3f9c1e0a", "x": 137, "y": 142}, "intent": "Alpha node"},
+  {"do": "expect_text", "value": "Selected: Alpha"}
+]}
+```
+
+A drag presses at `point` and releases at `to`, both in the pixels of one frame. Ordinary steps follow it:
+
+```json act visual
+{"steps": [
+  {"do": "drag", "point": {"frame": "V-3f9c1e0a", "x": 137, "y": 142}, "to": {"x": 437, "y": 242}, "intent": "Alpha onto Beta"},
+  {"do": "expect_text", "value": "Links: Alpha→Beta"},
+  {"do": "click", "target": "Save board"},
+  {"do": "expect_request", "target": "POST /api/board", "value": "2xx"}
+]}
+```
+
+- `point` goes with `click`, `dblclick`, `rightclick`, `hover`, `scroll` (with its `value`, e.g. `"down 300"`) and `drag`; never together with `target`, `within` or `frame`. It is the first action of its call: only `expect_*` and `read` steps may come before it.
+- A frame is for one action. Any action, scroll, navigation, another window or a newer frame ends it, and so do five minutes. A point of an ended frame is refused (`stale_frame`), never moved to where the target might be now: ask for a new frame only if the next decision needs one.
+- Refused before any input, each with its reason: `invalid_frame`, `stale_frame`, `out_of_bounds`, `masked_target` (a password field or `privacy.maskSelectors`), `disabled_target`, `unsupported_geometry` (a zoomed page, a point inside an iframe: act there by name), `target_uncertain`, `scope_mismatch`. `input_may_have_run` is the one case where input left: check the state of the page before anything is repeated.
+- The step's line says what was sent and what lay there: `input sent to a canvas at 137,142 … the outcome is not established by this step`, or `input sent to button "Edit" …, listed as e5` for a control of the page (a later step can name it). On a canvas only the checks after it establish an outcome; a request, a text of the page or a later frame can.
+- A point on a disabled control, a covered field or a protected element is refused on purpose. A point is a way to aim, not a way around what the application or the policy refuses.
+- An action aimed by a point is not recorded for replay: `flow save` refuses a recording that holds one, since a replay has no image and no one to look at it. `flow {action: "start"}` after it records the steps by name that follow.
+- In a paused script (`qa.checkpoint`), a frame and an action by a point in the same lane are an intervention, written to the run's journal; resume the run afterwards as usual.

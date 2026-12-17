@@ -22,6 +22,8 @@
 
 ---
 
+> **New in 1.4.0.** Still eight tools. **Visual targeting**: when a name cannot say what is meant (a node on a canvas, look-alike controls), `screenshot {visual: true}` returns the screen as a frame and one `act` step aims at a pixel of it (`point`, and the new `drag` step); the action is observed like any click and the checks after it are ordinary steps · every stale, covered, disabled or out-of-bounds point is refused before any input · never part of a replayed flow · numbered windows and the `window` step for applications that open another window · `RAW-DOCUMENT`: a click or a form that ends on raw JSON is said and becomes a lead. See the [changelog](CHANGELOG.md).
+>
 > **New in 1.3.0.** Still eight tools. **Agent Skills**: eight short skills (adaptive investigation, business understanding, execution, QA intelligence, verification, parallelism, interactive runs, reproducibility) that hosts with MCP skills support load only when the agent needs one. Nothing to configure in Claude Code; OpenCode needs `experimental.mcp_skills`. [What they are](#agent-skills-130).
 >
 > **New in 1.2.1.** A reliability release, still eight tools: a script run that caught a failed check no longer reads `PASSED` · a script's failed checks get their ids, screenshots and bug reports · a check on another record is another check · run view controls act only on their own run · marks made at once in two processes are both kept, and each says whether the person or a call made it · a task that asks you waits for your answer · on Bun, variables are kept or removed by where they came from · a script cannot read a password field the page disguises. See the [changelog](CHANGELOG.md).
@@ -377,7 +379,7 @@ The guide is advice for the model; what FastQA guarantees is the deterministic t
 | 🌐 | `open` | Opens a page, returns a compact snapshot (`e4 textbox "Email" [required] type:email`) and starts recording | `url`, `fresh` (new isolated context), `device` ("iPhone 13"), `cookies` (`accept` / `reject` / `keep`), `motion` (`reduce`), `cpu` (4 = a slower phone CPU, with frames per action), `lane` |
 | ⚡ | `act` | Runs up to 50 steps in one call, or one script; returns pass/fail per step, what each action did and what the page says now (`↳` lines), data leads (`lead:`) and the page diff | `steps`, `script` (JavaScript with a Playwright-like `page`, instead of steps), `snapshot` (`diff` / `full` / `none`), `strict` (no guessing on ambiguous targets), `keep_going` (a failed check does not stop the batch), `scope` (label for expected-error policies), `resume` (the steps a pause or a failed step left), `run` (resume, pause or cancel a script run), `recheck` (a failed check `C-1` again, on its page) |
 | 📄 | `snapshot` | The page as compact lines | `mode` (`interactive` / `full`), `root` (CSS scope) |
-| 📸 | `screenshot` | JPEG of the page (scaled down to a pixel budget) or of an element at full size; filled password fields are covered, and the result says both | `target`, `full_page` |
+| 📸 | `screenshot` | JPEG of the page (scaled down to a pixel budget) or of an element at full size; filled password fields are covered, and the result says both. `visual: true`: the screen as a frame whose pixels an `act` step can aim at (`point`), for what a name cannot target (1.4.0) | `target`, `full_page`, `visual` |
 | ♿ | `audit` | axe-core WCAG 2.1 A/AA check of the page and its frames | – |
 | 🔎 | `evidence` | Errors and failed requests; drill-down views | `view`: `summary`, `findings`, `network`, `timeline`, `discovery`, `config`, `forms` (boundary test ideas, nothing submitted), `visual` (overflow, clipped text, covered or overlapping controls, layout shift), `run` (what a script run did, step by step: `run`, `after`), `review` (what failed and the person's marks; `ask`: the terminal's form; `report`: the bug reports); `mark` (the person's mark: bug, expected, question); `finding`, `action`, `path`, `details`, `report`, `session` |
 | 🔁 | `flow` | Record and replay without a model | `action`: `start`, `save`, `run`, `list`, `show`, `export`; `name` (`*` = all), `vars`, `dataset` (CSV), `mode` (`strict`), `workers` (1–8), `role` |
@@ -432,7 +434,7 @@ Every tool takes an optional `lane` ([parallel agents](#parallel-qa-agents)). **
 
 | Step kinds | |
 |---|---|
-| Actions | `goto` `back` `click` `dblclick` `rightclick` `hover` `swipe` `scroll` `fill` `type` `press` `select` `check` `uncheck` `wait` `cookies` `upload` `dialog` |
+| Actions | `goto` `back` `window` (acts in another open window, or closes one) `click` `dblclick` `rightclick` `hover` `swipe` `scroll` `drag` (between two points of a visual frame) `fill` `type` `press` `select` `check` `uncheck` `wait` `cookies` `upload` `dialog` |
 | Reading | `read` (what the page says at that point of the batch: its text, table rows, or a field's value; up to 24 a call) `pause` (stops the batch; `act {resume}` runs the rest) `ask` (a question for the person in the client's form; the answer is on the step's line, [details](docs/REFERENCE.md#asking-the-person-120)) |
 | Assertions | `expect_text` `expect_no_text` `expect_url` `expect_title` `expect_value` `expect_visible` `expect_hidden` `expect_enabled` `expect_disabled` `expect_count` `expect_request` (`"POST /api/orders"`, status `"2xx"`) `expect_no_errors` `expect_accessible` `expect_permission` (`"allowed"` / `"denied"`) |
 
@@ -548,7 +550,7 @@ While steps run, FastQA watches the browser and applies deterministic rules (no 
 | :---: | :--- | :--- |
 | 🌐 | **Network and page errors** | `NET-5XX`, `NET-4XX`, `NET-FAIL`, `JS-EXCEPTION`, `CONSOLE-ERROR` (first party only), `NET-UNPARSED` (a 200 the page could not read as JSON) |
 | 💬 | **What the person was told** | `SILENT-FAILURE` (a save failed and the page said nothing), `FALSE-SUCCESS` ("Saved!" although every save failed), `FALSE-FAILURE` (an error message although every call succeeded), `STUCK-LOADING` (a spinner outlives its calls) |
-| 🖱️ | **Clicks and submits** | `DUPLICATE-SUBMIT` (same body sent twice; idempotency keys respected), `KEYED-RETRY`, `DEAD-CLICK`, `DEAD-SUBMIT` (a filled form that was not sent, and nothing says why), `BROKEN-IMAGE` |
+| 🖱️ | **Clicks and submits** | `DUPLICATE-SUBMIT` (same body sent twice; idempotency keys respected), `KEYED-RETRY`, `DEAD-CLICK`, `DEAD-SUBMIT` (a filled form that was not sent, and nothing says why), `RAW-DOCUMENT` (a click or a form left the application for raw JSON, XML or text), `BROKEN-IMAGE` |
 | ⚙️ | **Optional, when configured** | `BUSINESS-ERROR` (e.g. HTTP 200 with `success: false`), `ENVELOPE-ERROR`, `CONTRACT-*` (OpenAPI or Swagger, JSON or YAML; body schemas need payload capture), `PERF-SLOW`, `PERF-CALLS`, `PERF-BASELINE`, `STATE-INVARIANT` |
 
 - **Honest attribution.** A request belongs to the action that started it, labelled `direct`, `inferred`, `ambiguous` or `unattributed`.
