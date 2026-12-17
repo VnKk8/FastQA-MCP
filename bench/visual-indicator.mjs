@@ -9,7 +9,7 @@ import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import { connect, suite } from './lib.mjs';
 import { startVisualApp, frameOf, AT } from './visual-pages.mjs';
-import { Indicator, LANDED_MS, OFF_MAX_MS } from '../dist/indicator.js';
+import { Indicator, GLIDE_MS, DRAG_GLIDE_MS, OFF_MAX_MS } from '../dist/indicator.js';
 
 const { has, check, done } = suite('visual-indicator');
 const app = await startVisualApp();
@@ -65,8 +65,8 @@ const clear = async (buf) => (await teal(buf, 'jpeg', 'edges')) < 300;
   // the parts of the layer that fade in, by the length of that fade, since the last time this was asked (read by the
   // browser's own protocol: the page cannot reach into the layer, and neither can this test)
   const cdp = await ctx.newCDPSession(p); await cdp.send('Animation.enable');
-  const fades = [];
-  cdp.on('Animation.animationStarted', (e) => { if (e.animation.name === 'in') fades.push(Math.round(e.animation.source.duration)); });
+  const fades = [], moves = [];
+  cdp.on('Animation.animationStarted', (e) => { if (e.animation.name === 'in') fades.push(Math.round(e.animation.source.duration)); else if (e.animation.type === 'WebAnimation') moves.push(Math.round(e.animation.source.duration)); });
   const comesIn = () => fades.splice(0).sort((a, b) => a - b).join();
   const cleanShot = await shot(); const clean = await teal(cleanShot, 'png'); const cleanAbout = await about();
   const cleanAria = await p.locator('body').ariaSnapshot();
@@ -121,19 +121,51 @@ const clear = async (buf) => (await teal(buf, 'jpeg', 'edges')) < 300;
   ind.show(p); await pause(250);
   check('…and back afterwards without fading in', (await layers()) === 1 && comesIn() === '', fades.join());
   await ind.off();
-  // the cursor goes after a few seconds, the glow stays for the stretch
-  ind.show(p, { x: 100, y: 100 }); await pause(400);
-  const spot = [70, 70, 60, 60];
-  const withCursor = await teal(await shot(), 'png', spot);
-  await pause(LANDED_MS + 300);
-  const later = await shot();
-  check('the cursor fades after a few seconds', (await teal(later, 'png', spot)) < withCursor - 300, `${withCursor} → ${await teal(later, 'png', spot)}`);
-  check('…and the glow stays', (await layers()) === 1 && ind.on === true && (await teal(later, 'png', [200, 0, 400, 6])) > 600);
-  // the stretch ends: it fades and is removed by itself
-  ind.end(); await pause(150);
-  check('when the stretch ends the layer fades: it is still there for a moment', (await layers()) === 1);
-  await pause(700);
-  check('…and is then removed by itself', (await layers()) === 0 && ind.on === false);
+  // the cursor stays where an action landed, through a capture, and glides to the place of the next action
+  {
+    const cur = new Indicator();
+    const A = { x: 600, y: 120 }, B = { x: 300, y: 400 }, C = { x: 650, y: 380 };
+    const around = (q) => [q.x - 30, q.y - 30, 60, 60];
+    cur.show(p); await pause(350);
+    const base = await shot();
+    const at = async (img, q) => (await teal(img, 'png', around(q))) - (await teal(base, 'png', around(q)));
+    moves.length = 0;
+    cur.show(p, A); await pause(900);
+    const onA = await shot();
+    check('the cursor stays where the action landed: it does not fade away', (await at(onA, A)) > 300 && (await layers()) === 1, String(await at(onA, A)));
+    check('…the first one of a stretch has nowhere to come from: it does not glide', !moves.includes(GLIDE_MS) && !moves.includes(DRAG_GLIDE_MS), moves.join());
+    await cur.hide(); check('…a capture takes it away with the glow', (await layers()) === 0);
+    cur.show(p); await pause(300);
+    check('…and it is back in its place afterwards', (await at(await shot(), A)) > 300);
+    moves.length = 0;
+    cur.show(p, B); await pause(150);
+    check('the next action: the cursor glides there from where it stood', moves.includes(GLIDE_MS), moves.join());
+    await pause(800);
+    const onB = await shot();
+    check('…arrives where that action landed and has left the place before', (await at(onB, B)) > 300 && (await at(onB, A)) <= 5, `${await at(onB, B)} / ${await at(onB, A)}`);
+    // a layer drawn again in the middle of a glide (a capture came at once) goes on with it
+    moves.length = 0;
+    cur.show(p, A); await pause(60); await cur.hide(); cur.show(p); await pause(150);
+    check('a capture in the middle of a glide: the glide goes on afterwards', moves.filter((d) => d === GLIDE_MS).length === 2, moves.join());
+    await pause(700);
+    check('…and ends where the action landed', (await at(await shot(), A)) > 300);
+    // a drag: through its start to its end
+    moves.length = 0;
+    cur.show(p, C, B); await pause(150);
+    check('a drag: the cursor goes through its start to its end', moves.includes(DRAG_GLIDE_MS), moves.join());
+    await pause(900);
+    const onC = await shot();
+    check('…and stands at its end', (await at(onC, C)) > 300 && (await at(onC, B)) <= 5 && (await at(onC, A)) <= 5, `${await at(onC, C)} / ${await at(onC, B)}`);
+    check('…with the glow around it all the while', (await layers()) === 1 && cur.on === true && (await teal(onC, 'png', [200, 0, 400, 6])) > 600);
+    // the stretch ends: it fades and is removed by itself
+    cur.end(); await pause(150);
+    check('when the stretch ends the layer fades: it is still there for a moment', (await layers()) === 1);
+    await pause(700);
+    check('…and is then removed by itself', (await layers()) === 0 && cur.on === false);
+    cur.show(p); await pause(350);
+    check('a new stretch starts without the cursor of the one before', (await at(await shot(), C)) <= 5, String(await at(await shot(), C)));
+    await cur.off();
+  }
   // nothing more is asked of the session: it does not stay for good
   const brief = new Indicator(300); brief.show(p); await pause(200);
   check('a layer of a session that is asked nothing more…', (await layers()) === 1);
@@ -154,7 +186,10 @@ const clear = async (buf) => (await teal(buf, 'jpeg', 'edges')) < 300;
   const during = await q.screenshot({ type: 'png', caret: 'initial' });
   check('a strict policy, Trusted Types and a page that broke attachShadow, createElement and CSSStyleSheet: drawn all the same', (await teal(during, 'png')) > (await teal(before, 'png')) + 8000 && (await teal(during, 'png', [370, 220, 60, 60])) > 300, `${await teal(before, 'png')} → ${await teal(during, 'png')}`);
   const tr = [800 - 14 - 124, 14, 124, 26], br = [800 - 14 - 124, 500 - 14 - 26, 124, 26];
-  check('…the label avoids the corner that holds a control and takes the next', (await count(during, 'png', tr)).dark === (await count(before, 'png', tr)).dark && (await count(during, 'png', br)).dark < (await count(before, 'png', br)).dark - 1000, `${JSON.stringify(await count(before, 'png', br))} → ${JSON.stringify(await count(during, 'png', br))}`);
+  // (the label is a light pill: where it stands the dark pixels of this dark page go. The corner with the control keeps
+  // its own, give or take the few at the edges of the button that the glow tints, which differ from one font renderer to another)
+  const trWas = (await count(before, 'png', tr)).dark, trNow = (await count(during, 'png', tr)).dark;
+  check('…the label avoids the corner that holds a control and takes the next', trNow > trWas * 0.6 && (await count(during, 'png', br)).dark < (await count(before, 'png', br)).dark - 1000, `top right ${trWas} → ${trNow} · bottom right ${JSON.stringify(await count(before, 'png', br))} → ${JSON.stringify(await count(during, 'png', br))}`);
   await ind2.off();
   check('what such a page can see of it: one element that came and went, nothing else', (await q.evaluate(() => window.seen.join())) === '+FASTQA-VISUAL,-FASTQA-VISUAL', await q.evaluate(() => window.seen.join()));
   check('…and it looks as before', Buffer.compare(await q.screenshot({ type: 'png', caret: 'initial' }), before) === 0);

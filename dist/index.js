@@ -360,8 +360,8 @@ function tool(fn, o = {}) {
 }
 /**
  * The headed indicator, set when a call has ended. The glow is steady through a stretch of visual work: it stays while
- * the session holds a frame that can be acted on, the cursor is added where an action of this call was sent by a
- * point, and a point that was refused leaves what is shown as it is. A call that ends with none of these ends the
+ * the session holds a frame that can be acted on, the cursor glides to where an action of this call was sent by a
+ * point and stays there, and a point that was refused leaves what is shown as it is. A call that ends with none of these ends the
  * stretch, and the glow fades. A session that never asked for a frame leaves here after three reads.
  */
 function indicate(session) {
@@ -380,7 +380,7 @@ function indicate(session) {
     const f = session.visual;
     const held = !!f && f.page === page && f.docGen === session.docGen && f.inputGen === session.inputGen && !expired(f);
     if (landed?.page === page)
-        ind.show(page, landed.at);
+        ind.show(page, landed.at, landed.via);
     else if (held) {
         if (!ind.shows(page))
             ind.show(page);

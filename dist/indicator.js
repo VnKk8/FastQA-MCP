@@ -1,6 +1,10 @@
-/** How long the glow stays when nothing more is asked of the session, and the cursor after an action landed. */
+/** How long the glow and the cursor stay when nothing more is asked of the session. */
 export const HOLD_MS = 60_000;
-export const LANDED_MS = 4_000;
+/** How long the cursor takes to the place of the next action, and through a drag (from its start to its end). */
+export const GLIDE_MS = 300;
+export const DRAG_GLIDE_MS = 520;
+/** The ring's pulse when the cursor has arrived. */
+const PULSE_MS = 360;
 /**
  * The longest a call waits for the layer to be taken away. A page that does not answer for that long (a script that
  * never ends) answers no step of the call either; the call goes on, what was asked of the page still stands and is
@@ -13,6 +17,10 @@ const WORLD = 'fastqa-visual';
 /**
  * Builds the layer. Runs in the page, in the indicator's own world. `at`: where the input went, in CSS pixels of the
  * view; `ttl`: when it fades by itself (the element is removed from outside, see Indicator).
+ */
+/**
+ * `prev`: where the cursor was, to glide from (`via`: through the start of a drag), over `dur` ms of which `elapsed`
+ * have passed (a layer drawn again in the middle of a glide goes on with it); `pop`: the cursor is new and fades in.
  */
 export function layerInPage(o) {
     const NS = 'http://www.w3.org/2000/svg';
@@ -36,17 +44,17 @@ export function layerInPage(o) {
     sheet.replaceSync(`
     :host { color-scheme: only light }
     * { box-sizing: border-box; pointer-events: none }
-    .glow { position: fixed; inset: 0; box-shadow: inset 0 0 70px 12px rgba(25,168,143,.27), inset 0 0 30px 3px rgba(25,168,143,.24), inset 0 0 9px 0 rgba(25,168,143,.24); ${life(quick ? 0 : 160)} }
+    .glow { position: fixed; inset: 0; box-shadow: inset 0 0 92px 16px rgba(25,168,143,.27), inset 0 0 40px 4px rgba(25,168,143,.24), inset 0 0 12px 0 rgba(25,168,143,.24); ${life(quick ? 0 : 160)} }
     .tag { position: fixed; white-space: nowrap; width: max-content; display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 11px 0 8px;
       font: 600 12px/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; letter-spacing: .01em; color: #17302c;
       background: rgba(255,255,255,.94); border-radius: 13px; box-shadow: 0 0 0 1px rgba(25,168,143,.28), 0 2px 10px rgba(0,60,52,.16); ${life(quick ? 0 : 160)} }
     .tag svg { flex: none }
-    .at { position: fixed; left: 0; top: 0; width: 0; height: 0; ${life(140, o.atTtl ?? o.ttl)} }
-    .halo { position: absolute; left: -26px; top: -26px; width: 52px; height: 52px; border-radius: 50%;
+    .at { position: fixed; left: 0; top: 0; width: 0; height: 0; ${life(o.pop ? 140 : 0)} }
+    .halo { position: absolute; left: -19px; top: -19px; width: 38px; height: 38px; border-radius: 50%;
       background: radial-gradient(circle, rgba(25,168,143,.30) 0, rgba(25,168,143,.20) 34%, rgba(25,168,143,.07) 58%, rgba(25,168,143,0) 72%) }
-    .ring { position: absolute; left: -15px; top: -15px; width: 30px; height: 30px; border-radius: 50%;
-      border: 1.25px solid rgba(25,168,143,.55); box-shadow: 0 0 0 .75px rgba(255,255,255,.55), inset 0 0 0 .75px rgba(255,255,255,.35) }
-    .arrow { position: absolute; left: -3px; top: -2.5px; overflow: visible; filter: drop-shadow(0 1.5px 2.5px rgba(0,50,44,.35)) }
+    .ring { position: absolute; left: -11px; top: -11px; width: 22px; height: 22px; border-radius: 50%;
+      border: 1px solid rgba(25,168,143,.55); box-shadow: 0 0 0 .75px rgba(255,255,255,.55), inset 0 0 0 .75px rgba(255,255,255,.35) }
+    .arrow { position: absolute; left: -2.2px; top: -1.8px; overflow: visible; filter: drop-shadow(0 1.5px 2.5px rgba(0,50,44,.35)) }
     @keyframes in { from { opacity: 0 } to { opacity: 1 } }
     @keyframes out { to { opacity: 0 } }
     @media (prefers-reduced-motion: reduce) { .glow, .tag, .at { animation: none } }
@@ -74,16 +82,33 @@ export function layerInPage(o) {
         tag.appendChild(document.createTextNode('FastQA · Visual'));
     }
     if (o.at) {
+        const T = (p) => `translate(${p.x}px, ${p.y}px)`;
         const at = box('at');
-        at.style.transform = `translate(${o.at.x}px, ${o.at.y}px)`;
+        at.style.transform = T(o.at);
         box('halo', at);
-        box('ring', at);
+        const ring = box('ring', at);
+        // the cursor comes from where it was (through the start of a drag), and the ring pulses once when it has arrived
+        const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const dur = o.prev ? o.dur ?? 300 : 0, past = o.elapsed ?? 0, pulse = o.pulse ?? 0;
+        if (o.prev && !still && past < dur) {
+            const move = at.animate(o.via ? [{ transform: T(o.prev) }, { transform: T(o.via), offset: 0.4 }, { transform: T(o.at) }] : [{ transform: T(o.prev) }, { transform: T(o.at) }], { duration: dur, easing: 'cubic-bezier(.3,.6,.25,1)', fill: 'both' });
+            if (past)
+                move.currentTime = past;
+        }
+        if (pulse && !still && past < dur + pulse) {
+            const beat = ring.animate([{ transform: 'scale(1)', opacity: 1 }, { transform: 'scale(1.75)', opacity: 0.3 }, { transform: 'scale(1)', opacity: 1 }], { duration: pulse, delay: dur, easing: 'ease-out' });
+            if (past)
+                beat.currentTime = past;
+        }
+        // drawn on 22×26 and shown at 16×19: a pointer the size of the system's, not larger
         const a = svg(22, 26);
         a.setAttribute('class', 'arrow');
+        a.setAttribute('width', '16');
+        a.setAttribute('height', '18.9');
         const lg = part(part(a, 'defs', {}), 'linearGradient', { id: 'f', x1: '0', y1: '0', x2: '0.9', y2: '1' });
         part(lg, 'stop', { offset: '0', 'stop-color': '#22BFA3' });
         part(lg, 'stop', { offset: '1', 'stop-color': '#00796D' });
-        // the tip of the arrow (3,2.5 of the drawing) is the point the input went to
+        // the tip of the arrow (3,2.5 of the drawing, 2.2,1.8 as shown) is the point the input went to
         part(a, 'path', { d: 'M3 2.5 L3 19.2 Q3 20.3 3.9 19.6 L7.6 16.4 L10.3 22.6 Q10.7 23.5 11.6 23.1 L13.2 22.4 Q14.1 22 13.7 21.1 L11 15 L15.9 14.7 Q17.1 14.6 16.2 13.8 L4.3 2 Q3 0.9 3 2.5 Z',
             fill: 'url(#f)', stroke: '#fff', 'stroke-width': '1.6', 'stroke-linejoin': 'round', 'paint-order': 'stroke' });
         part(a, 'path', { d: 'M4.3 4.6 L4.3 16.4', stroke: 'rgba(255,255,255,.38)', 'stroke-width': '1', 'stroke-linecap': 'round', fill: 'none' });
@@ -121,6 +146,10 @@ export class Indicator {
     resume = false;
     /** the stretch has ended and what is shown fades: a layer asked for now is drawn anew */
     fading = false;
+    /** where the cursor stands in this stretch: drawn again with every layer, and where the next one glides from */
+    last;
+    /** the glide that brought it there, so that a layer drawn again before it has ended goes on with it */
+    move;
     /** taking a layer away could not be confirmed: nothing more is drawn in this session */
     broken = false;
     page;
@@ -146,11 +175,12 @@ export class Indicator {
     /** A layer is in this page and stays: asking for the glow again would change nothing. */
     shows(page) { return this.on && this.page === page && !this.fading; }
     /**
-     * Draws the layer: the glow and the label, and with `at` the cursor where an action landed (the cursor fades after
-     * LANDED_MS, the glow stays). A layer that is there is replaced without a gap. Never awaited by the call that asks
-     * for it and never an error of that call. Call it only when the call has ended.
+     * Draws the layer: the glow and the label, and the cursor. With `at`, an action landed there: the cursor glides to
+     * it from where it stood (`via`: through the start of a drag) and its ring pulses once; without, the cursor stands
+     * where the last action of the stretch landed. A layer that is there is replaced without a gap. Never awaited by
+     * the call that asks for it and never an error of that call. Call it only when the call has ended.
      */
-    show(page, at) {
+    show(page, at, via) {
         if (this.broken || page.isClosed())
             return;
         if (this.on && this.page !== page)
@@ -162,6 +192,13 @@ export class Indicator {
         this.fading = false;
         this.resume = false;
         const ttl = this.hold;
+        const stood = this.last?.page === page ? this.last.at : undefined;
+        if (at) {
+            const prev = stood ?? via;
+            this.move = { prev, via: stood ? via : undefined, t0: Date.now(), dur: !prev ? 0 : stood && via ? DRAG_GLIDE_MS : GLIDE_MS };
+            this.last = { page, at };
+        }
+        const cursor = at ?? stood;
         const gone = this.gone;
         this.work = Promise.all([this.work, gone]).then(async () => {
             if (!this.on || this.page !== page)
@@ -173,11 +210,21 @@ export class Indicator {
             const { executionContextId } = await s.send('Page.createIsolatedWorld', { frameId: frameTree.frame.id, worldName: WORLD });
             this.ctx = executionContextId;
             this.drawn = true; // from here on a layer may be in the page: off() asks
-            await s.send('Runtime.evaluate', { expression: `(${layerInPage})(${JSON.stringify({ ttl, ...(at ? { at, atTtl: LANDED_MS } : {}), ...(instant ? { instant } : {}) })})`, contextId: executionContextId, returnByValue: true });
+            await s.send('Runtime.evaluate', { expression: `(${layerInPage})(${JSON.stringify({ ttl, ...this.cursorPart(cursor, !!at), ...(instant ? { instant } : {}) })})`, contextId: executionContextId, returnByValue: true });
         }).catch(() => { });
         // cleanup only: after it has faded nothing of it stays in the document, also when no call comes
-        this.timer = setTimeout(() => { this.busy = true; void this.off().finally(() => { this.busy = false; }); }, ttl + FADE_MS + 140);
+        this.timer = setTimeout(() => { this.last = undefined; this.move = undefined; this.busy = true; void this.off().finally(() => { this.busy = false; }); }, ttl + FADE_MS + 140);
         this.timer.unref?.();
+    }
+    /** What the page is told of the cursor: its place, and of a glide that has not ended where it came from and how far it is. */
+    cursorPart(cursor, landedNow) {
+        if (!cursor)
+            return {};
+        const m = this.move;
+        const elapsed = m ? Date.now() - m.t0 : 0;
+        if (!m || elapsed >= m.dur + PULSE_MS)
+            return { at: cursor };
+        return { at: cursor, ...(m.prev ? { prev: m.prev, dur: m.dur } : {}), ...(m.via ? { via: m.via } : {}), pulse: PULSE_MS, ...(landedNow ? {} : { elapsed }), ...(landedNow && !m.prev ? { pop: true } : {}) };
     }
     /**
      * The stretch of visual work has ended: what is shown fades and is then removed. Not awaited; a capture or a new
@@ -185,6 +232,8 @@ export class Indicator {
      */
     end() {
         this.resume = false;
+        this.last = undefined;
+        this.move = undefined;
         if (!this.on || this.fading)
             return;
         this.fading = true;

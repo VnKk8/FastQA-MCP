@@ -543,7 +543,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
       visual.sent = 'yes';
       visual.ms!.dispatch = Math.round(performance.now() - tDispatch);
       // shown to a person who watches the window, once this call has ended (index.ts)
-      if (session.watched) session.indicator.landed = { page, at: a.to ?? a.at };
+      if (session.watched) session.indicator.landed = { page, at: a.to ?? a.at, ...(a.to ? { via: a.at } : {}) };
       note = doneNote(s, a);
     } else switch (s.do) {
       case 'goto': {
