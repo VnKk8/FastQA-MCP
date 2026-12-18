@@ -14,7 +14,7 @@ import { heldInPage, type Held } from './kept.js';
 import { pageLeads } from './leads.js';
 import { buildChain, chainCode, parseChainTarget } from './chain.js';
 import { pwFirstLine } from './pw-message.js';
-import { aim, sendInput, doneNote, hitWords, VisualRefusal } from './visual-frame.js';
+import { aim, confirm, sendInput, doneNote, hitWords, releaseHeld, VisualRefusal } from './visual-frame.js';
 import type { ActionRecord } from './observation/types.js';
 
 /** How long an upload step waits for the file picker once its click on an element that is not a file input has landed. */
@@ -515,6 +515,9 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
       const meant = s.do === 'click' ? (/right/i.test(given) ? 'a right-click is the step "rightclick"' : /double|dbl/i.test(given) ? 'a double-click is the step "dblclick"' : '') : '';
       throw new Error(`"${s.do}" takes no value${meant ? `: ${meant}` : ''}; nothing was done`);
     }
+    // a page whose mouse button may still be held (an input by a point that could not be ended) gets no input before
+    // the button is released: costs nothing where that never happened
+    if (!/^(expect_|read$)/.test(s.do)) await releaseHeld(page);
     if (s.point !== undefined || s.to !== undefined || s.do === 'drag') {
       // Aimed by a point of a visual frame (visual-frame.ts). Never recorded: a replay has no image and no one to look
       // at it. Every check runs here, at the moment of the input and inside the action the batch began, so what the
@@ -523,7 +526,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
       if (o.replay) throw new Error('a step aimed by a point is not replayed: it was aimed by an image a model looked at; nothing was done');
       session.indicator.aimed = true;
       const tAim = performance.now();
-      const a = await aim(session, s);
+      let a = await aim(session, s);
       const tSend = performance.now();
       visual = { frame: a.frame.id, x: s.point!.x, y: s.point!.y, ...(s.to ? { to: { x: s.to.x, y: s.to.y } } : {}), hit: hitWords(a.hit), sent: 'no',
         ms: { capture: a.frame.captureMs, held: Math.round(tAim - a.frame.at), validate: Math.round(tSend - tAim) } };
@@ -535,6 +538,8 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
         await h?.dispose().catch(() => {});
         submitted = before?.form;
         if (before?.selected) facts.push('it was already selected before the click');
+        // the page was read after the point was checked: the checks once more, at the moment of the input
+        a = await confirm(session, s, a);
       }
       visual.sent = 'uncertain';
       session.omissions.visual++;

@@ -1060,7 +1060,7 @@ async function scriptText(session, lane, s, plan_item, call) {
     if (call?.reg.checked.length)
         callChecks.set(session, [...seen.values()].map((r) => ({ id: r.id, at: -1, ok: r.ok, runs: r.runs, fails: r.fails, again: AGAIN.test(call.reg.marks?.checks.get(r.id)?.step.do ?? '') })));
     if (call?.reg.checked.some((r) => !r.ok)) {
-        const v = session.page?.viewportSize();
+        const v = await session.viewSize();
         if (v && call.reg.marks)
             call.reg.marks.viewport = `${v.width}×${v.height}`;
     }
@@ -1396,7 +1396,7 @@ server.registerTool('act', {
             shown.push(marks.runLine(r));
         }
         if (checked.some((r) => !r.ok)) {
-            const v = session.page.viewportSize();
+            const v = await session.viewSize();
             if (v)
                 marks.viewport = `${v.width}×${v.height}`;
         }
@@ -1695,6 +1695,42 @@ async function scaleDown(session, buf, maxPixels) {
         }
     }
 }
+/** A JPEG made smaller, to a width and a height, in a blank page of a context of its own (as scaleDown): undefined when that cannot be done. */
+async function resizeTo(session, buf, width, height) {
+    if (!session.browser)
+        return undefined;
+    let ctx;
+    try {
+        ctx = await computeContext(session.browser, session.signal);
+        const page = await ctx.newPage();
+        const out = await page.evaluate(async ({ b64, w, h }) => {
+            const raw = atob(b64);
+            const bytes = new Uint8Array(raw.length);
+            for (let i = 0; i < raw.length; i++)
+                bytes[i] = raw.charCodeAt(i);
+            const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
+            const c = new OffscreenCanvas(w, h);
+            const g = c.getContext('2d');
+            g.imageSmoothingQuality = 'high';
+            g.drawImage(bmp, 0, 0, w, h);
+            const small = new Uint8Array(await (await c.convertToBlob({ type: 'image/jpeg', quality: 0.75 })).arrayBuffer());
+            let bin = '';
+            for (let i = 0; i < small.length; i += 0x8000)
+                bin += String.fromCharCode(...small.subarray(i, i + 0x8000));
+            return btoa(bin);
+        }, { b64: buf.toString('base64'), w: width, h: height });
+        return out ? Buffer.from(out, 'base64') : undefined;
+    }
+    catch {
+        return undefined;
+    }
+    finally {
+        if (ctx) {
+            await within(ctx.close().catch(() => { }), 3000);
+            releaseCompute(ctx);
+        }
+    }
+}
 server.registerTool('screenshot', {
     title: 'Screenshot',
     // not read-only: with artifacts.screenshots (the default) the image is also written into .fastqa/artifacts, and the
@@ -1714,9 +1750,10 @@ server.registerTool('screenshot', {
     if (visual && (target || full_page))
         return text(session, 'visual: true is the screen as it is: not with target or full_page (a point of a part or of the whole page is not a place on the screen). Nothing was captured.');
     if (visual) {
-        // one image and the frame its pixels are coordinates of (visual-frame.ts): never scaled, so a pixel is a place
+        // one image and the frame its pixels are coordinates of (visual-frame.ts): a view that fits is not scaled, a larger
+        // one is made smaller by known sizes, so a pixel is a place in both
         endFrame(session, 'a newer frame was asked for');
-        const got = await captureFrame(session, await session.screenshotMask());
+        const got = await captureFrame(session, await session.screenshotMask({ every: true }), (image, w, h) => resizeTo(session, image, w, h));
         if ('refused' in got)
             return text(session, got.refused);
         session.visual = got.frame;
