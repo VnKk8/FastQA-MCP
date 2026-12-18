@@ -36,7 +36,7 @@ const pause = (ms) => new Promise((r) => setTimeout(r, ms));
   await s.call('open', { url: `${app.base}/secret` });
   await events();
   const f = await frame();
-  has('a frame says what it covers, as any screenshot does', f.text, '1 filled password field', '1 element from privacy.maskSelectors', "FastQA's, not part of the page");
+  has('a frame says what it covers, as any screenshot does', f.text, '1 password field', '1 element from privacy.maskSelectors', "FastQA's, not part of the page");
   check('the filled password field is a grey box in the image', (await grey(f.image, { x: 110, y: 105, w: 220, h: 20 })) > 0.95);
   check('the element of privacy.maskSelectors is a grey box in the image', (await grey(f.image, { x: 110, y: 155, w: 220, h: 20 })) > 0.95);
   check('a password field inside an embedded document is covered too', (await grey(f.image, { x: 100, y: 260, w: 300, h: 120 })) > 0.02, String(await grey(f.image, { x: 100, y: 260, w: 300, h: 120 })));
