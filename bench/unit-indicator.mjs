@@ -24,6 +24,10 @@ const rig = ({ clear = () => 0, sweep = () => 0, world = async () => {} } = {}) 
   return r;
 };
 const tick = (ms = 20) => new Promise((ok) => setTimeout(ok, ms));
+// The indicator's own timers never hold a process open (the server's connection does that). Here nothing else does,
+// and a wait on one of them alone would end the test run early on some Node versions: one timer of the file's own.
+const alive = setInterval(() => {}, 1000);
+test.after(() => clearInterval(alive));
 
 test('I01 a layer that is shown is taken away and confirmed before a capture', async () => {
   const r = rig(); const ind = new Indicator();
