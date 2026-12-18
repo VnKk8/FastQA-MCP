@@ -199,7 +199,7 @@ const clear = async (buf) => (await teal(buf, 'jpeg', 'edges')) < 300;
   // a browser that gives no connection: no indicator and no error
   const nolink = { isClosed: () => false, context: () => ({ newCDPSession: async () => { throw new Error('not chromium'); } }) };
   const ind = new Indicator(); ind.show(nolink);
-  check('a browser without such a connection: no indicator and no error', (await ind.off()) === undefined && ind.broken === false);
+  check('a browser without such a connection: no indicator and no error', (await ind.off()) === true && ind.broken === false && (await ind.clear(nolink)) === true);
   // taking it away cannot be confirmed: nothing more is drawn
   const calls = [];
   const stuck = { isClosed: () => false, evaluate: async () => { throw new Error('no answer'); }, context: () => ({ newCDPSession: async () => ({

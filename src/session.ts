@@ -57,7 +57,7 @@ export interface Identity {
 }
 
 /** Containers that hold one record each: a table row, a list item, an article, a card. */
-const ROWS = 'tr,[role=row],li,[role=listitem],article,[role=article],[class*=card],[class*=Card]';
+export const ROWS = 'tr,[role=row],li,[role=listitem],article,[role=article],[class*=card],[class*=Card]';
 /** Containers a text-based `within` can mean: a table row, a list item, a card, a section, a form, a dialog. */
 export const CONTAINERS = 'tr,[role=row],li,[role=listitem],article,[role=article],section,fieldset,form,[role=region],[role=group],dialog,[role=dialog],[class*=card],[class*=Card]';
 
@@ -168,6 +168,35 @@ export function warnLegacyTls() {
   console.error('fastqa: invalid HTTPS certificates are accepted (0.3 default). Add .fastqa/config.json to be secure by default, or set FASTQA_IGNORE_HTTPS_ERRORS.');
 }
 export const DEFAULT_TIMEOUT = Number(env.FASTQA_TIMEOUT_MS || 5000);
+
+/** The page size of a session that asks for none, and of one that asks for a maximized window where there is no window. */
+export const DEFAULT_VIEWPORT = { width: 1280, height: 800 };
+/**
+ * FASTQA_VIEWPORT: a size ("1280x800") or "maximized". A size is the size of the page, whatever the window. "maximized"
+ * is for a person who watches: a headed window that fastqa started is maximized and the page takes the size of the
+ * window, as in a browser a person opens. Where there is no such window (a headless browser, an attached one, a device
+ * profile) the session keeps the size it always had.
+ */
+export function viewportOf(raw: string | undefined): { maximized: true } | { width: number; height: number } {
+  const v = (raw ?? '').trim();
+  if (!v) return { ...DEFAULT_VIEWPORT };
+  if (/^(max|maximi[sz]ed?)$/i.test(v)) return { maximized: true };
+  const m = /^(\d{1,5})\s*[x×]\s*(\d{1,5})$/i.exec(v);
+  const size = m ? { width: Number(m[1]), height: Number(m[2]) } : undefined;
+  if (!size || !size.width || !size.height) throw new Error(`FASTQA_VIEWPORT is ${JSON.stringify(v)}: give a size as WIDTHxHEIGHT (1280x800 is the default) or "maximized" for a headed window that fills the screen`);
+  return size;
+}
+let saidNoWindow = false;
+/** Maximizes the window of a page through the browser's own protocol. A window that cannot be (no window manager) keeps its size. */
+async function maximizeWindow(page: Page): Promise<boolean> {
+  let s: Awaited<ReturnType<BrowserContext['newCDPSession']>> | undefined;
+  try {
+    s = await page.context().newCDPSession(page);
+    const { windowId } = await s.send('Browser.getWindowForTarget');
+    await s.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'maximized' } });
+    return true;
+  } catch { return false; } finally { await s?.detach().catch(() => {}); }
+}
 /** Bytes of whole text a full snapshot asked for gives, over the page and its frames together (see snapshotInPage). */
 const WHOLE_BYTES = 8000;
 /** A page listing folds the lines shown before only when there are at least this many: a smaller saving is not worth a fold line. */
@@ -319,6 +348,14 @@ export class Session {
   /** what a person who watches a headed window is shown of visual targeting (indicator.ts); never drawn otherwise */
   readonly indicator = new Indicator();
   /** A window a person can watch: a headed browser fastqa started itself (not a headless one, not one it attached to). */
+  /** The context has no size of its own: its window was maximized and the page follows the window (FASTQA_VIEWPORT=maximized). */
+  maximized = false;
+  /** The size of the page: the one the context was given, or the window's when the page follows it. */
+  async viewSize(): Promise<{ width: number; height: number } | undefined> {
+    const page = this.page;
+    if (!page || page.isClosed()) return undefined;
+    return page.viewportSize() ?? await page.evaluate(() => ({ width: innerWidth, height: innerHeight })).catch(() => undefined);
+  }
   get watched(): boolean { return !HEADLESS && !!this.browser && browserKind(this.browser) !== 'cdp' && !knownHeadless(this.browser); }
   held?: {
     id: string; rest: Step[]; planItem?: number; scope?: string; strict?: boolean; keepGoing?: boolean;
@@ -443,13 +480,17 @@ export class Session {
     }
     if (!this.browser) this.browser = await launch(await wantsFull(this.device));
     if (!this.context) {
-      const [w, h] = (env.FASTQA_VIEWPORT || '1280x800').split('x').map(Number);
+      const view = viewportOf(env.FASTQA_VIEWPORT);
       const tls = { ignoreHTTPSErrors: this.cfg.browser.ignoreHTTPSErrors };
       const reuse = !!this.browser.contexts()[0] && !!env.FASTQA_CDP_URL;
       const profile = !reuse && this.device ? deviceProfile((await playwright()).devices, this.device) : undefined;
+      // a window a person watches, with no device to show: the window is maximized and the page takes its size
+      const maximized = 'maximized' in view && !reuse && !profile && this.watched;
+      if ('maximized' in view && !maximized && !profile && !reuse && !saidNoWindow) { saidNoWindow = true; console.error(`fastqa: FASTQA_VIEWPORT=maximized is for a headed window (FASTQA_HEADED=true): this session has none and its page is ${DEFAULT_VIEWPORT.width}×${DEFAULT_VIEWPORT.height}`); }
       this.context = reuse
         ? this.browser.contexts()[0]
-        : await this.browser.newContext({ ...(profile ?? { viewport: { width: w, height: h } }), ...tls, ...(this.motion ? { reducedMotion: this.motion } : {}) });
+        : await this.browser.newContext({ ...(profile ?? { viewport: maximized ? null : 'maximized' in view ? DEFAULT_VIEWPORT : view }), ...tls, ...(this.motion ? { reducedMotion: this.motion } : {}) });
+      this.maximized = maximized;
       this.touch = !reuse && !!profile?.hasTouch;
       this.context.setDefaultTimeout(DEFAULT_TIMEOUT);
       // what a clean QA line covers is said once per session: a fresh context or another device does not say it again
@@ -470,7 +511,10 @@ export class Session {
       await this.context.addInitScript(probeInit).catch(() => {});
     }
     if (!this.page || this.page.isClosed()) {
-      this.page = this.context.pages()[0] ?? (await this.context.newPage());
+      const open = this.context.pages()[0];
+      this.page = open ?? (await this.context.newPage());
+      // before the page loads anything, so it is laid out once, at the size it keeps
+      if (!open && this.maximized) await maximizeWindow(this.page);
       this.attachPage(this.page);
       await this.page.evaluate(probeInit).catch(() => {}); // a page that was open before (attached over CDP)
     }
@@ -1014,11 +1058,12 @@ export class Session {
         into.push({ line: `${'  '.repeat(fr.chain.length - 1)}frame ${JSON.stringify(fr.label)} [${fr.chain[fr.chain.length - 1]}]`, ...t });
         for (const it of r.items) into.push({ ...it, line: indent + it.line, frame: fr.chain, ...t });
       };
+      const view = screen ? await this.viewSize() : undefined;
       for (const fr of await this.listFrames({ box: !!screen })) {
         // the screen's listing: a frame on the screen, while there is room; one outside it is counted
         let mine = -1; let onScreen = false;
         if (screen) {
-          onScreen = this.boxOnScreen(fr.box);
+          onScreen = this.boxOnScreen(fr.box, view);
           if (onScreen) mine = cap - screen.items.length - 1;
           else screen.frames++;
         }
@@ -1108,8 +1153,7 @@ export class Session {
   }
 
   /** Whether a frame's element lies on the screen, at least in part (its box as listFrames read it). */
-  private boxOnScreen(b?: FrameBox | null): boolean {
-    const v = this.page?.viewportSize();
+  private boxOnScreen(b: FrameBox | null | undefined, v: { width: number; height: number } | undefined): boolean {
     return !!b && !!v && b.x + b.width > 0 && b.y + b.height > 0 && b.x < v.width && b.y < v.height;
   }
 
@@ -2212,16 +2256,20 @@ export class Session {
    * has nothing to hide and stays as the page draws it. `note` says whose the boxes are, so a reader never takes one for
    * the page's own rendering (empty when nothing is covered). A screenshot can still show other secrets.
    */
-  async screenshotMask(): Promise<{ mask: Locator[]; maskColor: string; note: string }> {
+  async screenshotMask(o: { every?: boolean } = {}): Promise<{ mask: Locator[]; maskColor: string; note: string; layer: 'absent' | 'unknown' }> {
     const page = this.page;
-    if (!page) return { mask: [], maskColor: MASK_COLOR, note: '' };
+    if (!page) return { mask: [], maskColor: MASK_COLOR, note: '', layer: 'absent' };
     // every capture asks here first: what the headed indicator shows is gone before any image is taken, and is back
     // when the call has ended (index.ts indicate)
-    if (this.indicator.on || this.indicator.busy) await this.indicator.hide();
+    // (a session that never drew one answers at once). Not confirmed: the image is not called free of it
+    const layer = (await this.indicator.clear(page)) ? 'absent' as const : 'unknown' as const;
+    const own = layer === 'unknown' ? "FastQA's own indicator of visual targeting (a teal glow at the edges, a cursor, a small label) could not be confirmed gone before this capture and may be in the image: it is not part of the page" : '';
     const shown = (l: Locator) => l.evaluateAll((els) => els.filter((e) => e.getClientRects().length).length).catch(() => 0);
     const pw = page.locator('input[type=password]');
     // only the positions leave the page, never a value; when the page cannot be asked, every password field is covered
-    const filled = await pw.evaluateAll((els) => els.flatMap((e, i) => ((e as HTMLInputElement).value && e.getClientRects().length ? [i] : []))).catch(() => undefined);
+    // `every` (a visual frame): every password field, found at the moment of the capture and not by a place in a list
+    // that was read before it, so one that appears or is filled in between is covered as well
+    const filled = o.every ? undefined : await pw.evaluateAll((els) => els.flatMap((e, i) => ((e as HTMLInputElement).value && e.getClientRects().length ? [i] : []))).catch(() => undefined);
     const custom = (this.cfg?.privacy.maskSelectors ?? []).map((s) => page.locator(s));
     const customShown = (await Promise.all(custom.map(shown))).reduce((a, b) => a + b, 0);
     const pwCount = filled ? filled.length : await shown(pw);
@@ -2232,7 +2280,8 @@ export class Session {
     const n = pwCount + customShown;
     return {
       mask: [...(filled ? filled.map((i) => pw.nth(i)) : [pw]), ...custom], maskColor: MASK_COLOR,
-      note: n ? `privacy: ${parts.join(' and ')} ${n === 1 ? 'is covered by a grey box' : 'are covered by grey boxes'} in screenshots; ${n === 1 ? 'the box is' : 'the boxes are'} FastQA's, not part of the page` : '',
+      note: [n ? `privacy: ${parts.join(' and ')} ${n === 1 ? 'is covered by a grey box' : 'are covered by grey boxes'} in screenshots; ${n === 1 ? 'the box is' : 'the boxes are'} FastQA's, not part of the page` : '', own].filter(Boolean).join('\n'),
+      layer,
     };
   }
 

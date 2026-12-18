@@ -264,7 +264,7 @@ They take the same `fastqa` entry as Claude Code's `.mcp.json` above, in their o
 - **A public site stays on a bot check page, or its video does not play:** run the session in your installed Chrome with `"FASTQA_CHROME": "chrome"`. See [Which browser](#which-browser).
 - **The first start is slow:** the package downloads once; give the client a longer start timeout (see above), or install it in the project (`npm i -D fastqa-mcp`) and start `node node_modules/fastqa-mcp/dist/index.js`.
 - **The agent ignores the QA habits:** some clients do not show MCP server instructions to the model; paste the [agent guide](#a-qa-engineer-that-speaks-your-language) into `CLAUDE.md` or `AGENTS.md`.
-- **Visible browser:** `FASTQA_HEADED=true`. FastQA never uses your signed-in browser profile unless you attach one with `FASTQA_CDP_URL`.
+- **Visible browser:** `FASTQA_HEADED=true`; add `FASTQA_VIEWPORT=maximized` for a window that fills the screen. FastQA never uses your signed-in browser profile unless you attach one with `FASTQA_CDP_URL`.
 
 </details>
 
@@ -469,7 +469,7 @@ Environment variables in the client's `env` / `environment` block. All optional.
 | `FASTQA_HEADED` | `false` | `true` shows the browser window. |
 | `FASTQA_QUALITY` | `observe` | `observe` reports findings and never fails a step because of them; `strict` fails a run on findings at `failOnSeverity` (default `high`); `discovery` also maps pages and API calls; `debug` allows payload capture (needs the config file); `off` removes the `QA:` line. |
 | `FASTQA_TIMEOUT_MS` | `5000` | How long a step waits for its element or text. |
-| `FASTQA_VIEWPORT` | `1280x800` | Browser window size. |
+| `FASTQA_VIEWPORT` | `1280x800` | The size of the page, or `maximized`: with `FASTQA_HEADED=true` the window fills the screen and the page takes its size. |
 | `FASTQA_COOKIES` | `keep` | `accept` or `reject` answers the cookie banner on every `open`. |
 | `FASTQA_MAX_LINES` | `250` | Most snapshot lines per result. |
 | `FASTQA_AUTO_LINES` | `100` | `open` and `act` list a page of more lines than this by what is on the screen. `off` lists up to `FASTQA_MAX_LINES`. |

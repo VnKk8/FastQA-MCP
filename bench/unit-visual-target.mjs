@@ -132,50 +132,138 @@ test('the run view: a step aimed by a point is told as that, and its words are n
 });
 
 // ---- the input itself (sendInput), with a page that records what its mouse was told
-import { sendInput } from '../dist/visual-frame.js';
-const rig = ({ failOn, abortOn } = {}) => {
-  const calls = []; const ctl = new AbortController();
-  const did = (name) => async (...a) => { calls.push(name); if (abortOn === name) ctl.abort(); if (failOn === name) throw new Error(`${name} failed`); return a; };
-  const page = { mouse: { move: did('move'), down: did('down'), up: did('up'), click: did('click'), dblclick: did('dblclick'), wheel: did('wheel') } };
-  const frame = { id: 'V-0123abcd', page, geom: G };
-  const session = { signal: ctl.signal, visual: frame, visualGone: undefined };
-  return { calls, session, aim: { frame, at: { x: 10, y: 20 }, to: { x: 30, y: 40 }, hit: { kind: 'canvas' } } };
+import { sendInput, releaseHeld, mayBeHeld, crosses, frameScale } from '../dist/visual-frame.js';
+// failOn / abortOn: the name of a mouse call, or [name, n] for its n-th call; hang: a call that never answers
+const rig = ({ failOn, abortOn, hang } = {}) => {
+  const calls = []; const args = []; const ctl = new AbortController(); const seen = {};
+  const is = (rule, name) => !!rule && (Array.isArray(rule) ? rule[0] === name && rule[1] === seen[name] : rule === name);
+  const did = (name) => async (...a) => {
+    calls.push(name); args.push(a); seen[name] = (seen[name] ?? 0) + 1;
+    if (is(abortOn, name)) ctl.abort();
+    if (is(hang, name)) await new Promise(() => {});
+    if (is(failOn, name)) throw new Error(`${name} failed`);
+    return a;
+  };
+  const page = { isClosed: () => false, mouse: { move: did('move'), down: did('down'), up: did('up'), click: did('click'), dblclick: did('dblclick'), wheel: did('wheel') } };
+  const frame = { id: 'V-0123abcd', page, geom: G, docGen: 3, inputGen: 7, at: performance.now(), kx: 1, ky: 1, width: 1280, height: 800 };
+  const session = { signal: ctl.signal, visual: frame, visualGone: undefined, page, docGen: 3, inputGen: 7 };
+  return { calls, args, ctl, page, session, aim: { frame, at: { x: 10, y: 20 }, to: { x: 90, y: 100 }, hit: { kind: 'canvas' } } };
 };
-const DRAG = { do: 'drag', point: P, to: { x: 30, y: 40 } };
+const DRAG = { do: 'drag', point: P, to: { x: 90, y: 100 } };
+const CLICK = { do: 'click', point: P };
+const may = (re) => (e) => e instanceof VisualRefusal && e.code === 'input_may_have_run' && e.sent === true && (!re || re.test(e.message));
 
-test('sendInput: a frame is used up before the first event leaves', async () => {
+test('sendInput: a frame is used up before the first event leaves; a click is one move, one press, one release', async () => {
   const r = rig();
-  await sendInput(r.session, { do: 'click', point: P }, r.aim);
-  assert.deepEqual(r.calls, ['click']);
+  await sendInput(r.session, CLICK, r.aim);
+  assert.deepEqual(r.calls, ['move', 'down', 'up']);
+  assert.deepEqual(r.args[0], [10, 20]);
+  assert.deepEqual(r.args[1], [{ button: 'left', clickCount: 1 }]);
   assert.equal(r.session.visual, undefined);
   assert.match(r.session.visualGone.why, /used by an action/);
 });
-test('sendInput: a drag is move, press, move, release, in that order and once each', async () => {
+test('sendInput: a double click is two presses with their counts, a right click the right button, a hover a move alone', async () => {
+  let r = rig(); await sendInput(r.session, { do: 'dblclick', point: P }, r.aim);
+  assert.deepEqual(r.calls, ['move', 'down', 'up', 'down', 'up']);
+  assert.deepEqual([r.args[1][0].clickCount, r.args[3][0].clickCount], [1, 2]);
+  r = rig(); await sendInput(r.session, { do: 'rightclick', point: P }, r.aim);
+  assert.deepEqual(r.calls, ['move', 'down', 'up']); assert.equal(r.args[1][0].button, 'right');
+  r = rig(); await sendInput(r.session, { do: 'hover', point: P }, r.aim);
+  assert.deepEqual(r.calls, ['move']);
+});
+test('sendInput: a drag is a move, a press, eight moves along a straight line to its end, and one release', async () => {
   const r = rig();
   await sendInput(r.session, DRAG, r.aim);
-  assert.deepEqual(r.calls, ['move', 'down', 'move', 'up']);
+  assert.deepEqual(r.calls, ['move', 'down', ...Array(8).fill('move'), 'up']);
+  assert.deepEqual(r.args[2], [20, 30]); // the first of eight equal parts of (10,20) → (90,100)
+  assert.deepEqual(r.args[9], [90, 100]);
 });
-test('sendInput: a failure after the button went down still releases it, and is reported as input that may have run', async () => {
-  const r = rig({ failOn: 'move' }); // the first move fails: nothing was pressed
-  await assert.rejects(sendInput(r.session, DRAG, r.aim), (e) => e instanceof VisualRefusal && e.code === 'input_may_have_run' && e.sent === true);
+test('C01 a call cancelled before the input: nothing is sent, and the frame is not used up', async () => {
+  const r = rig(); r.ctl.abort();
+  await assert.rejects(sendInput(r.session, CLICK, r.aim), (e) => e.code === 'cancelled_before_input' && e.sent === false);
+  assert.deepEqual(r.calls, []);
+  assert.notEqual(r.session.visual, undefined);
+});
+test('C03 a cancel after the pointer moved: nothing is pressed, and it is not called "nothing sent"', async () => {
+  for (const step of [CLICK, DRAG, { do: 'scroll', point: P, value: 'down 100' }]) {
+    const r = rig({ abortOn: 'move' });
+    await assert.rejects(sendInput(r.session, step, r.aim), may(/cancelled after the pointer moved to 10,20 and before anything was pressed: the page may show what it shows under a pointer/));
+    assert.deepEqual(r.calls, ['move'], step.do);
+  }
+});
+test('a first move that fails: nothing was pressed and nothing is released', async () => {
+  const r = rig({ failOn: 'move' });
+  await assert.rejects(sendInput(r.session, DRAG, r.aim), may(/nothing was pressed/));
   assert.deepEqual(r.calls, ['move']);
-  let n = 0; const r2 = rig();
-  r2.aim.frame.page.mouse.move = async () => { r2.calls.push('move'); if (++n === 2) throw new Error('page crashed'); };
-  await assert.rejects(sendInput(r2.session, DRAG, r2.aim), (e) => e.code === 'input_may_have_run' && e.sent === true && /not sent again/.test(e.message));
-  assert.deepEqual(r2.calls, ['move', 'down', 'move', 'up']);
+  assert.equal(mayBeHeld(r.page), false);
 });
-test('sendInput: a cancel before the button goes down presses nothing; one while it is held releases it and moves no further', async () => {
-  const early = rig({ abortOn: 'move' });
-  await assert.rejects(sendInput(early.session, DRAG, early.aim), (e) => e.code === 'cancelled_before_input' && e.sent === false);
-  assert.deepEqual(early.calls, ['move']);
+test('C04 a press the browser did not confirm: it is released once, never pressed again', async () => {
+  for (const step of [CLICK, DRAG]) {
+    const r = rig({ failOn: 'down' });
+    await assert.rejects(sendInput(r.session, step, r.aim), may(/may have reached the page before it failed \(down failed\): not sent again/));
+    assert.deepEqual(r.calls, ['move', 'down', 'up'], step.do);
+    assert.equal(mayBeHeld(r.page), false);
+  }
+});
+test('C05 a cancel while the button is held: the drag stops where it is and the button is released there', async () => {
   const held = rig({ abortOn: 'down' });
-  await assert.rejects(sendInput(held.session, DRAG, held.aim), (e) => e.code === 'input_may_have_run' && e.sent === true);
+  await assert.rejects(sendInput(held.session, DRAG, held.aim), may(/cancelled while the button was held: the drag stopped where it was and the button was released there/));
   assert.deepEqual(held.calls, ['move', 'down', 'up']);
+  const mid = rig({ abortOn: ['move', 4] }); // the third of the eight moves of the drag
+  await assert.rejects(sendInput(mid.session, DRAG, mid.aim), may(/cancelled while the button was held/));
+  assert.deepEqual(mid.calls, ['move', 'down', 'move', 'move', 'move', 'up']);
 });
-test('sendInput: a failed click is never sent again', async () => {
-  const r = rig({ failOn: 'click' });
-  await assert.rejects(sendInput(r.session, { do: 'click', point: P }, r.aim), (e) => e.code === 'input_may_have_run' && e.sent === true);
-  assert.deepEqual(r.calls, ['click']);
+test('C05 a move that fails during a drag: the button is released, the drag is not sent again', async () => {
+  const r = rig({ failOn: ['move', 3] });
+  await assert.rejects(sendInput(r.session, DRAG, r.aim), may(/not sent again/));
+  assert.deepEqual(r.calls, ['move', 'down', 'move', 'move', 'up']);
+});
+test('C05 a release that fails: the page is kept from further input until a release is confirmed', async () => {
+  const r = rig({ failOn: 'up' });
+  await assert.rejects(sendInput(r.session, DRAG, r.aim), may(/the button could not be released and may still be held on this page: no further input is sent to it until it is/));
+  assert.deepEqual(r.calls.filter((c) => c === 'up').length, 1);
+  assert.equal(mayBeHeld(r.page), true);
+  await assert.rejects(releaseHeld(r.page), /may still be held .* could not be released now: open the page again/);
+  assert.equal(mayBeHeld(r.page), true);
+  r.page.mouse.up = async () => {}; // the browser answers again
+  await releaseHeld(r.page);
+  assert.equal(mayBeHeld(r.page), false);
+  await releaseHeld(r.page); // nothing to do, nothing sent
+});
+test('a release that never answers is bounded: the call ends, and the page is marked', { timeout: 10_000 }, async () => {
+  const r = rig({ hang: 'up' });
+  const t0 = Date.now();
+  await assert.rejects(sendInput(r.session, DRAG, r.aim), may(/could not be released/));
+  assert.ok(Date.now() - t0 < 4000);
+  assert.equal(mayBeHeld(r.page), true);
+});
+test('a click whose release fails is released once more, and reported as input that may have run', async () => {
+  const r = rig({ failOn: ['up', 1] });
+  await assert.rejects(sendInput(r.session, CLICK, r.aim), may(/may have reached the page before it failed \(up failed\): not sent again/));
+  assert.deepEqual(r.calls, ['move', 'down', 'up', 'up']);
+  assert.equal(mayBeHeld(r.page), false);
+});
+test('C06 another page, a closed page, a navigation or an action since the checks: refused at the last moment, nothing sent', async () => {
+  const cases = [
+    [(r) => { r.session.page = { isClosed: () => false }; }, /another window or page is acted on now/],
+    [(r) => { r.page.isClosed = () => true; }, /another window or page is acted on now/],
+    [(r) => { r.session.docGen++; }, /the page navigated since it was captured/],
+    [(r) => { r.session.inputGen++; }, /an action ran since it was captured/],
+    [(r) => { r.aim.frame.at -= FRAME_TTL_MS + 1; }, /older than/],
+  ];
+  for (const [change, why] of cases) {
+    const r = rig(); change(r);
+    await assert.rejects(sendInput(r.session, DRAG, r.aim), (e) => e.code === 'stale_frame' && e.sent === false && why.test(e.message));
+    assert.deepEqual(r.calls, []);
+  }
+  const r = rig(); r.session.visual = { ...r.aim.frame, id: 'V-ffffffff' }; // a newer frame took its place
+  await assert.rejects(sendInput(r.session, CLICK, r.aim), (e) => e.code === 'invalid_frame' && e.sent === false);
+  assert.deepEqual(r.calls, []);
+});
+test('a wheel turn that fails is input that may have run, and nothing is released', async () => {
+  const r = rig({ failOn: 'wheel' });
+  await assert.rejects(sendInput(r.session, { do: 'scroll', point: P, value: 'down 100' }, r.aim), may(/may have reached the page/));
+  assert.deepEqual(r.calls, ['move', 'wheel']);
 });
 test('sendInput: a scroll value that is no direction is refused before the frame is used', async () => {
   const r = rig();
@@ -184,4 +272,87 @@ test('sendInput: a scroll value that is no direction is refused before the frame
   assert.notEqual(r.session.visual, undefined);
   await sendInput(r.session, { do: 'scroll', point: P, value: 'down 40%' }, r.aim);
   assert.deepEqual(r.calls, ['move', 'wheel']);
+});
+
+// ---- S05: the path of a drag against a covered place, worked out and not sampled
+test('crosses: a path touches a rectangle anywhere along it, edges and corners included', () => {
+  const R = { x: 100, y: 100, w: 50, h: 20 };
+  const p = (x, y) => ({ x, y });
+  assert.equal(crosses(R, p(0, 110), p(300, 110)), true); // straight through
+  assert.equal(crosses(R, p(300, 110), p(0, 110)), true); // the same path the other way
+  assert.equal(crosses(R, p(0, 0), p(300, 0)), false);
+  assert.equal(crosses(R, p(120, 105), p(125, 110)), true); // wholly inside
+  assert.equal(crosses(R, p(120, 0), p(120, 99.9)), false); // ends just above
+  assert.equal(crosses(R, p(120, 0), p(120, 100)), true); // ends on the edge
+  assert.equal(crosses(R, p(0, 100), p(300, 100)), true); // along the top edge
+  assert.equal(crosses(R, p(0, 99.99), p(300, 99.99)), false);
+  assert.equal(crosses(R, p(50, 50), p(100, 100)), true); // ends on a corner
+  assert.equal(crosses(R, p(90, 110), p(110, 90)), true); // touches the top left corner in passing
+  assert.equal(crosses(R, p(89, 110), p(109, 90)), false); // passes just outside that corner
+  assert.equal(crosses(R, p(120, 110), p(120, 110)), true); // a path of no length, inside
+  assert.equal(crosses(R, p(99, 110), p(99, 110)), false); // and outside
+  assert.equal(crosses(R, p(150, 120), p(150, 120)), true); // on the far corner
+});
+test('crosses: a cover one pixel wide between two far ends is touched (twenty-five samples of the path missed it)', () => {
+  const thin = { x: 501, y: 0, w: 1, h: 600 };
+  const a = { x: 0, y: 300 }; const b = { x: 1200, y: 300 };
+  assert.equal(crosses(thin, a, b), true);
+  // what 1.4.0 did: the two ends and 23 places between them, none of which lies on the cover
+  const sampled = Array.from({ length: 25 }, (_, i) => ({ x: a.x + ((b.x - a.x) * i) / 24, y: a.y + ((b.y - a.y) * i) / 24 })).some((q) => q.x >= thin.x && q.x <= thin.x + thin.w);
+  assert.equal(sampled, false);
+  assert.equal(crosses({ x: 500, y: 299.5, w: 400, h: 1 }, { x: 0, y: 0 }, { x: 1000, y: 600 }), true); // a thin cover lying across a slanted path
+  assert.equal(crosses({ x: 0, y: 500, w: 100, h: 1 }, { x: 0, y: 0 }, { x: 1000, y: 600 }), false);
+});
+test('frameScale: 1 for a view that fits, and never more', () => {
+  assert.equal(frameScale(1280, 800), 1); assert.equal(frameScale(2000, 1300), 1);
+  assert.ok(frameScale(2560, 1305) < 1 && frameScale(2001, 100) < 1 && frameScale(1500, 1800) < 1);
+});
+
+// ---- I02 at the capture: an image that may hold FastQA's own cursor and glow is given no frame
+import { captureFrame } from '../dist/visual-frame.js';
+test('a frame is not given while the indicator is not confirmed gone from the page', async () => {
+  let asked = 0;
+  const page = { evaluate: async () => { asked++; }, screenshot: async () => { asked++; } };
+  const got = await captureFrame({ page, docGen: 1, inputGen: 1 }, { mask: [], maskColor: '#000', note: '', layer: 'unknown' });
+  assert.match(got.refused, /no frame: FastQA's own indicator of visual targeting could not be confirmed gone from the page/);
+  assert.equal(asked, 0); // nothing was captured and nothing asked of the page
+});
+
+// ---- C06: what was read between the checks of a point and its input (what a form is sent with) is not trusted to
+// have left the page as it was: the checks run once more, and the same thing must lie under the point
+import { aim, confirm } from '../dist/visual-frame.js';
+const looked = (hits) => {
+  let i = 0; const r = rig();
+  r.page.evaluate = async () => ({ geom: G, hit: hits[Math.min(i++, hits.length - 1)] });
+  r.page.locator = () => ({ evaluateAll: async () => [] });
+  Object.assign(r.aim.frame, { masks: [], geom: G });
+  r.session.cfg = { privacy: { maskSelectors: [] } };
+  return r;
+};
+const SAVE = { kind: 'control', tag: 'button', role: '', name: 'Save', type: '', disabled: false, masked: false };
+test('C06 the same control under the point at the second look: the step goes on', async () => {
+  const r = looked([SAVE, SAVE]);
+  const step = { do: 'click', point: { frame: 'V-0123abcd', x: 10, y: 20 } };
+  const a = await aim(r.session, step);
+  const b = await confirm(r.session, step, a);
+  assert.deepEqual(b.hit, SAVE);
+  assert.notEqual(r.session.visual, undefined);
+});
+test('C06 another control under the point at the second look: refused, the frame ends, nothing is sent', async () => {
+  for (const now of [{ ...SAVE, name: 'Delete' }, { ...SAVE, disabled: true }, { ...SAVE, kind: 'element', tag: 'div', name: '' }]) {
+    const r = looked([SAVE, now]);
+    const step = { do: 'click', point: { frame: 'V-0123abcd', x: 10, y: 20 } };
+    const a = await aim(r.session, step);
+    await assert.rejects(confirm(r.session, step, a), (e) => e instanceof VisualRefusal && e.sent === false && (e.code === 'target_uncertain' || e.code === 'disabled_target'));
+    assert.deepEqual(r.calls, []);
+    if (!now.disabled) { assert.equal(r.session.visual, undefined); assert.match(r.session.visualGone.why, /changed while the step was prepared/); }
+  }
+});
+test('C06 a call cancelled between the two looks: refused before any input', async () => {
+  const r = looked([SAVE, SAVE]);
+  const step = { do: 'click', point: { frame: 'V-0123abcd', x: 10, y: 20 } };
+  const a = await aim(r.session, step);
+  r.ctl.abort();
+  await assert.rejects(confirm(r.session, step, a), (e) => e.code === 'cancelled_before_input' && e.sent === false);
+  assert.deepEqual(r.calls, []);
 });

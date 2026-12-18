@@ -1,3 +1,27 @@
+// The headed indicator: what a person who watches the browser window is shown of visual targeting. While the agent
+// aims by sight, a soft teal glow around the page and a small "FastQA · Visual" label; where an action aimed by a
+// point landed, a cursor with a halo, which stays there and glides to the place of the next one. A session that asks for no frame, a headless browser and an attached one do
+// none of this work.
+//
+// The glow is steady for the whole stretch of visual work: from the first frame until a call ends that neither holds
+// a frame nor aimed by a point (or a minute passes without one). A glow that went off for every call and came back
+// after it flickered, which is what a person watching may not be shown.
+//
+// It is one element in the page, and that has a price: during such a stretch a script of the application that looks
+// at the children of <html> can see it, and so can a selector that matches every child of <html>. What limits that:
+//   · it is drawn or changed only when a call has ended, never in the middle of one;
+//   · it is taken away, and that is confirmed, before every capture, so no screenshot, frame or failure image holds
+//     it, and it is back when that call has ended;
+//   · fastqa's own watch of the page does not count it (probe.ts), and it has no text, no size and no role;
+//   · it is built in a world of its own (an isolated world of the browser): the page's scripts share no object with it,
+//     cannot reach into its closed shadow root, and what they changed of the built-in objects does not change it;
+//   · it is made with DOM and CSSOM calls only, which no Content-Security-Policy or Trusted Types setting refuses;
+//   · it takes no pointer event, no focus and no place in the layout, and is hidden from assistive technology.
+// When taking it away cannot be confirmed, nothing more is drawn in that session, and until it is confirmed no
+// capture is called free of it: a frame is not given, and a screenshot says that the layer may be in it (clear()).
+// Only what this session put there is ever taken away: the layer carries a mark that is made anew for every session,
+// and an element of the application with the same name is not touched.
+import { randomBytes } from 'node:crypto';
 /** How long the glow and the cursor stay when nothing more is asked of the session. */
 export const HOLD_MS = 60_000;
 /** How long the cursor takes to the place of the next action, and through a drag (from its start to its end). */
@@ -11,6 +35,8 @@ const PULSE_MS = 360;
  * done when it answers, and the session draws no more.
  */
 export const OFF_MAX_MS = 3_000;
+/** How long a capture waits for a page to say that a layer whose removal was not confirmed earlier is gone. */
+const CLEAR_ASK_MS = 1_500;
 /** The fade at the end, and the margin after which the element itself is removed. */
 const FADE_MS = 260;
 const WORLD = 'fastqa-visual';
@@ -27,13 +53,14 @@ export function layerInPage(o) {
     const g = globalThis;
     // the layer that is there (built by this world or by an earlier one) is replaced in the same task: the window is
     // never painted without it, and the glow of the new one does not fade in again
-    const old = Array.from(document.documentElement.children).filter((e) => e.localName === 'fastqa-visual');
+    const old = Array.from(document.documentElement.children).filter((e) => e.localName === 'fastqa-visual' && e.getAttribute('data-fqv') === o.mark);
     for (const e of old)
         e.remove();
     g.__fqv = undefined;
     const quick = !!o.instant || old.length > 0;
     const host = document.createElement('fastqa-visual');
     host.setAttribute('aria-hidden', 'true');
+    host.setAttribute('data-fqv', o.mark); // whose it is: only a layer with this session's mark is ever replaced or taken away
     // its own inline style, each line important: a rule of the page cannot move, show or hide it
     for (const [k, v] of [['all', 'initial'], ['position', 'fixed'], ['left', '0'], ['top', '0'], ['width', '0'], ['height', '0'], ['margin', '0'], ['pointer-events', 'none'], ['z-index', '2147483647'], ['display', 'block']])
         host.style.setProperty(k, v, 'important');
@@ -121,16 +148,20 @@ export function layerInPage(o) {
         e.style.animation = 'out 260ms ease-in forwards'; };
     return free ? 'label' : 'no label';
 }
-/** Takes the layer away, in the world that built it. Answers how many are left in the document: 0 confirms it. */
-export function clearInPage() {
+/**
+ * Takes the layer away: the one this world built, and any other with this session's mark. Answers how many of the
+ * session's are left in the document: 0 confirms it. An element of the page's own with the same name stays.
+ */
+export function clearInPage(mark) {
     const g = globalThis;
-    g.__fqv?.remove();
+    if (g.__fqv && g.__fqv.getAttribute('data-fqv') === mark)
+        g.__fqv.remove();
     g.__fqv = undefined;
     g.__fqvOut = undefined;
-    for (const e of Array.from(document.documentElement.children))
-        if (e.localName === 'fastqa-visual')
-            e.remove();
-    return document.documentElement.querySelectorAll(':scope > fastqa-visual').length;
+    const mine = () => Array.from(document.documentElement.children).filter((e) => e.localName === 'fastqa-visual' && e.getAttribute('data-fqv') === mark);
+    for (const e of mine())
+        e.remove();
+    return mine().length;
 }
 export class Indicator {
     hold;
@@ -156,7 +187,13 @@ export class Indicator {
     ctx;
     drawn = false;
     work = Promise.resolve();
-    gone = Promise.resolve();
+    gone = Promise.resolve(true);
+    /** this session's mark on its layer */
+    mark = randomBytes(6).toString('hex');
+    /** counts every taking away: a draw that was asked before one is not made after it */
+    gen = 0;
+    /** a page whose layer was asked away without that being confirmed: until it is, no capture of it is called free of it */
+    unsure;
     timer;
     links = new WeakMap();
     /** `hold`: how long the layer stays when nothing more is asked (a test gives a short one). */
@@ -200,17 +237,20 @@ export class Indicator {
         }
         const cursor = at ?? stood;
         const gone = this.gone;
+        const gen = this.gen;
         this.work = Promise.all([this.work, gone]).then(async () => {
-            if (!this.on || this.page !== page)
+            if (!this.on || this.page !== page || gen !== this.gen)
                 return; // taken away before the browser was asked: not drawn afterwards
             const s = await this.link(page);
             if (!s)
                 return;
             const { frameTree } = await s.send('Page.getFrameTree');
             const { executionContextId } = await s.send('Page.createIsolatedWorld', { frameId: frameTree.frame.id, worldName: WORLD });
+            if (gen !== this.gen)
+                return; // taken away while its world was made: never drawn late
             this.ctx = executionContextId;
             this.drawn = true; // from here on a layer may be in the page: off() asks
-            await s.send('Runtime.evaluate', { expression: `(${layerInPage})(${JSON.stringify({ ttl, ...this.cursorPart(cursor, !!at), ...(instant ? { instant } : {}) })})`, contextId: executionContextId, returnByValue: true });
+            await s.send('Runtime.evaluate', { expression: `(${layerInPage})(${JSON.stringify({ ttl, mark: this.mark, ...this.cursorPart(cursor, !!at), ...(instant ? { instant } : {}) })})`, contextId: executionContextId, returnByValue: true });
         }).catch(() => { });
         // cleanup only: after it has faded nothing of it stays in the document, also when no call comes
         this.timer = setTimeout(() => { this.last = undefined; this.move = undefined; this.busy = true; void this.off().finally(() => { this.busy = false; }); }, ttl + FADE_MS + 140);
@@ -255,6 +295,44 @@ export class Indicator {
         return this.off();
     }
     /**
+     * Before a capture: is the page free of this session's layer? true only when that is confirmed. A layer that is shown
+     * is taken away first. One whose removal was not confirmed earlier is asked about once more, for a bounded time; the
+     * answer stays false until the page says that none is left (or the page is gone).
+     */
+    async clear(of) {
+        if (this.on || this.busy)
+            await this.hide();
+        else
+            await this.gone;
+        // (a removal that was late and has been confirmed since, or one of a page that is gone, leaves nothing open)
+        const page = this.unsure;
+        if (!page || (of && page !== of))
+            return true;
+        if (page.isClosed()) {
+            this.unsure = undefined;
+            return true;
+        }
+        let timer;
+        const left = await Promise.race([
+            this.sweep(page),
+            new Promise((done) => { timer = setTimeout(() => done(undefined), CLEAR_ASK_MS); timer.unref?.(); }),
+        ]).finally(() => clearTimeout(timer));
+        if (left !== 0)
+            return false;
+        if (this.unsure === page)
+            this.unsure = undefined;
+        return true;
+    }
+    /** Asks the page itself to take this session's layers away; how many are left (0 also for a page that is gone). */
+    sweep(page) {
+        return page.evaluate((mark) => {
+            const mine = () => Array.from(document.documentElement.children).filter((e) => e.localName === 'fastqa-visual' && e.getAttribute('data-fqv') === mark);
+            for (const e of mine())
+                e.remove();
+            return mine().length;
+        }, this.mark).catch(() => (page.isClosed() ? 0 : undefined));
+    }
+    /**
      * Takes the layer away and waits until that is confirmed: before every capture, when the stretch has faded out and
      * when no call came for HOLD_MS. A document that was replaced took the layer with it.
      */
@@ -263,41 +341,48 @@ export class Indicator {
             return this.gone;
         this.on = false;
         this.fading = false;
+        this.gen++;
         clearTimeout(this.timer);
         const page = this.page;
         this.page = undefined;
         let timer;
+        const removal = this.remove(page);
+        // not confirmed in time: the removal still stands and is done when the page answers; until then the page is not
+        // known to be free of the layer (clear() asks again), and when it does answer in order, it is
+        const late = () => { this.broken = true; if (page && !page.isClosed()) {
+            this.unsure = page;
+            void removal.then((ok) => { if (ok && this.unsure === page)
+                this.unsure = undefined; });
+        } return false; };
         return this.gone = Promise.race([
-            this.remove(page),
-            new Promise((done) => { timer = setTimeout(() => { this.broken = true; done(); }, OFF_MAX_MS); timer.unref?.(); }),
-        ]).finally(() => clearTimeout(timer));
+            removal,
+            new Promise((done) => { timer = setTimeout(() => done('late'), OFF_MAX_MS); timer.unref?.(); }),
+        ]).then((r) => (r === 'late' ? late() : r)).finally(() => clearTimeout(timer));
     }
+    /** true: no layer of this session is left in the page, as the page itself said (or there was none, or the page is gone). */
     async remove(page) {
         await this.work;
         const ctx = this.ctx, drawn = this.drawn;
         this.ctx = undefined;
         this.drawn = false;
         if (!drawn || !page || page.isClosed())
-            return;
+            return true;
         const s = await this.links.get(page);
         let left;
         if (s && ctx !== undefined) {
-            left = await s.send('Runtime.evaluate', { expression: `(${clearInPage})()`, contextId: ctx, returnByValue: true })
+            left = await s.send('Runtime.evaluate', { expression: `(${clearInPage})(${JSON.stringify(this.mark)})`, contextId: ctx, returnByValue: true })
                 .then((r) => (r.exceptionDetails ? undefined : r.result.value), () => undefined);
         }
         if (left === 0)
-            return;
+            return true;
         // its world is gone (the document was replaced, and the layer with it) or the connection broke: the page is asked
-        left = await page.evaluate(() => {
-            for (const e of Array.from(document.documentElement.children))
-                if (e.localName === 'fastqa-visual')
-                    e.remove();
-            return document.documentElement.querySelectorAll(':scope > fastqa-visual').length;
-        }).catch(() => (page.isClosed() ? 0 : undefined));
-        if (left !== 0) {
-            this.broken = true;
-            this.links.delete(page);
-            await s?.detach().catch(() => { });
-        }
+        left = await this.sweep(page);
+        if (left === 0)
+            return true;
+        this.broken = true;
+        this.unsure = page;
+        this.links.delete(page);
+        await s?.detach().catch(() => { });
+        return false;
     }
 }

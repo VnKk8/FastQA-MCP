@@ -17,7 +17,11 @@
 //     cannot reach into its closed shadow root, and what they changed of the built-in objects does not change it;
 //   · it is made with DOM and CSSOM calls only, which no Content-Security-Policy or Trusted Types setting refuses;
 //   · it takes no pointer event, no focus and no place in the layout, and is hidden from assistive technology.
-// When taking it away cannot be confirmed, nothing more is drawn in that session.
+// When taking it away cannot be confirmed, nothing more is drawn in that session, and until it is confirmed no
+// capture is called free of it: a frame is not given, and a screenshot says that the layer may be in it (clear()).
+// Only what this session put there is ever taken away: the layer carries a mark that is made anew for every session,
+// and an element of the application with the same name is not touched.
+import { randomBytes } from 'node:crypto';
 import type { CDPSession, Page } from 'playwright';
 
 /** How long the glow and the cursor stay when nothing more is asked of the session. */
@@ -33,6 +37,8 @@ const PULSE_MS = 360;
  * done when it answers, and the session draws no more.
  */
 export const OFF_MAX_MS = 3_000;
+/** How long a capture waits for a page to say that a layer whose removal was not confirmed earlier is gone. */
+const CLEAR_ASK_MS = 1_500;
 /** The fade at the end, and the margin after which the element itself is removed. */
 const FADE_MS = 260;
 const WORLD = 'fastqa-visual';
@@ -45,17 +51,18 @@ const WORLD = 'fastqa-visual';
  * `prev`: where the cursor was, to glide from (`via`: through the start of a drag), over `dur` ms of which `elapsed`
  * have passed (a layer drawn again in the middle of a glide goes on with it); `pop`: the cursor is new and fades in.
  */
-export function layerInPage(o: { ttl: number; at?: { x: number; y: number }; prev?: { x: number; y: number }; via?: { x: number; y: number }; dur?: number; pulse?: number; elapsed?: number; pop?: boolean; instant?: boolean }): string {
+export function layerInPage(o: { ttl: number; mark: string; at?: { x: number; y: number }; prev?: { x: number; y: number }; via?: { x: number; y: number }; dur?: number; pulse?: number; elapsed?: number; pop?: boolean; instant?: boolean }): string {
   const NS = 'http://www.w3.org/2000/svg';
   const g = globalThis as unknown as { __fqv?: Element; __fqvOut?: () => void };
   // the layer that is there (built by this world or by an earlier one) is replaced in the same task: the window is
   // never painted without it, and the glow of the new one does not fade in again
-  const old = Array.from(document.documentElement.children).filter((e) => e.localName === 'fastqa-visual');
+  const old = Array.from(document.documentElement.children).filter((e) => e.localName === 'fastqa-visual' && e.getAttribute('data-fqv') === o.mark);
   for (const e of old) e.remove();
   g.__fqv = undefined;
   const quick = !!o.instant || old.length > 0;
   const host = document.createElement('fastqa-visual');
   host.setAttribute('aria-hidden', 'true');
+  host.setAttribute('data-fqv', o.mark); // whose it is: only a layer with this session's mark is ever replaced or taken away
   // its own inline style, each line important: a rule of the page cannot move, show or hide it
   for (const [k, v] of [['all', 'initial'], ['position', 'fixed'], ['left', '0'], ['top', '0'], ['width', '0'], ['height', '0'], ['margin', '0'], ['pointer-events', 'none'], ['z-index', '2147483647'], ['display', 'block']]) host.style.setProperty(k, v, 'important');
   const root = host.attachShadow({ mode: 'closed' });
@@ -130,12 +137,17 @@ export function layerInPage(o: { ttl: number; at?: { x: number; y: number }; pre
   return free ? 'label' : 'no label';
 }
 
-/** Takes the layer away, in the world that built it. Answers how many are left in the document: 0 confirms it. */
-export function clearInPage(): number {
+/**
+ * Takes the layer away: the one this world built, and any other with this session's mark. Answers how many of the
+ * session's are left in the document: 0 confirms it. An element of the page's own with the same name stays.
+ */
+export function clearInPage(mark: string): number {
   const g = globalThis as unknown as { __fqv?: Element; __fqvOut?: () => void };
-  g.__fqv?.remove(); g.__fqv = undefined; g.__fqvOut = undefined;
-  for (const e of Array.from(document.documentElement.children)) if (e.localName === 'fastqa-visual') e.remove();
-  return document.documentElement.querySelectorAll(':scope > fastqa-visual').length;
+  if (g.__fqv && g.__fqv.getAttribute('data-fqv') === mark) g.__fqv.remove();
+  g.__fqv = undefined; g.__fqvOut = undefined;
+  const mine = () => Array.from(document.documentElement.children).filter((e) => e.localName === 'fastqa-visual' && e.getAttribute('data-fqv') === mark);
+  for (const e of mine()) e.remove();
+  return mine().length;
 }
 
 export class Indicator {
@@ -161,7 +173,13 @@ export class Indicator {
   private ctx?: number;
   private drawn = false;
   private work: Promise<unknown> = Promise.resolve();
-  private gone: Promise<void> = Promise.resolve();
+  private gone: Promise<boolean> = Promise.resolve(true);
+  /** this session's mark on its layer */
+  private readonly mark = randomBytes(6).toString('hex');
+  /** counts every taking away: a draw that was asked before one is not made after it */
+  private gen = 0;
+  /** a page whose layer was asked away without that being confirmed: until it is, no capture of it is called free of it */
+  private unsure?: Page;
   private timer?: ReturnType<typeof setTimeout>;
   private readonly links = new WeakMap<Page, Promise<CDPSession | undefined>>();
 
@@ -198,15 +216,16 @@ export class Indicator {
       this.last = { page, at };
     }
     const cursor = at ?? stood;
-    const gone = this.gone;
+    const gone = this.gone; const gen = this.gen;
     this.work = Promise.all([this.work, gone]).then(async () => {
-      if (!this.on || this.page !== page) return; // taken away before the browser was asked: not drawn afterwards
+      if (!this.on || this.page !== page || gen !== this.gen) return; // taken away before the browser was asked: not drawn afterwards
       const s = await this.link(page);
       if (!s) return;
       const { frameTree } = await s.send('Page.getFrameTree');
       const { executionContextId } = await s.send('Page.createIsolatedWorld', { frameId: frameTree.frame.id, worldName: WORLD });
+      if (gen !== this.gen) return; // taken away while its world was made: never drawn late
       this.ctx = executionContextId; this.drawn = true; // from here on a layer may be in the page: off() asks
-      await s.send('Runtime.evaluate', { expression: `(${layerInPage})(${JSON.stringify({ ttl, ...this.cursorPart(cursor, !!at), ...(instant ? { instant } : {}) })})`, contextId: executionContextId, returnByValue: true });
+      await s.send('Runtime.evaluate', { expression: `(${layerInPage})(${JSON.stringify({ ttl, mark: this.mark, ...this.cursorPart(cursor, !!at), ...(instant ? { instant } : {}) })})`, contextId: executionContextId, returnByValue: true });
     }).catch(() => {});
     // cleanup only: after it has faded nothing of it stays in the document, also when no call comes
     this.timer = setTimeout(() => { this.last = undefined; this.move = undefined; this.busy = true; void this.off().finally(() => { this.busy = false; }); }, ttl + FADE_MS + 140);
@@ -243,44 +262,78 @@ export class Indicator {
   }
 
   /** Takes the layer away for a capture, confirmed like off(); when the call has ended it is back without fading in. */
-  hide(): Promise<void> {
+  hide(): Promise<boolean> {
     if (this.on && !this.fading) this.resume = true;
     return this.off();
+  }
+
+  /**
+   * Before a capture: is the page free of this session's layer? true only when that is confirmed. A layer that is shown
+   * is taken away first. One whose removal was not confirmed earlier is asked about once more, for a bounded time; the
+   * answer stays false until the page says that none is left (or the page is gone).
+   */
+  async clear(of?: Page): Promise<boolean> {
+    if (this.on || this.busy) await this.hide(); else await this.gone;
+    // (a removal that was late and has been confirmed since, or one of a page that is gone, leaves nothing open)
+    const page = this.unsure;
+    if (!page || (of && page !== of)) return true;
+    if (page.isClosed()) { this.unsure = undefined; return true; }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const left = await Promise.race([
+      this.sweep(page),
+      new Promise<undefined>((done) => { timer = setTimeout(() => done(undefined), CLEAR_ASK_MS); timer.unref?.(); }),
+    ]).finally(() => clearTimeout(timer));
+    if (left !== 0) return false;
+    if (this.unsure === page) this.unsure = undefined;
+    return true;
+  }
+
+  /** Asks the page itself to take this session's layers away; how many are left (0 also for a page that is gone). */
+  private sweep(page: Page): Promise<number | undefined> {
+    return page.evaluate((mark) => {
+      const mine = () => Array.from(document.documentElement.children).filter((e) => e.localName === 'fastqa-visual' && e.getAttribute('data-fqv') === mark);
+      for (const e of mine()) e.remove();
+      return mine().length;
+    }, this.mark).catch(() => (page.isClosed() ? 0 : undefined));
   }
 
   /**
    * Takes the layer away and waits until that is confirmed: before every capture, when the stretch has faded out and
    * when no call came for HOLD_MS. A document that was replaced took the layer with it.
    */
-  off(): Promise<void> {
+  off(): Promise<boolean> {
     if (!this.on) return this.gone;
-    this.on = false; this.fading = false;
+    this.on = false; this.fading = false; this.gen++;
     clearTimeout(this.timer);
     const page = this.page; this.page = undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const removal = this.remove(page);
+    // not confirmed in time: the removal still stands and is done when the page answers; until then the page is not
+    // known to be free of the layer (clear() asks again), and when it does answer in order, it is
+    const late = () => { this.broken = true; if (page && !page.isClosed()) { this.unsure = page; void removal.then((ok) => { if (ok && this.unsure === page) this.unsure = undefined; }); } return false; };
     return this.gone = Promise.race([
-      this.remove(page),
-      new Promise<void>((done) => { timer = setTimeout(() => { this.broken = true; done(); }, OFF_MAX_MS); timer.unref?.(); }),
-    ]).finally(() => clearTimeout(timer));
+      removal,
+      new Promise<'late'>((done) => { timer = setTimeout(() => done('late'), OFF_MAX_MS); timer.unref?.(); }),
+    ]).then((r) => (r === 'late' ? late() : r)).finally(() => clearTimeout(timer));
   }
 
-  private async remove(page?: Page): Promise<void> {
+  /** true: no layer of this session is left in the page, as the page itself said (or there was none, or the page is gone). */
+  private async remove(page?: Page): Promise<boolean> {
     await this.work;
     const ctx = this.ctx, drawn = this.drawn;
     this.ctx = undefined; this.drawn = false;
-    if (!drawn || !page || page.isClosed()) return;
+    if (!drawn || !page || page.isClosed()) return true;
     const s = await this.links.get(page);
     let left: number | undefined;
     if (s && ctx !== undefined) {
-      left = await s.send('Runtime.evaluate', { expression: `(${clearInPage})()`, contextId: ctx, returnByValue: true })
+      left = await s.send('Runtime.evaluate', { expression: `(${clearInPage})(${JSON.stringify(this.mark)})`, contextId: ctx, returnByValue: true })
         .then((r) => (r.exceptionDetails ? undefined : r.result.value as number), () => undefined);
     }
-    if (left === 0) return;
+    if (left === 0) return true;
     // its world is gone (the document was replaced, and the layer with it) or the connection broke: the page is asked
-    left = await page.evaluate(() => {
-      for (const e of Array.from(document.documentElement.children)) if (e.localName === 'fastqa-visual') e.remove();
-      return document.documentElement.querySelectorAll(':scope > fastqa-visual').length;
-    }).catch(() => (page.isClosed() ? 0 : undefined));
-    if (left !== 0) { this.broken = true; this.links.delete(page); await s?.detach().catch(() => {}); }
+    left = await this.sweep(page);
+    if (left === 0) return true;
+    this.broken = true; this.unsure = page; this.links.delete(page); await s?.detach().catch(() => {});
+    return false;
   }
 }
