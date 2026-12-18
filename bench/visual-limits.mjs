@@ -65,7 +65,9 @@ const grey = (img, box) => tab.evaluate(async ([src, b]) => {
 }, [`data:image/jpeg;base64,${img.toString('base64')}`, box]);
 
 const selectors = Array.from({ length: 60 }, (_, i) => `.m${i}`).concat(['x-secret']);
-const s = await connect({ prefix: 'fq-limits-', config: { privacy: { maskSelectors: selectors } } });
+// (pages of hundreds of embedded documents: an ordinary screenshot of one can take longer than the usual five seconds
+// on a small CI machine, which is not what is tested here)
+const s = await connect({ prefix: 'fq-limits-', env: { FASTQA_TIMEOUT_MS: '30000' }, config: { privacy: { maskSelectors: selectors } } });
 const shot = async () => frameOf(await s.raw('screenshot', { visual: true }));
 const act = (steps) => s.call('act', { steps });
 
@@ -88,7 +90,7 @@ const act = (steps) => s.call('act', { steps });
   check('more embedded documents than are checked: no frame and no image', !f.id && !f.image, f.text);
   has('…it says why, and what still works', f.text, 'no frame', 'the page embeds 201 documents', 'act by name');
   const plain = await s.raw('screenshot', {});
-  check('…the plain screenshot is still given', plain.content.some((c) => c.type === 'image'));
+  check('…the plain screenshot is still given', plain.content.some((c) => c.type === 'image'), plain.content.filter((c) => c.type === 'text').map((c) => c.text).join('\n'));
 }
 {
   // an embedded document that does not answer cannot be covered: no frame until it does

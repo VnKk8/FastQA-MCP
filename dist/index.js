@@ -2239,7 +2239,9 @@ async function cli(args) {
     process.exit(failed ? 1 : 0);
 }
 const argv = process.argv.slice(2);
-const fail = (e) => { console.error(e instanceof ConfigError ? `Configuration error: ${e.message}` : e); process.exit(2); };
+// (an error is printed as its own text: how an error object is printed differs between Node.js versions, and a
+// missing flow read `[Error: ENOENT…] {` on Node.js 26 where it read `Error: ENOENT…` before)
+const fail = (e) => { console.error(e instanceof ConfigError ? `Configuration error: ${e.message}` : e instanceof Error ? (e.stack || String(e)) : e); process.exit(2); };
 if (argv[0] === 'run') {
     cli(argv).catch(fail);
 }

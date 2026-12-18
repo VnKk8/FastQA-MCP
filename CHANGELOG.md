@@ -31,6 +31,7 @@ Still eight tools, eight skills and six runtime dependencies, and no new setting
 ### Known limits
 
 - What the watch of a page compares is the element under the point: where it lay, whether it was shown, and changes in it or its row. A control that is brought in front of another without moving, appearing or changing (a stacking order changed by a class of `<body>` alone) is not seen. Two captures that look the same around the point are the same to it.
+- Node.js 26 is tested in CI next to 20, 22 and 24. One difference showed: the command line printed an error such as a missing flow as `[Error: ENOENT…] {` there; it now prints the error's own text on every version.
 - A row that changes all the time (a counter in it) and a thing on a canvas that animates itself are refused by a point every time: act on them by name where there is one. A page of more than 60,000 elements is followed for the first 60,000.
 - `FASTQA_VIEWPORT=maximized` was tried on Windows only.
 
