@@ -1,10 +1,10 @@
-import { computeContext, releaseCompute } from './compute.js';
-import { within, ROWS } from './session.js';
+import { withImagePage } from './compute.js';
+import { ROWS } from './session.js';
 const WORLD = 'fastqa-watch';
 /** Elements looked at when a frame is captured (about a microsecond each). Past it, an element not reached is not acted on by a point. */
 const WALK_MAX = 60_000;
-/** Places of the document that changed since, kept apart. Past it the page counts as changed everywhere. */
-const CHANGED_MAX = 400;
+/** Elements of the row or control at a point that are looked through for a change. Past it the point is refused. */
+const SCOPE_MAX = 4_000;
 /** Around a point on a canvas: half the side, in CSS pixels, of the square that must still show what the frame shows. */
 export const PIXEL_BOX = 24;
 // (a change inside the record container of the thing at the point counts as a change of it: ROWS, the rows, list
@@ -23,6 +23,8 @@ const link = (page) => {
 function startInPage(a) {
     const g = globalThis;
     g.__fqw?.stop();
+    // each watch has a number of its own: an end that arrives late ends only the watch it was meant for
+    const id = (g.__fqn = (g.__fqn ?? 0) + 1);
     const W = innerWidth;
     const H = innerHeight;
     const shown = (el) => {
@@ -33,7 +35,23 @@ function startInPage(a) {
             return true;
         }
     };
+    // What a field holds and whether a box is ticked are no attribute and no node: a script changes them and the
+    // document stays as it was. Kept as a fingerprint that never leaves this world; of a password field, nothing.
+    const hash = (s) => { let h = 2166136261; for (let i = 0; i < s.length; i++) {
+        h ^= s.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+    } return `${s.length}:${h >>> 0}`; };
+    const sig = (el) => {
+        if (el instanceof HTMLInputElement)
+            return el.type === 'password' ? '' : `${el.type}|${el.checked}|${el.indeterminate}|${el.type === 'checkbox' || el.type === 'radio' ? '' : hash(el.value)}`;
+        if (el instanceof HTMLSelectElement)
+            return hash(Array.from(el.selectedOptions, (o) => o.index).join());
+        if (el instanceof HTMLTextAreaElement)
+            return hash(el.value);
+        return '';
+    };
     const places = new Map();
+    const states = new Map();
     const roots = [document];
     let seen = 0;
     let partial = false;
@@ -47,6 +65,9 @@ function startInPage(a) {
             const el = all[j];
             if (el.shadowRoot)
                 roots.push(el.shadowRoot);
+            // a field that is drawn by other elements (a box the page styles itself) has no size of its own: kept all the same
+            if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement)
+                states.set(el, sig(el));
             const r = el.getBoundingClientRect();
             if ((!r.width && !r.height) || r.bottom < 0 || r.top > H || r.right < 0 || r.left > W)
                 continue;
@@ -56,46 +77,84 @@ function startInPage(a) {
     // what FastQA and the browser driver put under <html> for a moment (the headed indicator, the covers of a
     // screenshot) and the refs a listing writes are no change of the page
     const ours = (n) => n.nodeName === 'FASTQA-VISUAL' || n.nodeName === 'X-PW-GLASS';
-    const content = new Set();
-    const attrs = new Set();
-    const state = { over: false };
+    // What changed is marked on the node itself, without holding it: a page that is busy for minutes fills no list here,
+    // and nothing is ever "too much to tell apart". Looked up from the point when one is asked about.
+    const content = new WeakSet();
+    const attrs = new WeakSet();
+    // style: something that can change how things lie over each other without touching them (a class of the page, a
+    // style sheet). frames: an embedded document came, went or was changed.
+    const state = { style: false, frames: false };
+    const EMBEDDED = 'iframe,frame,object,embed,fencedframe';
+    const isSheet = (n) => n.nodeName === 'STYLE' || n.nodeName === 'LINK' || n.nodeName === 'style' || n.nodeName === 'link';
+    const has = (n, sel) => { try {
+        return n.nodeType === 1 && (n.matches(sel) || !!n.querySelector(sel));
+    }
+    catch {
+        return true;
+    } };
     const note = (list) => {
         for (const m of list) {
-            if (ours(m.target))
+            const t = m.target;
+            if (ours(t))
                 continue;
             if (m.type === 'attributes') {
                 if (m.attributeName === 'data-fq')
                     continue;
-                if (attrs.size >= a.changedMax)
-                    state.over = true;
-                else
-                    attrs.add(m.target);
+                if (t === document.documentElement || t === document.body || isSheet(t))
+                    state.style = true;
+                // (a size or a style written anew is no other document: which of them are on the screen is looked at apart)
+                if ((m.attributeName === 'src' || m.attributeName === 'srcdoc' || m.attributeName === 'data') && has(t, EMBEDDED) && t.matches(EMBEDDED))
+                    state.frames = true;
+                attrs.add(t);
                 continue;
             }
-            if (m.type === 'childList' && m.target === document.documentElement) {
-                let own = true;
-                m.addedNodes.forEach((n) => { if (!ours(n))
-                    own = false; });
-                m.removedNodes.forEach((n) => { if (!ours(n))
-                    own = false; });
+            if (m.type === 'childList') {
+                let own = t === document.documentElement;
+                const each = (n) => {
+                    if (ours(n))
+                        return;
+                    own = false;
+                    if (has(n, EMBEDDED))
+                        state.frames = true;
+                    if (has(n, 'style,link[rel~=stylesheet i]'))
+                        state.style = true;
+                };
+                m.addedNodes.forEach(each);
+                m.removedNodes.forEach(each);
                 if (own)
                     continue;
             }
-            if (content.size >= a.changedMax)
-                state.over = true;
-            else
-                content.add(m.target);
+            // a text is marked on the element it is the text of, a change right under a shadow root on its host
+            let c = t.nodeType === 1 ? t : t instanceof ShadowRoot ? t.host : t.parentNode;
+            if (c instanceof ShadowRoot)
+                c = c.host;
+            if (!c)
+                continue;
+            if (isSheet(c))
+                state.style = true;
+            content.add(c);
         }
     };
     const mo = new MutationObserver(note);
     for (const r of roots)
         mo.observe(r, { subtree: true, childList: true, attributes: true, characterData: true });
-    g.__fqw = {
-        places, content, attrs, state, partial, shown,
+    const w = {
+        id, places, states, content, attrs, state, partial, shown, sig,
         flush: () => note(mo.takeRecords()),
-        stop: () => { mo.disconnect(); places.clear(); content.clear(); attrs.clear(); delete g.__fqw; },
+        stop: (of) => { if (of !== undefined && of !== id)
+            return; mo.disconnect(); places.clear(); states.clear(); if (g.__fqw === w)
+            delete g.__fqw; },
     };
-    return { kept: places.size, partial };
+    g.__fqw = w;
+    return { kept: places.size, partial, id };
+}
+/** In the watch's own world, right after the image was taken: did an embedded document come, go or change meanwhile? */
+function tookInPage(a) {
+    const w = globalThis.__fqw;
+    if (!w || w.id !== a.id)
+        return 'gone';
+    w.flush();
+    return { frames: w.state.frames };
 }
 /**
  * In the watch's own world: why a point no longer means what the frame showed there, or '' when it does. 'gone': the
@@ -103,14 +162,18 @@ function startInPage(a) {
  */
 function askInPage(a) {
     const w = globalThis.__fqw;
-    if (!w)
+    if (!w || w.id !== a.id)
         return 'gone';
     w.flush();
-    if (w.state.over)
-        return 'the page changed in more places than are followed since the frame was captured';
+    const html = document.documentElement;
+    const body = document.body;
     const up = (n) => n.parentNode ?? (n instanceof ShadowRoot ? n.host : null);
-    /** `inner` is `outer` or lies in it, through shadow roots as well */
+    /** the same as things are shown: what the page put into a part lies in the slot it is shown in */
+    const shownIn = (n) => n.assignedSlot ?? up(n);
+    /** `inner` is `outer` or lies in it, through shadow roots and slots as well */
     const holds = (outer, inner) => { for (let n = inner; n; n = up(n))
+        if (n === outer)
+            return true; for (let n = inner; n; n = shownIn(n))
         if (n === outer)
             return true; return false; };
     const closest = (el, sel) => {
@@ -127,6 +190,25 @@ function askInPage(a) {
     const words = (el) => `<${el.tagName.toLowerCase().slice(0, 40)}>`;
     const big = (innerWidth * innerHeight) / 4;
     const area = (el) => { const b = el.getBoundingClientRect(); return b.width * b.height; };
+    /** something in `root` (its shadow roots as well) changed; undefined: more elements than are looked through */
+    const changedIn = (root) => {
+        let seen = 0;
+        const todo = [root];
+        if (root.shadowRoot)
+            todo.push(root.shadowRoot);
+        while (todo.length) {
+            const all = todo.pop().querySelectorAll('*');
+            for (let i = 0; i < all.length; i++) {
+                if (++seen > a.scopeMax)
+                    return undefined;
+                if (w.content.has(all[i]) || w.attrs.has(all[i]))
+                    return true;
+                if (all[i].shadowRoot)
+                    todo.push(all[i].shadowRoot);
+            }
+        }
+        return false;
+    };
     for (const [x, y] of a.pts) {
         let el = document.elementFromPoint(x, y);
         for (let depth = 0; el && el.shadowRoot && depth < 12; depth++) {
@@ -148,25 +230,63 @@ function askInPage(a) {
         }
         if (was[4] !== w.shown(el))
             return `the ${words(el)} at the point was ${was[4] ? 'shown' : 'hidden'} when the frame was captured and is ${was[4] ? 'hidden' : 'shown'} now`;
+        // Which of several things is on top. Where another thing that can take a click lay at the point as well, neither
+        // of them has to change for the other to be on top now: a class of the page or a style sheet does it, or a change
+        // of the other one. Which was on top when the image was taken is not known from here, so such a point is refused.
+        for (const [o, p] of w.places) {
+            if (o === el || x < p[0] || x > p[0] + p[2] || y < p[1] || y > p[1] + p[3])
+                continue;
+            if (holds(o, el) || holds(el, o))
+                continue;
+            // Something that was shown at the point when the image was taken and is no longer: taken out of the document,
+            // hidden, or moved away. It may have been what the image showed there (a panel over a button), and nothing of
+            // what lies there now had to change for that.
+            if (p[4]) {
+                const b = o.isConnected ? o.getBoundingClientRect() : undefined;
+                if (!b || !w.shown(o) || x < b.left || x > b.right || y < b.top || y > b.bottom) {
+                    return `a ${words(o)} that lay at the point when the frame was captured is no longer there (taken out, hidden or moved away): what the image showed at the point may have been it, and not the ${words(el)} that lies there now`;
+                }
+            }
+            if (!(p[4] || w.shown(o)))
+                continue;
+            let takes = true;
+            try {
+                takes = getComputedStyle(o).pointerEvents !== 'none';
+            }
+            catch { /* counted */ }
+            if (!takes)
+                continue;
+            if (w.state.style)
+                return `the styling of the page changed since the frame was captured (a class of the page or a style sheet), and a ${words(o)} lies at the point as well as the ${words(el)}: which of them is on top may have changed`;
+            for (let n = o; n; n = up(n))
+                if (n !== html && n !== body && w.attrs.has(n))
+                    return `a ${words(o)} that lies at the point as well as the ${words(el)} changed since the frame was captured: which of them is on top may have changed`;
+        }
         // the page itself (a point on its empty ground): where it lies is all there is to compare
-        if (el === document.documentElement || el === document.body)
+        if (el === html || el === body)
             continue;
         const control = closest(el, a.controls) ?? el;
+        // what a field holds, or whether a box is ticked, when the point is on it or on its label
+        const field = control instanceof HTMLLabelElement ? control.control : control;
+        if (field && w.states.has(field) && w.states.get(field) !== w.sig(field))
+            return `the ${words(field)} at the point holds something else than when the frame was captured, or is ticked where it was not: a script of the page changed it`;
         const row = closest(control, a.rows);
         const inRow = !!row && area(row) <= big;
         const scope = inRow ? row : control;
         const narrow = area(scope) <= big;
-        const mine = (c) => !!c && (c === el || c === scope || (narrow && holds(scope, c)));
-        for (const n of w.content) {
-            const c = n.nodeType === 1 ? n : n.parentNode;
-            if (mine(c))
-                return `${inRow ? `the ${words(scope)} the point lies in` : `the ${words(el)} at the point`} changed since the frame was captured`;
+        const said = `${inRow ? `the ${words(scope)} the point lies in` : `the ${words(el)} at the point`} changed since the frame was captured`;
+        if (w.content.has(el) || w.attrs.has(el) || w.content.has(scope) || w.attrs.has(scope))
+            return said;
+        if (narrow) {
+            const inside = changedIn(scope);
+            if (inside === undefined)
+                return `${inRow ? `the ${words(scope)} the point lies in` : `the ${words(el)} at the point`} holds more elements than are looked through for a change`;
+            if (inside)
+                return said;
         }
-        for (const c of w.attrs) {
-            if (mine(c))
-                return `${inRow ? `the ${words(scope)} the point lies in` : `the ${words(el)} at the point`} changed since the frame was captured`;
-            if (c !== document.documentElement && c !== document.body && holds(c, el))
-                return `a ${words(c)} the point lies in changed since the frame was captured, which may have changed what is shown at the point`;
+        for (let n = up(el); n; n = up(n)) {
+            if (n !== html && n !== body && n !== scope && w.attrs.has(n))
+                return `a ${words(n)} the point lies in changed since the frame was captured, which may have changed what is shown at the point`;
         }
     }
     return '';
@@ -206,39 +326,88 @@ const send = async (page, fn, arg, fresh) => {
 };
 /** Starts the watch of a frame that is about to be captured. undefined: the page cannot be watched, and gets no frame. */
 export async function startWatch(page) {
-    const r = await send(page, startInPage, { max: WALK_MAX, changedMax: CHANGED_MAX }, true);
+    const r = await send(page, startInPage, { max: WALK_MAX }, true);
     const v = r.value;
-    return v && typeof v.kept === 'number' ? { page, partial: !!v.partial } : undefined;
+    return v && typeof v.kept === 'number' && typeof v.id === 'number' ? { page, partial: !!v.partial, id: v.id } : undefined;
 }
 /**
  * Why the points of a frame no longer mean what its image showed there ('' when they do). 'gone': the document the
  * frame was captured in is no longer there, or the page could not be asked.
  */
 export async function askWatch(w, pts) {
-    const r = await send(w.page, askInPage, { pts: pts.map((p) => [p.x, p.y]), rows: ROWS, controls: CONTROLS }, false);
+    const r = await send(w.page, askInPage, { id: w.id, pts: pts.map((p) => [p.x, p.y]), rows: ROWS, controls: CONTROLS, scopeMax: SCOPE_MAX }, false);
     return r.lost || typeof r.value !== 'string' ? 'gone' : r.value;
+}
+/**
+ * Right after a frame's image was taken: did an embedded document come, go or change while it was? undefined: the
+ * page could not be asked (which is then no answer of "no").
+ */
+export async function framesTouched(w) {
+    const r = await send(w.page, tookInPage, { id: w.id }, false);
+    const v = r.value;
+    return r.lost || !v || typeof v.frames !== 'boolean' ? undefined : v.frames;
 }
 /** Ends a watch: nothing of the page is followed or kept any longer. Never an error of the caller. */
 export function endWatch(w) {
     if (!w || w.page.isClosed())
         return;
-    void send(w.page, (() => { globalThis.__fqw?.stop(); }), null, false).catch(() => { });
+    void send(w.page, ((a) => { globalThis.__fqw?.stop(a.id); }), { id: w.id }, false).catch(() => { });
 }
 /**
- * Two captures of one view, taken the same way: do they show the same around each point? true when they do, false when
+ * Whether the element at each point keeps its inside in a closed shadow root, where no script of any world can look:
+ * the browser itself is asked (a closed root can be on a custom element and on a plain <div> or <span> alike, so the
+ * name of the element does not tell). For such a part its box on the screen, else null. undefined: it could not be asked.
+ */
+export async function closedParts(page, pts) {
+    const l = await link(page);
+    if (!l || l.ctx === undefined)
+        return undefined;
+    const out = [];
+    for (const p of pts) {
+        let objectId;
+        try {
+            const at = await l.s.send('Runtime.evaluate', { contextId: l.ctx, returnByValue: false, expression: `(() => { let el = document.elementFromPoint(${Number(p.x)}, ${Number(p.y)}); for (let d = 0; el && el.shadowRoot && d < 12; d++) { const inner = el.shadowRoot.elementFromPoint(${Number(p.x)}, ${Number(p.y)}); if (!inner || inner === el) break; el = inner; } return el; })()` });
+            if (at.exceptionDetails)
+                return undefined;
+            objectId = at.result?.objectId;
+            if (!objectId) {
+                out.push(null);
+                continue;
+            }
+            const { node } = await l.s.send('DOM.describeNode', { objectId, depth: 0 });
+            if (!(node.shadowRoots ?? []).some((r) => r.shadowRootType === 'closed')) {
+                out.push(null);
+                continue;
+            }
+            const box = await l.s.send('Runtime.callFunctionOn', { objectId, returnByValue: true, functionDeclaration: 'function () { const r = this.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; }' });
+            const v = box.result?.value;
+            if (box.exceptionDetails || !Array.isArray(v) || v.length !== 4 || !v.every((n) => Number.isFinite(n)))
+                return undefined;
+            out.push({ x: v[0], y: v[1], w: v[2], h: v[3] });
+        }
+        catch {
+            return undefined;
+        }
+        finally {
+            // (whatever happened: the page's world keeps no reference of ours to the element)
+            if (objectId)
+                void l.s.send('Runtime.releaseObject', { objectId }).catch(() => { });
+        }
+    }
+    return out;
+}
+/**
+ * Two captures of one view, taken the same way: do they show the same at each place? true when they do, false when
  * a place differs, undefined when it could not be told. Bytes that are equal are the same image and nothing is decoded;
  * else both are decoded in the helper the server keeps for such work (never in the tested page) and the squares compared.
  */
-export async function samePixels(app, a, b, pts, half, signal) {
+export async function samePixels(app, a, b, areas, signal) {
     if (a.equals(b))
         return true;
     if (!app)
         return undefined;
-    let ctx;
     try {
-        ctx = await computeContext(app, signal);
-        const page = await ctx.newPage();
-        return await page.evaluate(async ({ one, two, pts, half }) => {
+        return await withImagePage(app, signal, (page) => page.evaluate(async ({ one, two, areas }) => {
             const bitmap = async (b64) => {
                 const raw = atob(b64);
                 const bytes = new Uint8Array(raw.length);
@@ -247,36 +416,36 @@ export async function samePixels(app, a, b, pts, half, signal) {
                 return createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
             };
             const [p, q] = await Promise.all([bitmap(one), bitmap(two)]);
-            if (p.width !== q.width || p.height !== q.height)
-                return false;
-            for (const [cx, cy] of pts) {
-                const x0 = Math.max(0, Math.floor(cx - half));
-                const y0 = Math.max(0, Math.floor(cy - half));
-                const w = Math.min(p.width, Math.ceil(cx + half)) - x0;
-                const h = Math.min(p.height, Math.ceil(cy + half)) - y0;
-                if (w <= 0 || h <= 0)
-                    continue;
-                const px = (bmp) => { const c = new OffscreenCanvas(w, h); const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(bmp, x0, y0, w, h, 0, 0, w, h); return g.getImageData(0, 0, w, h).data; };
-                const d1 = px(p);
-                const d2 = px(q);
-                // two captures of one screen decode alike; a place counts as changed when more than a few of its pixels differ clearly
-                let n = 0;
-                for (let i = 0; i < d1.length; i += 4)
-                    if (Math.abs(d1[i] - d2[i]) > 32 || Math.abs(d1[i + 1] - d2[i + 1]) > 32 || Math.abs(d1[i + 2] - d2[i + 2]) > 32)
-                        n++;
-                if (n > Math.max(3, (w * h) / 200))
+            try {
+                if (p.width !== q.width || p.height !== q.height)
                     return false;
+                for (const [ax, ay, aw, ah, strict] of areas) {
+                    const x0 = Math.max(0, Math.floor(ax));
+                    const y0 = Math.max(0, Math.floor(ay));
+                    const w = Math.min(p.width, Math.ceil(ax + aw)) - x0;
+                    const h = Math.min(p.height, Math.ceil(ay + ah)) - y0;
+                    if (w <= 0 || h <= 0)
+                        continue;
+                    const px = (bmp) => { const c = new OffscreenCanvas(w, h); const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(bmp, x0, y0, w, h, 0, 0, w, h); return g.getImageData(0, 0, w, h).data; };
+                    const d1 = px(p);
+                    const d2 = px(q);
+                    // two captures of one screen decode alike; a place counts as changed when more than a few of its pixels differ clearly
+                    let n = 0;
+                    for (let i = 0; i < d1.length; i += 4)
+                        if (Math.abs(d1[i] - d2[i]) > 32 || Math.abs(d1[i + 1] - d2[i + 1]) > 32 || Math.abs(d1[i + 2] - d2[i + 2]) > 32)
+                            n++;
+                    if (n > (strict ? 3 : Math.max(3, (w * h) / 200)))
+                        return false;
+                }
+                return true;
             }
-            return true;
-        }, { one: a.toString('base64'), two: b.toString('base64'), pts: pts.map((p) => [p.x, p.y]), half });
+            finally {
+                p.close();
+                q.close();
+            } // the page is kept: nothing of an image stays in it
+        }, { one: a.toString('base64'), two: b.toString('base64'), areas: areas.map((r) => [r.x, r.y, r.w, r.h, r.strict ? 1 : 0]) }));
     }
     catch {
         return undefined;
-    }
-    finally {
-        if (ctx) {
-            await within(ctx.close().catch(() => { }), 3000);
-            releaseCompute(ctx);
-        }
     }
 }

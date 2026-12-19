@@ -856,6 +856,9 @@ export class Session {
     for (const d of this.detachers.splice(0)) try { d(); } catch { /* context already gone */ }
     this.attachedPages = new WeakSet(); // a context that stays open (CDP) must get its page listeners again next time
     this.winNo = new WeakMap(); this.winSeq = 0; this.windowsTold = false; this.rawAt = undefined;
+    // a frame goes with its session: its image, the timer that would have ended it and what follows the page for it
+    // are not kept past the close (the page of an attached browser stays open: the watch is ended in it)
+    this.visual?.release?.();
     this.visual = undefined; this.visualGone = undefined; this.visualTold = false;
     if (this.obs && !this.obs.disposed) {
       this.obs.dispose();

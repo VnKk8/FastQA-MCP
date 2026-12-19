@@ -4,8 +4,9 @@
 // the page it shows, is good for one action, and ends with anything that may have changed what the image shows.
 // Nothing here runs on the ordinary path: a session that never asks for a frame pays for none of it.
 import { randomBytes } from 'node:crypto';
+import { DEFAULT_TIMEOUT } from './session.js';
 import { jpegSize } from './compute.js';
-import { askWatch, endWatch, samePixels, startWatch, PIXEL_BOX } from './visual-watch.js';
+import { askWatch, closedParts, endWatch, framesTouched, samePixels, startWatch, PIXEL_BOX } from './visual-watch.js';
 /** A frame older than this is not acted on: a hint that the screen may have moved on, never proof that it has not. */
 export const FRAME_TTL_MS = 5 * 60_000;
 /** JPEG quality of a frame: text and small marks stay readable, about a third of the bytes of quality 90. */
@@ -20,6 +21,23 @@ export const FRAME_MAX_PIXELS = 2_600_000;
 /** How much smaller than the view a frame's image is: 1 for a view that fits. */
 export function frameScale(w, h) {
     return Math.min(1, FRAME_MAX_EDGE / Math.max(w, h), Math.sqrt(FRAME_MAX_PIXELS / (w * h)));
+}
+/**
+ * The size a view of w × h is returned as: the view's own when it fits, else smaller by frameScale. Each side is a
+ * whole number next to the exact scaled side, and the two together keep the limits: where rounding to the nearest
+ * would put the image a few pixels over FRAME_MAX_PIXELS, both sides are rounded down.
+ */
+export function frameSize(w, h) {
+    const k = frameScale(w, h);
+    if (k >= 1)
+        return { width: w, height: h };
+    let width = Math.max(1, Math.round(w * k));
+    let height = Math.max(1, Math.round(h * k));
+    if (width * height > FRAME_MAX_PIXELS || width > FRAME_MAX_EDGE || height > FRAME_MAX_EDGE) {
+        width = Math.max(1, Math.floor(w * k));
+        height = Math.max(1, Math.floor(h * k));
+    }
+    return { width, height };
 }
 /**
  * How much a frame's covers are worked out for. Past any of these no frame is given: an image whose covers were cut off
@@ -41,6 +59,19 @@ export class VisualRefusal extends Error {
         this.code = code;
         this.sent = sent;
     }
+}
+/**
+ * Makes a frame the session's current one. A frame nobody acts on ends by itself when it is too old (FRAME_TTL_MS):
+ * what it keeps (an image, a watch in the page) is then released without waiting for the next call.
+ */
+export function keepFrame(session, f) {
+    session.visual = f;
+    // nothing of it is kept past its end: the image it was compared with, the watch (ended in the page), the timer
+    f.release = () => { endWatch(f.watch); if (f.expiry)
+        clearTimeout(f.expiry); f.raw = undefined; f.watch = undefined; f.expiry = undefined; };
+    f.expiry = setTimeout(() => { if (session.visual === f)
+        endFrame(session, `it is older than ${FRAME_TTL_MS / 60_000} minutes`); }, FRAME_TTL_MS + 500);
+    f.expiry.unref?.();
 }
 const finite = (n) => typeof n === 'number' && Number.isFinite(n);
 /** In the page: the geometry of the view, and what lies under a point. Reads no value of any field. */
@@ -92,7 +123,11 @@ function seenInPage(a) {
     }
     catch { /* an element without matches */ }
     const ref = c.getAttribute('data-fq') ?? '';
-    return { geom, hit: { kind, tag: kind === 'control' ? tag : raw, role: (c.getAttribute('role') || '').slice(0, 30), name, type, disabled, masked, ...(/^e\d+$/.test(ref) ? { ref } : {}) } };
+    // an element the page defined itself, hit as a whole, with no shadow root that can be looked into: its controls, if
+    // it draws any, may be in a closed root, where they are neither listed nor followed
+    // (not only an element with a name of the page's own: a closed root can be attached to these plain elements too)
+    const custom = (raw.includes('-') || /^(article|aside|blockquote|body|div|footer|h[1-6]|header|main|nav|p|section|span)$/.test(raw)) && !el.shadowRoot;
+    return { geom, hit: { kind, tag: kind === 'control' ? tag : raw, role: (c.getAttribute('role') || '').slice(0, 30), name, type, disabled, masked, ...(custom ? { custom } : {}), ...(/^e\d+$/.test(ref) ? { ref } : {}) } };
 }
 /** The view as the page reports it, checked: a page may put anything into these numbers. */
 function checked(g) {
@@ -136,10 +171,12 @@ async function coveredNow(page, sel) {
  * answer, or what it shows cannot be covered: then there is no list (a reason instead). One not on the screen is not
  * in the image and is not asked.
  */
+const embeddedOf = (page) => page.frames().filter((f) => f !== page.mainFrame() && !f.isDetached());
+const offScreen = (box, g) => !box || box.width <= 0 || box.height <= 0 || box.x >= g.w || box.y >= g.h || box.x + box.width <= 0 || box.y + box.height <= 0;
 async function shownFrames(page, g) {
-    const kids = page.frames().filter((f) => f !== page.mainFrame() && !f.isDetached());
+    const kids = embeddedOf(page);
     if (!kids.length)
-        return [];
+        return { on: [], off: [] };
     if (kids.length > MASK_FRAMES_MAX)
         return `the page embeds ${kids.length} documents, more than are checked for what must be covered`;
     const asked = await bounded(Promise.all(kids.map(async (f) => {
@@ -148,13 +185,27 @@ async function shownFrames(page, g) {
             return f.isDetached() ? 'gone' : 'unknown';
         const box = await el.boundingBox().catch(() => null);
         await el.dispose().catch(() => { });
-        if (!box || box.width <= 0 || box.height <= 0 || box.x >= g.w || box.y >= g.h || box.x + box.width <= 0 || box.y + box.height <= 0)
+        if (offScreen(box, g))
             return 'off';
         return (await f.evaluate(() => true).catch(() => false)) ? 'on' : 'unknown';
     })), MASK_ASK_MS);
     if (!asked || asked.includes('unknown'))
         return 'an embedded document on the screen did not answer (it may be loading), so what it shows could not be covered';
-    return kids.filter((_, i) => asked[i] === 'on');
+    return { on: kids.filter((_, i) => asked[i] === 'on'), off: kids.filter((_, i) => asked[i] !== 'on') };
+}
+/** The embedded documents that were off the screen before an image was taken: are they all still? false also when one cannot be asked. */
+async function stillOff(off, g) {
+    const asked = await bounded(Promise.all(off.map(async (f) => {
+        if (f.isDetached())
+            return true;
+        const el = await f.frameElement().catch(() => null);
+        if (!el)
+            return f.isDetached();
+        const box = await el.boundingBox().catch(() => null);
+        await el.dispose().catch(() => { });
+        return offScreen(box, g);
+    })), MASK_ASK_MS);
+    return !!asked && asked.every(Boolean);
 }
 /**
  * One image of the screen, in CSS pixels, with the frame its pixels are coordinates of. The view is read before and
@@ -193,24 +244,44 @@ export async function captureFrame(session, mask, shrink) {
     // a point inside an embedded document is not acted on
     if (sel.length > MASK_SELECTORS_MAX)
         return { refused: `no frame: privacy.maskSelectors holds ${sel.length} selectors, more than a frame's covers are worked out for (${MASK_SELECTORS_MAX})` };
-    const embedded = await shownFrames(page, before);
-    if (typeof embedded === 'string')
-        return { refused: `no frame: ${embedded}; call again, or act by name` };
-    const inFrames = embedded.flatMap((f) => [f.locator('input[type=password]'), ...sel.map((s) => f.locator(s))]);
-    const masks = await coveredNow(page, sel);
-    if (!masks)
-        return { refused: 'no frame: where the covered fields are could not be read (a selector of privacy.maskSelectors that cannot be read, or more places than are worked out), so a point could not be kept off them' };
-    // followed from before the capture: what changes while the image is taken counts as a change since
+    // followed from before the covers are looked for: what changes while they are found and the image is taken counts
+    // as a change since, and an embedded document that arrives in that time is known of
     const watch = await startWatch(page);
     if (!watch)
         return { refused: 'no frame: the page could not be followed for changes after the capture (the browser gave no connection for it), so a point could not be kept off a place that changed; act by name' };
+    let no = (refused) => { endWatch(watch); return { refused }; };
+    const kids = embeddedOf(page);
+    // (one that goes to another address meanwhile is the same frame to the browser driver and changes nothing in this
+    // document: the driver's own event of it is listened for, from here until the image is taken)
+    let navigated = false;
+    const onNav = (f) => { if (f !== page.mainFrame())
+        navigated = true; };
+    page.on('framenavigated', onNav);
+    const end = no;
+    no = (refused) => { page.off('framenavigated', onNav); return end(refused); };
+    const embedded = await shownFrames(page, before);
+    if (typeof embedded === 'string')
+        return no(`no frame: ${embedded}; call again, or act by name`);
+    const inFrames = embedded.on.flatMap((f) => [f.locator('input[type=password]'), ...sel.map((s) => f.locator(s))]);
+    const masks = await coveredNow(page, sel);
+    if (!masks)
+        return no('no frame: where the covered fields are could not be read (a selector of privacy.maskSelectors that cannot be read, or more places than are worked out), so a point could not be kept off them');
     const taken = await shoot(page, mask, inFrames);
-    if (typeof taken === 'string') {
-        endWatch(watch);
-        return { refused: `no frame: the screen could not be captured (${taken})` };
+    if (typeof taken === 'string')
+        return no(`no frame: the screen could not be captured (${taken})`);
+    // The embedded documents were looked for before the image was taken, and a page goes on in between: one that came,
+    // went, was changed or moved onto the screen meanwhile may show in the image with nothing covered in it. The image
+    // is then not given: the document says so (the watch), the browser's own list of them says so, and those that were
+    // off the screen are looked at once more.
+    {
+        const touched = await framesTouched(watch);
+        page.off('framenavigated', onNav);
+        const now = embeddedOf(page);
+        const same = touched === false && !navigated && now.length === kids.length && now.every((f, i) => f === kids[i]) && (!embedded.off.length || await stillOff(embedded.off, before));
+        if (!same)
+            return no('no frame: an embedded document of the page came, went or changed while the image was taken, so what it shows could not be covered for certain; call again, or act by name');
     }
     let image = taken;
-    const no = (refused) => { endWatch(watch); return { refused }; };
     const raw = taken;
     const size = jpegSize(image);
     const after = await read();
@@ -230,8 +301,8 @@ export async function captureFrame(session, mask, shrink) {
     // back by the two sizes, which are both known exactly.
     let shown = size;
     if (frameScale(size.width, size.height) < 1) {
-        const k = frameScale(size.width, size.height);
-        const small = await shrink?.(image, Math.max(1, Math.round(size.width * k)), Math.max(1, Math.round(size.height * k))).catch(() => undefined);
+        const to = frameSize(size.width, size.height);
+        const small = await shrink?.(image, to.width, to.height).catch(() => undefined);
         const got = small ? jpegSize(small) : undefined;
         if (!small || !got || got.width > size.width || got.height > size.height)
             return no(`no frame (unsupported_geometry): the window is ${size.width}×${size.height} px, more than a frame is returned as, and its image could not be made smaller here; a smaller window gives one (FASTQA_VIEWPORT, or open with a device)`);
@@ -246,7 +317,7 @@ export async function captureFrame(session, mask, shrink) {
         geom: after, masks, at: performance.now(), captureMs: Math.round(performance.now() - t0), bytes: image.length, watch, raw,
     };
     // whose the grey boxes inside embedded documents are, said as for the page's own (they are not counted: each would be asked again)
-    const within = embedded.length ? `privacy: in the ${embedded.length === 1 ? 'embedded document' : `${embedded.length} embedded documents`} on the screen, password fields${sel.length ? ' and what privacy.maskSelectors names' : ''} are covered by grey boxes as well; the boxes are FastQA's, not part of the page` : '';
+    const within = embedded.on.length ? `privacy: in the ${embedded.on.length === 1 ? 'embedded document' : `${embedded.on.length} embedded documents`} on the screen, password fields${sel.length ? ' and what privacy.maskSelectors names' : ''} are covered by grey boxes as well; the boxes are FastQA's, not part of the page` : '';
     return { frame, image, covered: [mask.note, within].filter(Boolean).join('\n') };
 }
 /** The text that goes with a frame's image: its id, its size and how it is used. Two lines. */
@@ -293,9 +364,16 @@ const where = (x, y) => `${Math.round(x * 10) / 10},${Math.round(y * 10) / 10}`;
 const again = 'screenshot {visual: true} gives a frame of the screen as it is now';
 /** A frame that is no longer acted on, with the reason said to the step that still names it. */
 export function endFrame(session, why) {
-    if (session.visual) {
-        session.visualGone = { id: session.visual.id, why };
-        endWatch(session.visual.watch);
+    const f = session.visual;
+    if (f) {
+        session.visualGone = { id: f.id, why };
+        if (f.release)
+            f.release();
+        else {
+            endWatch(f.watch);
+            f.raw = undefined;
+            f.watch = undefined;
+        }
     }
     session.visual = undefined;
 }
@@ -434,18 +512,45 @@ export async function aim(session, s) {
         }
     }
     // what a canvas draws is in no document: the screen once more, as the frame was taken, compared around the point
-    if (f.raw && ends.some((h) => h.kind === 'canvas')) {
+    // A part with a closed shadow root draws controls no document shows, and nothing follows them: all of the part
+    // must look as it did, not only the place of the point (two rows of it that changed places look alike at the point).
+    const areas = ends.flatMap((h, i) => h.kind === 'canvas' ? [{ x: pts[i].x - PIXEL_BOX, y: pts[i].y - PIXEL_BOX, w: 2 * PIXEL_BOX, h: 2 * PIXEL_BOX }] : []);
+    let part = '';
+    if (ends.some((h) => h.custom)) {
+        const closed = await closedParts(page, pts);
+        if (!closed)
+            throw new VisualRefusal('target_uncertain', 'whether the element at the point keeps its inside where no document shows it (a closed shadow root) could not be asked: nothing was sent');
+        closed.forEach((box, i) => {
+            if (!box)
+                return;
+            part = ends[i].tag;
+            // what such a part draws outside its own box (a list of no height that lays its rows out below itself) has no
+            // box to be compared as a whole, and a part of the box that is on the screen must be there to compare
+            const x0 = Math.max(0, box.x);
+            const y0 = Math.max(0, box.y);
+            const x1 = Math.min(geom.vw, box.x + box.w);
+            const y1 = Math.min(geom.vh, box.y + box.h);
+            const p = pts[i];
+            if (x1 - x0 < 1 || y1 - y0 < 1 || p.x < x0 || p.x > x1 || p.y < y0 || p.y > y1) {
+                throw new VisualRefusal('target_uncertain', `the <${part}> element at the point keeps its inside where the document does not show it, and draws it outside its own box here: it cannot be compared with the frame as a whole, so what lies at the point now is not known: nothing was sent`);
+            }
+            areas.push({ x: x0, y: y0, w: x1 - x0, h: y1 - y0, strict: true });
+        });
+    }
+    if (f.raw && areas.length) {
+        const drawn = { kind: part ? 'part' : 'canvas', tag: part };
         const embedded = await shownFrames(page, geom);
         const cover = typeof embedded === 'string' ? undefined : await session.screenshotMask({ every: true });
         const shot = typeof embedded === 'string' ? embedded : cover.layer === 'unknown' ? "FastQA's own indicator could not be confirmed gone from the page"
-            : await shoot(page, cover, embedded.flatMap((e) => [e.locator('input[type=password]'), ...sel.map((x) => e.locator(x))]));
-        const same = typeof shot === 'string' ? undefined : await samePixels(session.browser, f.raw, shot, pts, PIXEL_BOX, session.signal);
+            : await shoot(page, cover, embedded.on.flatMap((e) => [e.locator('input[type=password]'), ...sel.map((x) => e.locator(x))]));
+        const same = typeof shot === 'string' ? undefined : await samePixels(session.browser, f.raw, shot, areas, session.signal);
         if (session.signal?.aborted)
             throw new VisualRefusal('cancelled_before_input', 'the call was cancelled before any input was sent');
+        const what = drawn.kind === 'canvas' ? 'the canvas' : `the <${drawn.tag}> element`;
         if (same === undefined)
-            throw new VisualRefusal('target_uncertain', `the screen could not be compared with the frame at the point${typeof shot === 'string' ? ` (${shot})` : ''}, so what the canvas shows there now is not known: nothing was sent`);
+            throw new VisualRefusal('target_uncertain', `the screen could not be compared with the frame at the point${typeof shot === 'string' ? ` (${shot})` : ''}, so what ${what} shows there now is not known: nothing was sent`);
         if (!same) {
-            const said = 'what is drawn at the point changed since it was captured (the canvas was redrawn there)';
+            const said = drawn.kind === 'canvas' ? 'what is drawn at the point changed since it was captured (the canvas was redrawn there)' : `${what} at the point keeps its inside where the document does not show it, and it does not look as it did when the frame was captured`;
             endFrame(session, said);
             throw new VisualRefusal('stale_frame', `${f.id} ended: ${said}; nothing was sent. ${again}`);
         }
@@ -482,18 +587,33 @@ export async function confirm(session, s, a) {
     return again;
 }
 /** Where a page's mouse button may still be held after an input that could not be ended (see sendInput). */
-const heldOn = new WeakSet();
+const heldOn = new WeakMap();
+/**
+ * Marks a page whose button may still be down, with the button it is. A release that is answered late after all means
+ * the button is up: the mark it belongs to is then taken away, and never one that a later input set.
+ */
+function markHeld(page, button, pending, rec = { button }) {
+    heldOn.set(page, rec);
+    void pending.then(() => { if (heldOn.get(page) === rec)
+        heldOn.delete(page); }, () => { });
+}
 /**
  * Before any further input on a page whose button may still be held: one more release, bounded. A page that takes it
  * is in order again. One that does not is not acted on: every input there would be read as part of a drag.
  */
 export async function releaseHeld(page) {
-    if (!heldOn.has(page))
+    const rec = heldOn.get(page);
+    if (!rec)
         return;
-    const ok = await bounded(page.mouse.up().then(() => true), 2000);
-    if (!ok)
+    // the button that went down, not any button: a right button is not released by letting go of the left
+    const up = page.mouse.up({ button: rec.button });
+    const ok = await bounded(up.then(() => true), 2000);
+    if (!ok && heldOn.get(page) === rec)
+        markHeld(page, rec.button, up, rec);
+    if (!ok && heldOn.has(page))
         throw new Error('the mouse button of this page may still be held from an input that could not be ended, and it could not be released now: open the page again (open {fresh: true}) before acting on it');
-    heldOn.delete(page);
+    if (heldOn.get(page) === rec)
+        heldOn.delete(page);
 }
 export const mayBeHeld = (page) => heldOn.has(page);
 /**
@@ -517,6 +637,17 @@ export async function sendInput(session, s, a) {
     // the boundary: after everything that was read, and before the first event
     if (aborted())
         throw new VisualRefusal('cancelled_before_input', 'the call was cancelled before any input was sent');
+    // not only the caller's to look at (runner.ts releases before every step): no event leaves for a page whose button
+    // may still be down. One release is tried, and the input goes on only when the browser confirmed it.
+    if (heldOn.has(page)) {
+        // (a release was sent for it, so this is not "nothing was sent": the step at the point itself did not leave)
+        try {
+            await releaseHeld(page);
+        }
+        catch (e) {
+            throw new VisualRefusal('input_may_have_run', `the step at the point was not sent, and a release of the button was: ${e.message}`, true);
+        }
+    }
     frameOf(session, a.frame.id);
     endFrame(session, 'it was used by an action (a frame is for one)');
     const at = where(s.point.x, s.point.y);
@@ -526,15 +657,22 @@ export async function sendInput(session, s, a) {
     let stage = 'nothing';
     let failed;
     let cancelled = false;
+    let half = false;
+    // An event the browser never answers must not hold the call for ever: it is waited for as long as an action by name
+    // is (FASTQA_TIMEOUT_MS), then counted as failed, which is input that may have run and is ended as such below.
+    const answered = (p, what) => new Promise((ok, no) => {
+        const t = setTimeout(() => no(new Error(`the browser did not answer the ${what} in ${DEFAULT_TIMEOUT} ms`)), DEFAULT_TIMEOUT);
+        p.then((v) => { clearTimeout(t); ok(v); }, (e) => { clearTimeout(t); no(e); });
+    });
     const press = async (clickCount) => {
         stage = 'pressing';
-        await page.mouse.down({ button, clickCount });
+        await answered(page.mouse.down({ button, clickCount }), 'press');
         stage = 'held';
-        await page.mouse.up({ button, clickCount });
+        await answered(page.mouse.up({ button, clickCount }), 'release');
         stage = 'done';
     };
     try {
-        await page.mouse.move(x, y);
+        await answered(page.mouse.move(x, y), 'move');
         stage = 'moved';
         if (s.do === 'hover')
             stage = 'done';
@@ -542,13 +680,13 @@ export async function sendInput(session, s, a) {
             cancelled = true;
         else if (s.do === 'scroll') {
             stage = 'pressing';
-            await page.mouse.wheel(delta[0], delta[1]);
+            await answered(page.mouse.wheel(delta[0], delta[1]), 'wheel turn');
             stage = 'done';
         }
         else if (s.do === 'drag') {
             const end = a.to;
             stage = 'pressing';
-            await page.mouse.down();
+            await answered(page.mouse.down(), 'press');
             stage = 'held';
             for (let i = 1; i <= DRAG_MOVES; i++) {
                 // a cancel while the button is held: no further move, the button is released where it is
@@ -556,13 +694,20 @@ export async function sendInput(session, s, a) {
                     cancelled = true;
                     break;
                 }
-                await page.mouse.move(x + ((end.x - x) * i) / DRAG_MOVES, y + ((end.y - y) * i) / DRAG_MOVES);
+                await answered(page.mouse.move(x + ((end.x - x) * i) / DRAG_MOVES, y + ((end.y - y) * i) / DRAG_MOVES), 'move');
             }
         }
         else {
             await press(1);
-            if (s.do === 'dblclick')
-                await press(2);
+            // a cancel between the two clicks of a double click: the second is not sent, and the first is said as what it was
+            if (s.do === 'dblclick') {
+                if (aborted()) {
+                    cancelled = true;
+                    half = true;
+                }
+                else
+                    await press(2);
+            }
         }
     }
     catch (e) {
@@ -572,16 +717,19 @@ export async function sendInput(session, s, a) {
     const wasHeld = stage === 'held' || (stage === 'pressing' && s.do !== 'scroll');
     let released = true;
     if (wasHeld) {
-        released = (await bounded(page.mouse.up({ button }).then(() => true), 2000)) === true;
+        const up = page.mouse.up({ button });
+        released = (await bounded(up.then(() => true), 2000)) === true;
         if (!released)
-            heldOn.add(page);
+            markHeld(page, button, up);
         else if (s.do === 'drag' && stage === 'held' && !failed && !cancelled)
             stage = 'done';
     }
-    if (stage === 'done' && !failed)
+    if (stage === 'done' && !failed && !half)
         return;
     const tail = released ? 'not sent again; check the state of the page before anything is repeated'
         : 'the button could not be released and may still be held on this page: no further input is sent to it until it is; check the state of the page, or open it again (open {fresh: true})';
+    if (half && !failed)
+        throw new VisualRefusal('input_may_have_run', `the call was cancelled between the two clicks of the double click at ${at}: one click reached the page and the second was not sent; ${tail}`, true);
     if (stage === 'nothing')
         throw new VisualRefusal('input_may_have_run', `the pointer may have moved to ${at} before the ${s.do} failed (${why(failed)}); nothing was pressed; ${tail}`, true);
     if (stage === 'moved') {

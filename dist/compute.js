@@ -27,6 +27,7 @@ export async function stopCompute(maxMs) {
         return 'closed';
     helper = undefined;
     clearTimeout(h.idle);
+    // (a page kept for image work goes with its browser: its context's close event marks it)
     const closed = h.starting.then(b => closeBrowser(b, { maxMs }), () => 'closed');
     return await within(closed, maxMs) ? closed : 'pending';
 }
@@ -58,6 +59,76 @@ export async function computeContext(app, signal) {
     catch (e) {
         release();
         throw e;
+    }
+}
+const kept = new WeakMap();
+const IMAGE_IDLE_MS = 15_000;
+async function keep(app) {
+    const ctx = await computeContext(app);
+    try {
+        const k = { ctx, page: await ctx.newPage(), users: 0 };
+        ctx.once('close', () => { k.dead = true; clearTimeout(k.idle); });
+        // a page whose process died is still "open" to the driver: it is not used again
+        k.page.once('crash', () => { k.dead = true; });
+        return k;
+    }
+    catch (e) {
+        await within(ctx.close().catch(() => { }), 3000);
+        releaseCompute(ctx);
+        throw e;
+    }
+}
+async function letGo(app, k, mine) {
+    k.dead = true;
+    clearTimeout(k.idle);
+    if (kept.get(app) === mine)
+        kept.delete(app);
+    await within(k.ctx.close().catch(() => { }), 3000);
+    releaseCompute(k.ctx);
+}
+export async function withImagePage(app, signal, work) {
+    for (let tries = 0;; tries++) {
+        signal?.throwIfAborted();
+        let p = kept.get(app);
+        if (!p) {
+            p = keep(app);
+            kept.set(app, p);
+            const made = p;
+            made.catch(() => { if (kept.get(app) === made)
+                kept.delete(app); });
+        }
+        const mine = p;
+        const k = await mine;
+        // one that closed meanwhile (its idle time ran out, or its browser went) is not used: another is made, once
+        if (k.dead || k.page.isClosed()) {
+            if (kept.get(app) === mine)
+                kept.delete(app);
+            if (tries)
+                throw new Error('no page for image work');
+            continue;
+        }
+        clearTimeout(k.idle);
+        k.users++;
+        try {
+            signal?.throwIfAborted();
+            return await work(k.page);
+        }
+        finally {
+            // one that died while it worked (its process crashed) is let go of at once: the next piece of work makes another
+            if (k.dead && kept.get(app) === mine)
+                kept.delete(app);
+            if (!--k.users && k.dead)
+                void letGo(app, k, mine);
+            else if (!k.users) {
+                if (k.page.isClosed())
+                    void letGo(app, k, mine);
+                else {
+                    k.idle = setTimeout(() => { if (!k.users)
+                        void letGo(app, k, mine); }, IMAGE_IDLE_MS);
+                    k.idle.unref?.();
+                }
+            }
+        }
     }
 }
 // The only input here is Playwright's JPEG. SOF dimensions suffice for the

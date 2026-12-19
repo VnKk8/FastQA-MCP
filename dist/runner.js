@@ -622,6 +622,7 @@ export async function runStep(session, s, tmpl, o = {}) {
             // a click on a control of the document: what a form is sent with and whether a choice was already made are read
             // from that control, as for a click by name. On a canvas there is nothing of the kind to read.
             if (s.do === 'click' && a.hit.kind === 'control') {
+                const tRead = performance.now();
                 const h = await page.evaluateHandle(controlAtInPage, [a.at.x, a.at.y]).catch(() => undefined);
                 const before = await h?.asElement()?.evaluate(clickedInPage).catch(() => undefined);
                 await h?.dispose().catch(() => { });
@@ -630,6 +631,8 @@ export async function runStep(session, s, tmpl, o = {}) {
                     facts.push('it was already selected before the click');
                 // the page was read after the point was checked: the checks once more, at the moment of the input
                 a = await confirm(session, s, a);
+                // (the read of the form and the second look are time of the step as well: told apart from the checks before them)
+                visual.ms.confirm = Math.round(performance.now() - tRead);
             }
             visual.sent = 'uncertain';
             session.omissions.visual++;

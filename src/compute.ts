@@ -1,4 +1,4 @@
-import type { Browser, BrowserContext } from 'playwright';
+import type { Browser, BrowserContext, Page } from 'playwright';
 import { closeBrowser, knownHeadless, launch, within } from './session.js';
 
 // A lease covers context creation through its close event, including paused scripts.
@@ -32,6 +32,7 @@ export async function stopCompute(maxMs: number) {
   if (!h) return 'closed';
   helper = undefined;
   clearTimeout(h.idle);
+  // (a page kept for image work goes with its browser: its context's close event marks it)
   const closed = h.starting.then(b => closeBrowser(b, { maxMs }), () => 'closed' as const);
   return await within(closed, maxMs) ? closed : 'pending';
 }
@@ -57,6 +58,57 @@ export async function computeContext(app: Browser, signal?: AbortSignal): Promis
     ctx.once('close', () => releaseCompute(ctx));
     return ctx;
   } catch (e) { release(); throw e; }
+}
+
+/**
+ * One blank page kept for work on images FastQA itself captured: a screenshot made smaller, a frame made smaller, two
+ * captures compared. Making a context and a page for each such piece of work took about 80 ms, most of what the work
+ * cost; the page is made at the first use and closed when nothing used it for IMAGE_IDLE_MS. Only the bytes of
+ * captures are given to it, each piece of work keeps its values to itself, and no script of a tested page runs in it.
+ * Where the browser is not known to be headless it lives in the helper browser, as every such context does.
+ */
+interface Kept { ctx: BrowserContext; page: Page; users: number; idle?: NodeJS.Timeout; dead?: boolean }
+const kept = new WeakMap<Browser, Promise<Kept>>();
+const IMAGE_IDLE_MS = 15_000;
+async function keep(app: Browser): Promise<Kept> {
+  const ctx = await computeContext(app);
+  try {
+    const k: Kept = { ctx, page: await ctx.newPage(), users: 0 };
+    ctx.once('close', () => { k.dead = true; clearTimeout(k.idle); });
+    // a page whose process died is still "open" to the driver: it is not used again
+    k.page.once('crash', () => { k.dead = true; });
+    return k;
+  } catch (e) { await within(ctx.close().catch(() => {}), 3000); releaseCompute(ctx); throw e; }
+}
+async function letGo(app: Browser, k: Kept, mine: Promise<Kept>): Promise<void> {
+  k.dead = true; clearTimeout(k.idle);
+  if (kept.get(app) === mine) kept.delete(app);
+  await within(k.ctx.close().catch(() => {}), 3000);
+  releaseCompute(k.ctx);
+}
+export async function withImagePage<T>(app: Browser, signal: AbortSignal | undefined, work: (page: Page) => Promise<T>): Promise<T> {
+  for (let tries = 0; ; tries++) {
+    signal?.throwIfAborted();
+    let p = kept.get(app);
+    if (!p) { p = keep(app); kept.set(app, p); const made = p; made.catch(() => { if (kept.get(app) === made) kept.delete(app); }); }
+    const mine = p;
+    const k = await mine;
+    // one that closed meanwhile (its idle time ran out, or its browser went) is not used: another is made, once
+    if (k.dead || k.page.isClosed()) { if (kept.get(app) === mine) kept.delete(app); if (tries) throw new Error('no page for image work'); continue; }
+    clearTimeout(k.idle); k.users++;
+    try {
+      signal?.throwIfAborted();
+      return await work(k.page);
+    } finally {
+      // one that died while it worked (its process crashed) is let go of at once: the next piece of work makes another
+      if (k.dead && kept.get(app) === mine) kept.delete(app);
+      if (!--k.users && k.dead) void letGo(app, k, mine);
+      else if (!k.users) {
+        if (k.page.isClosed()) void letGo(app, k, mine);
+        else { k.idle = setTimeout(() => { if (!k.users) void letGo(app, k, mine); }, IMAGE_IDLE_MS); k.idle.unref?.(); }
+      }
+    }
+  }
 }
 
 // The only input here is Playwright's JPEG. SOF dimensions suffice for the
