@@ -2,6 +2,57 @@
 
 All notable changes to `fastqa-mcp`. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.4.2 (2026-12-19)
+
+Still eight tools, eight skills and six runtime dependencies, and no new setting. Two things: the residual risks that the review of 1.4.1 left open in visual targeting are closed, each with a test that fails on 1.4.1; and image work is faster, measured against 1.4.1 in paired runs. A plain screenshot takes about half the time, a frame of a large window about 40 % less, a point on a canvas that redraws about a quarter less. Everything else on the ordinary path measured unchanged.
+
+### Fixed
+
+- **A button that may still be held is released as the button it is.** When the release of a click or drag could not be confirmed, 1.4.1 kept the page from further input and later released the left button, also after a right click: the right button could stay down while the page was called in order. The mark now keeps the button, and the release is of that button. A release that the browser answers late after all is a confirmed release: its own mark is taken away and no second release is sent.
+- **A double click that is cancelled between its two clicks stops there.** 1.4.1 looked for a cancel before the first press only: the second click was still sent, and the step ended as a success. Now the second click is not sent, and the step is `input_may_have_run`: "one click reached the page and the second was not sent". It is never sent again.
+- **An event the browser never answers no longer holds the step.** Only the one release after a failed input was bounded (two seconds). Every event of an input by a point is now waited for as long as an action by name is (`FASTQA_TIMEOUT_MS`, 5 s unless set); past that it is input that may have run, the button is released, and the result says so.
+- **Which of two things is on top.** Two controls can lie at one place, and a class of `<body>`, a style sheet added to the page or a change of the one beneath can put the other on top without anything of the element under the point changing. On 1.4.1 the click then went to the other control (in the tests: `Delete all` instead of `Keep`). Now a point is refused (`stale_frame`) when another element that can take a click lay at the point as well, and the styling of the page changed since the frame, or that other element or something around it did. The same when something that was shown at the point is no longer there: a panel with `Close` over a `Delete all` button that the page takes out of the document, hides or moves away changes nothing of the button beneath, and on 1.4.1 the click meant for `Close` deleted. A control nothing else lies at is acted on as before, and what a page puts into a part of its own (a slot) is not taken for a second thing at the point.
+- **What a field holds, and whether a box is ticked.** A script that ticks a box or chooses another option changes no attribute and no node, so 1.4.1 saw no change and the click un-ticked the box. The state of form controls at the capture is now compared at the moment of the input (as a fingerprint kept inside the page's own browser world; of a password field nothing is kept), and a point on a control or its label whose state changed is refused.
+- **A part whose inside the document does not show (a closed shadow root).** Nothing inside it can be followed, and two rows of it that change places look the same at the point. For a point on such a part the screen is captured once more and all of the part must look as it did, or the step is refused. Whether the element at a point has a closed root is asked from the browser itself, for an element of the page's own naming and for a plain `<div>` or `<span>` alike (both can carry one). A part that draws outside its own box (a menu of no height that lays its rows out below itself) has no box to compare: a point on what it draws is refused (`target_uncertain`).
+- **A page that is busy elsewhere is not refused.** 1.4.1 kept apart at most 400 changed places of a frame; past that every point was refused, also one far from the changes. What changed is now marked on the elements themselves, without a limit, and a point is refused only for a change in its own element, row or surroundings.
+- **An embedded document that arrives while the image is taken.** The covers of a frame were worked out before the capture; a page could put an embedded document with a password field on the screen in between, and the image showed the field (in the test: 12 of 12 frames). The page is now followed from before the covers are looked for, and after the image is taken the embedded documents are compared with those before: if one came, went, was given another address, went to another address by itself or moved onto the screen, no frame is given and the result says to call again. An embedded document whose size or style is written anew all the time is still given frames.
+- **The size of a frame of a large view.** Where the pixel limit decided and both sides were rounded up, the image could be a few pixels over 2.6 million (1302×1997 was returned as it was: 2,600,094 pixels). Both sides are then rounded down.
+- **What a frame keeps ends with it.** A frame nobody acts on ends by itself after its five minutes and lets go of its image and of what follows the page, without waiting for the next call; so does the frame of a session that is closed, also in an attached browser (`FASTQA_CDP_URL`), whose page stays open: what followed the page for the frame is ended in it. The end of an older frame cannot end what follows the page for a newer one.
+- **A page kept from input says what was sent.** A step for a page whose button could not be released was "refused before input … nothing was sent" although a release of the button had been tried once more. It is now `input_may_have_run`: the step at the point was not sent, and a release of the button was.
+
+### Faster
+
+- **One page is kept for image work.** Making a plain screenshot smaller, making the frame of a large window smaller and comparing two captures each made a browser context and a page of their own first, which took about 80 ms and was most of what the work cost. One blank page is now kept for it and closed after 15 seconds without use. It is given only the bytes of captures, keeps nothing between uses, is replaced when its process dies, and lives where such work lived before: in the session's own headless browser, or in the separate helper browser of a headed or attached session.
+- Measured against 1.4.1 on one machine, both builds warm, the same local pages, calls in alternating order, no model:
+
+| Call, p50 (p95) in ms | View | 1.4.1 | 1.4.2 |
+|---|---|---|---|
+| `screenshot {}` | 1280×800 | 68.4 (76.6) | 31.7 (41.6) |
+| `screenshot {}` | 2560×1305 | 90.8 (100.4) | 48.5 (58.4) |
+| `screenshot {visual: true}` | 2560×1305 | 89.6 (98.3) | 51.4 (60.7) |
+| frame, click by a point, check | 2560×1305 | 201.0 (202.0) | 154.6 (169.5) |
+| click by a point on a canvas that redraws elsewhere, with a check | 1280×800 | 171.2 (173.3) | 122.1 (123.1) |
+| the same | 2560×1305 | 183.8 (191.8) | 136.4 (141.3) |
+| eight lanes at once, half by name and half by a point on such a canvas: one round | 1280×800 | 246.8 (262.5) | 186.6 (207.5) |
+
+- Unchanged, 100 paired rounds at 1280×800: a click with a check p95 124.5 → 124.3 ms, a fill 109.2 → 108.7, a form of 12 steps 218.1 → 218.1, a snapshot 3.7 → 3.5, an open 109.7 → 109.8; a click by a point on a control 118.2 → 118.0, on a still canvas 134.2 → 133.2. The standard journey of `npm run perf` (30 samples) 1295.4 → 1295.6 ms, its replay 1274 → 1281; the tool list is the same 17,343 bytes. A cold start (connect, first open, first act, close; 15 runs each) 931 → 928 ms.
+- A region of the screen captured alone, in place of the whole view, was measured and is not faster in Chromium (a capture waits for a frame of the browser whatever its size), so the second capture of a canvas point is still of the whole view.
+
+### What it costs
+
+- A frame's capture asks the page once more after the image is taken (whether an embedded document changed meanwhile): 16.7 → 17.3 ms at p50 at 1280×800, p95 unchanged (33.8 → 33.4).
+- In a view large enough for its frame to be made smaller (2560×1305), the step by a point that follows the frame measured 1.5 ms slower on a control (mean 98.6 → 100.1 ms over 200 paired rounds; p95 107.6 → 104.0), and on a still canvas 127.3 → 129.1 (inside the noise of the measurement; p95 137.7 → 145.4). The frame before it is 38 ms faster. At 1280×800 there is no such difference.
+- A point on an element that can carry a shadow root and shows none (an element of the page's own naming, a `<div>`, a `<span>`, a `<section>` and the like; not a button, a link or a field) asks the browser whether it has a closed one: two short calls. Where it has one, the screen is captured a second time, as for a canvas.
+- The timings of an action by a point have one more clock, `confirm` (the read of the control and the second look of a click on one); the four from 1.4.0 are unchanged.
+
+### Known limits
+
+- Which of two things is on top is not worked out: where another element that takes clicks lay at the point and the styling of the page changed, the point is refused whether or not the order changed. On layered pages (a fixed header over content) a new frame is then needed after a class of `<body>` or a style sheet changed.
+- A part with a closed shadow root that animates, or an application that lives wholly in one, is refused by a point every time: all of the part must look as it did. A password field inside a closed shadow root is not found by the covers of any screenshot (as before: no selector reaches into a closed root); cover its host with `privacy.maskSelectors`.
+- A style rule changed through the style sheet's own interface (`insertRule`), with no node or attribute changed, is not seen as a change of the styling.
+- A picker window that answers its opener and closes itself inside its own click handler was seen once in about forty CI runs to end as a failed step although the click had worked (since 1.4.0). It did not happen in 150 local runs, with the window closing on four different events, so nothing was changed for it.
+- The contracts of three parts of visual targeting (the path of a drag against covered places, the size and mapping of a scaled frame, the life of a frame and its input) are written down with independent references under `verification/`, for development only: not in the package. They are tests and a bounded model, not proofs.
+
 ## 1.4.1 (2026-12-18)
 
 Still eight tools, eight skills and six runtime dependencies, and no new setting: one existing setting takes one more value. A reliability release for visual targeting (1.4.0): six ways in which a point could reach the wrong place, show what must stay covered or leave a call's state unclear are closed, each with a test that fails on 1.4.0. The ordinary path does none of the new work and was measured against 1.4.0: unchanged.
