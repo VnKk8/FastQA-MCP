@@ -25,14 +25,14 @@ import { existsSync, statSync, writeFileSync, renameSync, readFileSync, unlinkSy
 import { randomUUID } from 'node:crypto';
 import { underLock } from './review-lock.js';
 import { fileURLToPath } from 'node:url';
-import { computeContext, releaseCompute, stopCompute, jpegPixels } from './compute.js';
+import { withImagePage, stopCompute, jpegPixels } from './compute.js';
 import { inputRequired, isInputRequiredResult } from '@modelcontextprotocol/server';
 import { auditA11y, renderA11y } from './a11y.js';
 import { ConfigError, loadConfig, describeConfig } from './config.js';
 import { redactor, Redactor } from './privacy/redact.js';
 import { queryEvidence } from './evidence/query.js';
 import { installServices, exportBundle, bugDraft, mergeDiscovery, discoveryView, recordBaseline, noteSnapshot } from './services.js';
-import { captureFrame, endFrame, expired, frameText, pointProblem } from './visual-frame.js';
+import { captureFrame, endFrame, expired, frameText, keepFrame, pointProblem } from './visual-frame.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { VERSION } from './version.js';
@@ -1653,34 +1653,36 @@ const SHOT_PIXELS = { view: 600_000, full: 900_000 };
 async function scaleDown(session, buf, maxPixels) {
     if (!SCALE_SHOTS || !session.browser)
         return { buf, note: '' };
-    let ctx;
     try {
         const pixels = jpegPixels(buf);
         if (pixels && Math.sqrt(maxPixels / pixels) > 0.9)
             return { buf, note: '' };
-        ctx = await computeContext(session.browser, session.signal);
-        const page = await ctx.newPage();
-        const r = await page.evaluate(async ({ b64, max }) => {
+        const r = await withImagePage(session.browser, session.signal, (page) => page.evaluate(async ({ b64, max }) => {
             const raw = atob(b64);
             const bytes = new Uint8Array(raw.length);
             for (let i = 0; i < raw.length; i++)
                 bytes[i] = raw.charCodeAt(i);
             const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
-            const s = Math.min(1, Math.sqrt(max / (bmp.width * bmp.height)));
-            if (s > 0.9)
-                return { w: bmp.width, h: bmp.height, scale: 1, out: '' };
-            const w = Math.max(1, Math.round(bmp.width * s));
-            const h = Math.max(1, Math.round(bmp.height * s));
-            const c = new OffscreenCanvas(w, h);
-            const g = c.getContext('2d');
-            g.imageSmoothingQuality = 'high';
-            g.drawImage(bmp, 0, 0, w, h);
-            const small = new Uint8Array(await (await c.convertToBlob({ type: 'image/jpeg', quality: 0.7 })).arrayBuffer());
-            let bin = '';
-            for (let i = 0; i < small.length; i += 0x8000)
-                bin += String.fromCharCode(...small.subarray(i, i + 0x8000));
-            return { w: bmp.width, h: bmp.height, scale: s, out: btoa(bin) };
-        }, { b64: buf.toString('base64'), max: maxPixels });
+            try {
+                const s = Math.min(1, Math.sqrt(max / (bmp.width * bmp.height)));
+                if (s > 0.9)
+                    return { w: bmp.width, h: bmp.height, scale: 1, out: '' };
+                const w = Math.max(1, Math.round(bmp.width * s));
+                const h = Math.max(1, Math.round(bmp.height * s));
+                const c = new OffscreenCanvas(w, h);
+                const g = c.getContext('2d');
+                g.imageSmoothingQuality = 'high';
+                g.drawImage(bmp, 0, 0, w, h);
+                const small = new Uint8Array(await (await c.convertToBlob({ type: 'image/jpeg', quality: 0.7 })).arrayBuffer());
+                let bin = '';
+                for (let i = 0; i < small.length; i += 0x8000)
+                    bin += String.fromCharCode(...small.subarray(i, i + 0x8000));
+                return { w: bmp.width, h: bmp.height, scale: s, out: btoa(bin) };
+            }
+            finally {
+                bmp.close();
+            } // the page is kept: nothing of an image stays in it
+        }, { b64: buf.toString('base64'), max: maxPixels }));
         if (!r.out)
             return { buf, note: '' };
         return { buf: Buffer.from(r.out, 'base64'), note: `shown at ${Math.round(r.scale * 100)}% of ${r.w}×${r.h} px: screenshot {target} gives a part at full size` };
@@ -1688,22 +1690,13 @@ async function scaleDown(session, buf, maxPixels) {
     catch {
         return { buf, note: '' };
     }
-    finally {
-        if (ctx) {
-            await within(ctx.close().catch(() => { }), 3000);
-            releaseCompute(ctx);
-        }
-    }
 }
 /** A JPEG made smaller, to a width and a height, in a blank page of a context of its own (as scaleDown): undefined when that cannot be done. */
 async function resizeTo(session, buf, width, height) {
     if (!session.browser)
         return undefined;
-    let ctx;
     try {
-        ctx = await computeContext(session.browser, session.signal);
-        const page = await ctx.newPage();
-        const out = await page.evaluate(async ({ b64, w, h }) => {
+        const out = await withImagePage(session.browser, session.signal, (page) => page.evaluate(async ({ b64, w, h }) => {
             const raw = atob(b64);
             const bytes = new Uint8Array(raw.length);
             for (let i = 0; i < raw.length; i++)
@@ -1713,22 +1706,17 @@ async function resizeTo(session, buf, width, height) {
             const g = c.getContext('2d');
             g.imageSmoothingQuality = 'high';
             g.drawImage(bmp, 0, 0, w, h);
+            bmp.close();
             const small = new Uint8Array(await (await c.convertToBlob({ type: 'image/jpeg', quality: 0.75 })).arrayBuffer());
             let bin = '';
             for (let i = 0; i < small.length; i += 0x8000)
                 bin += String.fromCharCode(...small.subarray(i, i + 0x8000));
             return btoa(bin);
-        }, { b64: buf.toString('base64'), w: width, h: height });
+        }, { b64: buf.toString('base64'), w: width, h: height }));
         return out ? Buffer.from(out, 'base64') : undefined;
     }
     catch {
         return undefined;
-    }
-    finally {
-        if (ctx) {
-            await within(ctx.close().catch(() => { }), 3000);
-            releaseCompute(ctx);
-        }
     }
 }
 server.registerTool('screenshot', {
@@ -1756,7 +1744,7 @@ server.registerTool('screenshot', {
         const got = await captureFrame(session, await session.screenshotMask({ every: true }), (image, w, h) => resizeTo(session, image, w, h));
         if ('refused' in got)
             return text(session, got.refused);
-        session.visual = got.frame;
+        keepFrame(session, got.frame);
         const file = session.cfg.artifacts.screenshots ? await saveShot(got.image, lane.key, session.cfg.artifacts.maxScreenshots) : undefined;
         const words = [frameText(got.frame), got.covered, file ? `screenshot saved: ${file}` : ''].filter(Boolean).join('\n');
         return { content: [{ type: 'image', data: got.image.toString('base64'), mimeType: 'image/jpeg' }, { type: 'text', text: words }] };

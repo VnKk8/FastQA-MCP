@@ -970,6 +970,9 @@ export class Session {
         this.winSeq = 0;
         this.windowsTold = false;
         this.rawAt = undefined;
+        // a frame goes with its session: its image, the timer that would have ended it and what follows the page for it
+        // are not kept past the close (the page of an attached browser stays open: the watch is ended in it)
+        this.visual?.release?.();
         this.visual = undefined;
         this.visualGone = undefined;
         this.visualTold = false;

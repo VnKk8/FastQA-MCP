@@ -124,9 +124,11 @@ export interface ActionRecord {
     /**
      * Clocks of this action, in ms, each measured on its own (they are not parts of one total): `capture` the frame's
      * image, `held` from the frame's result to this action (the agent's time with the image, not the browser's),
-     * `validate` the checks before input, `dispatch` the input itself. One that was not reached is absent.
+     * `validate` the checks before input, `confirm` the read of the control and the second look of a click on one
+     * (after `validate`, before `dispatch`; absent where there is none), `dispatch` the input itself. One that was not
+     * reached is absent.
      */
-    ms?: { capture?: number; held?: number; validate?: number; dispatch?: number };
+    ms?: { capture?: number; held?: number; validate?: number; confirm?: number; dispatch?: number };
   };
 }
 
