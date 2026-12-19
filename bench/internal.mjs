@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { jpegPixels, computeContext, stopCompute } from '../dist/compute.js';
+import { jpegPixels, computeContext, stopCompute, withImagePage } from '../dist/compute.js';
 import { acceptsForms, answerOf, nativeForm, formOf, refuseQuestion } from '../dist/ask.js';
 import { Marks, checkPlace, checkKey } from '../dist/marks.js';
 
@@ -50,6 +50,69 @@ test('unknown or attached browser is never used for internal work',async()=>{
     await assert.rejects(computeContext(app,AbortSignal.abort()));
   }finally{await Promise.all([a.close(),b.close()]);await stopCompute(4000)}
   assert.equal(a.browser().isConnected(),false);
+});
+
+test('image work: one page is kept between uses, shared, never in an unknown browser, and made again when it is gone', async () => {
+  const app = { newContext() { throw Error('visible context'); } };
+  try {
+    const seen = [];
+    const one = await withImagePage(app, undefined, async (page) => { seen.push(page); return 'a'; });
+    const two = await withImagePage(app, undefined, async (page) => { seen.push(page); return 'b'; });
+    assert.deepEqual([one, two], ['a', 'b']);
+    assert.equal(seen[0], seen[1], 'the same page is used again');
+    assert.equal(seen[0].url(), 'about:blank');
+    const both = await Promise.all([withImagePage(app, undefined, async (p) => p), withImagePage(app, undefined, async (p) => p)]);
+    assert.equal(both[0], both[1], 'work at the same time shares it');
+    assert.equal(seen[0].context().browser().contexts().length, 1, 'one context for all of it');
+    // a call that was cancelled does no work, and work that fails gives its own error and leaves the page
+    let ran = false;
+    await assert.rejects(withImagePage(app, AbortSignal.abort(), async () => { ran = true; }));
+    assert.equal(ran, false);
+    await assert.rejects(withImagePage(app, undefined, async () => { throw new Error('work failed'); }), /work failed/);
+    assert.equal(await withImagePage(app, undefined, async (p) => p), seen[0]);
+    // a page that went away is not used: another is made
+    await seen[0].context().close();
+    const again = await withImagePage(app, undefined, async (page) => page);
+    assert.notEqual(again, seen[0]); assert.equal(again.isClosed(), false);
+    // the helper is stopped (as at shutdown): the kept page goes with it, and the next use starts both again
+    const old = again.context().browser();
+    await stopCompute(4000);
+    assert.equal(old.isConnected(), false);
+    const fresh = await withImagePage(app, undefined, async (page) => page);
+    assert.notEqual(fresh.context().browser(), old); assert.equal(fresh.isClosed(), false);
+  } finally { await stopCompute(4000); }
+});
+test('image work: a kept page whose process crashed is not used again', { timeout: 40_000 }, async () => {
+  const app = { newContext() { throw Error('visible context'); } };
+  try {
+    const page = await withImagePage(app, undefined, async (p) => p);
+    // the page's process dies while work is under way: the driver still calls the page open
+    const crashed = new Promise((ok) => page.once('crash', ok));
+    await assert.rejects(withImagePage(app, undefined, async (p) => {
+      const s = await p.context().newCDPSession(p);
+      s.send('Page.crash').catch(() => {});
+      await crashed;
+      return p.evaluate(() => 1, undefined);
+    }));
+    assert.equal(page.isClosed(), false, 'a crashed page is still "open" to the driver');
+    const next = await withImagePage(app, undefined, async (p) => [p, await p.evaluate(() => 1 + 1)]);
+    assert.notEqual(next[0], page, 'another page is made');
+    assert.equal(next[1], 2, 'and it works');
+    // (the crashed one is closed in the background: nothing of it stays)
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(next[0].context().browser().contexts().length, 1);
+  } finally { await stopCompute(4000); }
+});
+test('image work: the kept page is closed when nothing used it for a while', { timeout: 40_000 }, async () => {
+  const app = { newContext() { throw Error('visible context'); } };
+  try {
+    const page = await withImagePage(app, undefined, async (p) => p);
+    await new Promise((r) => setTimeout(r, 8_000));
+    assert.equal(page.isClosed(), false);
+    assert.equal(await withImagePage(app, undefined, async (p) => p), page, 'a use starts the time anew');
+    await new Promise((r) => setTimeout(r, 17_000));
+    assert.equal(page.isClosed(), true, 'closed after fifteen seconds without a use');
+  } finally { await stopCompute(4000); }
 });
 
 test('form ownership, bounded capacity and expiry use the original question',async()=>{

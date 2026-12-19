@@ -243,6 +243,70 @@ test('a click whose release fails is released once more, and reported as input t
   assert.deepEqual(r.calls, ['move', 'down', 'up', 'up']);
   assert.equal(mayBeHeld(r.page), false);
 });
+test('C07 a right button whose release failed is released as the right button, and input waits for it', async () => {
+  const r = rig({ failOn: 'up' });
+  await assert.rejects(sendInput(r.session, { do: 'rightclick', point: P }, r.aim), may(/could not be released and may still be held/));
+  assert.equal(mayBeHeld(r.page), true);
+  const ups = []; r.page.mouse.up = async (o) => { ups.push(o); };
+  await releaseHeld(r.page);
+  assert.deepEqual(ups, [{ button: 'right' }], 'the release names the button that went down');
+  assert.equal(mayBeHeld(r.page), false);
+  // the left button of a drag, the same way
+  const d = rig({ failOn: 'up' });
+  await assert.rejects(sendInput(d.session, DRAG, d.aim), may(/could not be released/));
+  const left = []; d.page.mouse.up = async (o) => { left.push(o); };
+  await releaseHeld(d.page);
+  assert.deepEqual(left, [{ button: 'left' }]);
+});
+test('C07 a release that still fails keeps the page from input, whichever button it is', async () => {
+  const r = rig({ failOn: 'up' });
+  await assert.rejects(sendInput(r.session, { do: 'rightclick', point: P }, r.aim), may());
+  await assert.rejects(releaseHeld(r.page), /may still be held/);
+  await assert.rejects(releaseHeld(r.page), /may still be held/);
+  assert.equal(mayBeHeld(r.page), true);
+});
+test('C08 a double click cancelled after its first click: the second is never sent, and the result says one click ran', async () => {
+  const r = rig({ abortOn: ['up', 1] });
+  await assert.rejects(sendInput(r.session, { do: 'dblclick', point: P }, r.aim), may(/cancelled between the two clicks of the double click at 10,20: one click reached the page and the second was not sent/));
+  assert.deepEqual(r.calls, ['move', 'down', 'up'], 'one press and one release, no second press');
+  assert.deepEqual(r.args[1], [{ button: 'left', clickCount: 1 }]);
+  assert.equal(mayBeHeld(r.page), false);
+  assert.equal(r.session.visual, undefined, 'the frame is used up: the input is not sent again');
+  // a cancel that comes with the first press already: the same
+  const early = rig({ abortOn: ['down', 1] });
+  await assert.rejects(sendInput(early.session, { do: 'dblclick', point: P }, early.aim), may(/one click reached the page/));
+  assert.deepEqual(early.calls, ['move', 'down', 'up']);
+  // a double click that is not cancelled is still two presses, and a single click cancelled during itself is a click that ran
+  const whole = rig(); await sendInput(whole.session, { do: 'dblclick', point: P }, whole.aim);
+  assert.deepEqual(whole.calls, ['move', 'down', 'up', 'down', 'up']);
+  const one = rig({ abortOn: ['up', 1] }); await sendInput(one.session, CLICK, one.aim);
+  assert.deepEqual(one.calls, ['move', 'down', 'up']);
+});
+test('C09 a release answered late: the page is in order again without a second release, and a later mark is not taken away by it', { timeout: 15_000 }, async () => {
+  const r = rig();
+  // the release of the click itself fails; the one release that follows is answered, but late
+  let late; let n = 0; r.page.mouse.up = (o) => { r.calls.push('up'); r.args.push([o]); if (++n === 1) return Promise.reject(new Error('up failed')); return new Promise((ok) => { late = ok; }); };
+  await assert.rejects(sendInput(r.session, { do: 'rightclick', point: P }, r.aim), may(/could not be released/));
+  assert.equal(mayBeHeld(r.page), true);
+  late(); await new Promise((ok) => setImmediate(ok));
+  assert.equal(mayBeHeld(r.page), false, 'the browser answered the release after all');
+  const before = r.calls.length; await releaseHeld(r.page);
+  assert.equal(r.calls.length, before, 'no second release is sent');
+  // an old release that is answered after a newer input marked the page again leaves the newer mark
+  const s = rig(); const answers = [];
+  s.page.mouse.up = () => new Promise((ok) => { answers.push(ok); });
+  await assert.rejects(sendInput(s.session, DRAG, s.aim), may());                                    // mark 1, release 1 pending
+  s.page.mouse.up = async () => {}; await releaseHeld(s.page);                                       // released by a second release
+  assert.equal(mayBeHeld(s.page), false);
+  s.page.mouse.up = () => new Promise(() => {});
+  s.session.visual = s.aim.frame; s.aim.frame.at = performance.now();
+  await assert.rejects(sendInput(s.session, DRAG, s.aim), may());                                    // mark 2 (left)
+  assert.equal(mayBeHeld(s.page), true);
+  answers[0](); await new Promise((ok) => setImmediate(ok));
+  assert.equal(mayBeHeld(s.page), true, 'the late answer of the first release does not clear the second mark');
+  const ups = []; s.page.mouse.up = async (o) => { ups.push(o); }; await releaseHeld(s.page);
+  assert.deepEqual(ups, [{ button: 'left' }]);
+});
 test('C06 another page, a closed page, a navigation or an action since the checks: refused at the last moment, nothing sent', async () => {
   const cases = [
     [(r) => { r.session.page = { isClosed: () => false }; }, /another window or page is acted on now/],
@@ -355,4 +419,52 @@ test('C06 a call cancelled between the two looks: refused before any input', asy
   r.ctl.abort();
   await assert.rejects(confirm(r.session, step, a), (e) => e.code === 'cancelled_before_input' && e.sent === false);
   assert.deepEqual(r.calls, []);
+});
+
+// ---- I06: what a frame keeps is released with it
+import { keepFrame, endFrame } from '../dist/visual-frame.js';
+test('I06 a frame that ends keeps nothing: its image, its watch and its timer are let go, and a newer frame is not touched', () => {
+  const page = { isClosed: () => true };
+  const mk = (id) => ({ id, page, at: performance.now(), raw: Buffer.alloc(1000), watch: { page, partial: false, id: 1 } });
+  const session = { visual: undefined, visualGone: undefined };
+  const one = mk('V-00000001'); keepFrame(session, one);
+  assert.equal(session.visual, one);
+  assert.ok(one.expiry, 'a frame nobody acts on ends by itself');
+  assert.equal(one.expiry.hasRef(), false, 'its timer keeps no process open');
+  endFrame(session, 'a newer frame was asked for');
+  assert.equal(session.visual, undefined);
+  assert.deepEqual([one.raw, one.watch, one.expiry], [undefined, undefined, undefined]);
+  assert.deepEqual(session.visualGone, { id: 'V-00000001', why: 'a newer frame was asked for' });
+  // ending when there is no frame is nothing; the end of an older frame is not the end of a newer one
+  endFrame(session, 'again'); assert.equal(session.visualGone.why, 'a newer frame was asked for');
+  const two = mk('V-00000002'); keepFrame(session, two);
+  assert.ok(two.raw && two.watch && two.expiry);
+  endFrame(session, 'done'); assert.equal(two.raw, undefined);
+});
+test('I06 a session that closes lets go of its frame in a page that stays open (an attached browser): the watch is ended there', async () => {
+  const sent = [];
+  const cdp = { send: async (method, params) => { sent.push([method, params?.expression ?? '']); return method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'F' } } } : method === 'Page.createIsolatedWorld' ? { executionContextId: 7 } : { result: { value: { kept: 0, partial: false, id: 1 } } }; } };
+  const page = { isClosed: () => false, context: () => ({ newCDPSession: async () => cdp }) };
+  const { startWatch } = await import('../dist/visual-watch.js');
+  const watch = await startWatch(page);
+  assert.ok(watch, 'the watch started in the stand-in page');
+  const f = { id: 'V-00000003', page, at: performance.now(), raw: Buffer.alloc(1000), watch };
+  const session = { visual: undefined, visualGone: undefined };
+  keepFrame(session, f);
+  const before = sent.length;
+  // what Session.closeContext does with the frame it holds
+  session.visual.release();
+  await new Promise((ok) => setImmediate(ok)); await new Promise((ok) => setImmediate(ok));
+  assert.deepEqual([f.raw, f.watch, f.expiry], [undefined, undefined, undefined]);
+  const end = sent.slice(before).filter(([m, e]) => m === 'Runtime.evaluate' && /\.stop\(/.test(e));
+  assert.equal(end.length, 1, 'the page is told to end the watch');
+});
+test('C09 a page whose button could not be released: the step is not "nothing was sent", for a release was', async () => {
+  const r = rig({ failOn: 'up' });
+  await assert.rejects(sendInput(r.session, DRAG, r.aim), may());
+  assert.equal(mayBeHeld(r.page), true);
+  r.session.visual = r.aim.frame; r.aim.frame.at = performance.now();
+  const before = r.calls.length;
+  await assert.rejects(sendInput(r.session, CLICK, r.aim), (e) => e.code === 'input_may_have_run' && e.sent === true && /the step at the point was not sent, and a release of the button was/.test(e.message));
+  assert.deepEqual(r.calls.slice(before), ['up'], 'one release, and no move or press');
 });
