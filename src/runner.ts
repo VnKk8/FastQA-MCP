@@ -1604,14 +1604,19 @@ class SentError extends Error {}
 function refusedBeforeInput(full: string): boolean {
   // eslint-disable-next-line no-control-regex
   const lines = full.split('\n').map((l) => l.replace(/\u001b\[[0-9;]*m/g, '').trim()).filter(Boolean);
+  const REFUSED = /element is not (visible|enabled|stable|editable|attached)|intercepts pointer events|outside of the viewport|element was detached|not attached to the DOM/;
   let i = -1;
   for (let k = lines.length - 1; k >= 0 && i < 0; k--) if (/^- (attempting|retrying) .*action$/.test(lines[k])) i = k;
   if (i >= 0) {
     const rest = lines.slice(i + 1);
-    if (rest.some((l) => /element is not (visible|enabled|stable|editable|attached)|intercepts pointer events|outside of the viewport|element was detached|not attached to the DOM/.test(l))) return true;
+    if (rest.some((l) => REFUSED.test(l))) return true;
     if (/ (click|dblclick|hover|tap) action$/.test(lines[i])) return !rest.some((l) => /^- performing /.test(l));
     return /^- retrying /.test(lines[i]) && rest.every((l) => /^- waiting \d+ms$/.test(l));
   }
+  // a log without attempts is FastQA's own, of a control that keeps moving (moving.ts): its last line is why the act
+  // was not counted (covered, disabled, hidden, never still), found by the control's own guard before a handler ran
+  const log = lines.filter((l) => l.startsWith('- '));
+  if (log.length && REFUSED.test(log[log.length - 1])) return true;
   return lines.some((l) => /^- waiting for /.test(l)) && !lines.some((l) => /locator resolved to|elementHandle\./.test(l));
 }
 
