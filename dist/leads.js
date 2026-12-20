@@ -388,6 +388,8 @@ export function typedLeads(pieces, typed, said, max = 4) {
     }
     return out;
 }
+/** "you sent "Paid" in "Status" (answered 201)": what was sent and how the server answered, never that it was saved */
+const sent = (e) => `you sent ${q(e.value)} in ${q(e.label)}${e.answered ? ` (answered ${e.answered})` : ''}`;
 const norm = (s) => s.replace(/\s+/g, ' ').trim().toLowerCase();
 const words = (s) => norm(s).replace(/[^\p{L}\p{N} ]/gu, ' ').replace(/\s+/g, ' ').trim();
 const YES = /^(oui|ja|yes|si|sí|sim|tak|da|ano|áno|igen|kyllä|jā|taip|jah|evet|ya|ja\.|✓|✔|x|true|1)$/i;
@@ -458,7 +460,7 @@ export function echoLeads(p, entries, said, max = 4) {
                 if (!own || shows(row[1] ?? '', e, p.lang) !== false)
                     continue;
                 said.add(key);
-                out.push(`you saved ${q(e.value)} in ${q(e.label)}; ${t.title ? `${q(t.title)} ` : 'this record '}shows ${q(`${row[0]} ${row[1] || '(nothing)'}`)}`);
+                out.push(`${sent(e)}; ${t.title ? `${q(t.title)} ` : 'this record '}shows ${q(`${row[0]} ${row[1] || '(nothing)'}`)}`);
                 continue;
             }
             const c = t.headers.findIndex((h) => h && sameLabel(h, e.label));
@@ -473,7 +475,7 @@ export function echoLeads(p, entries, said, max = 4) {
             const r = rows[judged.indexOf(false)];
             const anchor = anchors.find((a) => a !== e && r.some((cell, i) => i !== c && norm(cell).includes(norm(a.value))));
             said.add(key);
-            out.push(`you saved ${q(e.value)} in ${q(e.label)}; ${t.title ? `${q(t.title)}: ` : ''}the row of ${q(anchor.value)} shows ${q(`${t.headers[c]} ${r[c] || '(nothing)'}`)}${rows.length > 1 ? ` (${rows.length} rows of it, none with the value)` : ''}`);
+            out.push(`${sent(e)}; ${t.title ? `${q(t.title)}: ` : ''}the row of ${q(anchor.value)} shows ${q(`${t.headers[c]} ${r[c] || '(nothing)'}`)}${rows.length > 1 ? ` (${rows.length} rows of it, none with the value)` : ''}`);
         }
     }
     return out;

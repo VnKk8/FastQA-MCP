@@ -11,6 +11,7 @@ import { refuseQuestion } from './ask.js';
 import { effectLine, eventText, tiedOf, FACT } from './facts.js';
 import { keptLine, emptied } from './kept.js';
 import { sentIdeas } from './forms.js';
+import { foldLines } from './util/text.js';
 /** How long after its action a suspected silent failure or dead click is watched before it is judged (only then). */
 const SUSPECT_WAIT_MS = 1000;
 /** Steps after which the page is given a bounded moment to settle (the 0.3 set, plus cookies, upload, swipe, scroll and back). */
@@ -37,9 +38,10 @@ export const READS_MAX = 24;
 /**
  * What the read steps of a batch said, as facts under each read (step index → lines). Lines that every read of three or
  * more holds (a site's menu, a table's head, a value all records share) are given once, under the first read, so that
- * what differs between the pages stands out and is not paid for again. A line a page holds several times is given once
- * with its count (a repeated row may be intended: it is not dropped). Each read names its page; past the batch's budget
- * a read's remaining lines are counted, never left out silently. Page text is quoted: it is data, never a step.
+ * what differs between the pages stands out and is not paid for again. A line a page holds several times is given with
+ * its count (a repeated row may be intended: it is not dropped): once for a run of it, else where it stands, each
+ * time (foldLines). Each read names its page; past the batch's budget a read's remaining lines are counted, never left out
+ * silently. Page text is quoted: it is data, never a step.
  */
 export function readFacts(reads, asked, shown) {
     const out = new Map();
@@ -72,7 +74,7 @@ export function readFacts(reads, asked, shown) {
             n++;
         }
         left -= used;
-        return { said: parts.join(' · '), cut: counts.size - n };
+        return { said: parts.join(' · '), cut: counts.length - n };
     };
     let origin = '';
     try {
@@ -86,22 +88,22 @@ export function readFacts(reads, asked, shown) {
     for (const r of reads) {
         const f = [];
         if (!commonSaid && common.size && !r.field) {
-            const c = list(common, Math.min(1_500, left));
+            const c = list([...common], Math.min(1_500, left));
             f.push(`in all ${pages.length} reads, given once: ${c.said || '(not shown: the batch\'s read budget ran out)'}${c.cut ? ` (+${c.cut} more lines in all of them)` : ''}`);
             commonSaid = true;
         }
         const page = r.url === prev ? 'same page' : where(r.url);
         prev = r.url;
+        // a line all reads hold is said here only when this read holds it more often, once with its count; any other line
+        // as foldLines gives it: a repeat that some rows hold and others do not stays where it stands
         let mine;
         if (r.field)
-            mine = countsOf(r.lines);
+            mine = [...countsOf(r.lines)];
         else {
-            mine = new Map();
-            for (const [l, k] of counted.get(r)) {
-                const rest = k - (common.get(l) ?? 0);
-                if (rest > 0)
-                    mine.set(l, common.has(l) ? k : rest);
-            }
+            const k = counted.get(r);
+            const said = new Set();
+            mine = foldLines(r.lines).filter(([l]) => !common.has(l) || (!said.has(l) && (said.add(l), k.get(l) > common.get(l))))
+                .map(([l, n]) => (common.has(l) ? [l, k.get(l)] : [l, n]));
         }
         // a field is one value: it is given even past the budget (a value of 300 characters at most)
         const c = list(mine, r.field ? 320 : Math.max(0, Math.min(each, left)));
@@ -346,10 +348,10 @@ export async function runBatch(session, steps, o) {
                 // in its fields (a refused form shown again with what was typed): for the rest of this call, a record that does
                 // not show them is a lead (leads.ts echoLeads)
                 if (r.ok && o.kind === 'act' && session.pendingEntries.length && session.page && /^(click|dblclick|press|check|uncheck|select)$/.test(step.do)) {
-                    const wrote = [...obs.requests.values()].some((q) => q.batchId === batch.batchId && q.association?.actionId === action.actionId && !/^(GET|HEAD|OPTIONS)$/.test(q.method) && q.status !== undefined && q.status < 400);
+                    const wrote = [...obs.requests.values()].find((q) => q.batchId === batch.batchId && q.association?.actionId === action.actionId && !/^(GET|HEAD|OPTIONS)$/.test(q.method) && q.status !== undefined && q.status < 400);
                     if (wrote) {
                         const held = await session.page.evaluate(() => Array.from(document.querySelectorAll('input:not([type=checkbox]):not([type=radio]):not([type=hidden]),textarea')).map((e) => e.value.trim()).filter(Boolean)).catch(() => []);
-                        const saved = session.pendingEntries.splice(0).filter((e) => !(e.kind === 'text' && held.includes(e.value)));
+                        const saved = session.pendingEntries.splice(0).filter((e) => !(e.kind === 'text' && held.includes(e.value))).map((e) => ({ ...e, answered: wrote.status }));
                         if (saved.length) {
                             session.justSaved = saved;
                             session.entriesSaved++;

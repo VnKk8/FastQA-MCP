@@ -86,8 +86,35 @@ function retried(obs: Observer, f: Finding): { n: number; afterMs: number; statu
 }
 const afterText = (ms: number) => (ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1).replace(/\.0$/, '')}s`);
 
+/**
+ * The action a result line names for a finding: its first association, or, for a line marked "(again)", the action of
+ * its latest occurrence (the one this result reports), when that is another action.
+ */
+export function shownAction(f: Finding, again = false): Association {
+  const last = again ? f.actions?.[f.actions.length - 1] : undefined;
+  if (!last || (last.actionId ?? '') === (f.association.actionId ?? '')) return f.association;
+  return { ...last, reason: f.association.reason };
+}
+
+/** True when the finding has an occurrence after this action (any of its occurrences, not only the first one). */
+export function cameAfter(f: Finding, action: string): boolean {
+  return [f.association, ...(f.actions ?? [])].some((a) => a.actionId === action || !!a.candidateActionIds?.includes(action));
+}
+
+/**
+ * ", also after A-3 click "Archive"": the other actions the finding's occurrences came after than the one shown (at
+ * most 3 named, then how many more). '' when every occurrence came after that one action, the common case.
+ */
+export function alsoAfter(obs: Observer, f: Finding, shown: Association): string {
+  const ids = [...new Set([f.association, ...(f.actions ?? [])].map((a) => a.actionId).filter((id): id is string => !!id && id !== shown.actionId))];
+  if (!ids.length) return '';
+  const one = (id: string) => { const a = obs.actions.get(id); return a ? `${id} ${a.label}` : id; };
+  return `, also after ${ids.slice(0, 3).map(one).join(', ')}${ids.length > 3 ? ` and ${ids.length - 3} more` : ''}`;
+}
+
 export function findingLine(obs: Observer, f: Finding, again = false): string {
-  const where = `${f.late ? 'late · ' : ''}${obs.actions.describe(f.association)}`;
+  const at = shownAction(f, again);
+  const where = `${f.late ? 'late · ' : ''}${obs.actions.describe(at)}${alsoAfter(obs, f, at)}`;
   const t = shortIn(f, f.title);
   const base = t.length > 160 ? t.slice(0, 159) + '…' : t;
   // a failed call the page sent again: said with what came back, since a page that got its data on a second try is
@@ -105,13 +132,14 @@ export function findingLine(obs: Observer, f: Finding, again = false): string {
  */
 /**
  * The explanation of a finding in its session. Related symptoms are folded in instead of adding lines: when the failed
- * call was one of several submissions of its action and others succeeded, that is said as a partial success.
+ * call was one of several submissions of its action and others were answered without an error, that is said as a
+ * possible partial success: a status alone does not prove that any part of it took effect.
  */
 export function explainFinding(obs: Observer, f: Finding): Explanation {
   const e = explain(f, (a) => obs.actions.describe(a));
   const mixed = f.association.actionId && f.requestIds.length ? partialSuccess({ requests: obs.requestsOf(f.association.actionId) }) : undefined;
   if (mixed && mixed.bad.some((r) => f.requestIds.includes(r.id))) {
-    e.impact += `; other calls of the same action succeeded (${mixed.ok.slice(0, 3).map((r) => `${r.method} ${r.path} ${r.status}`).join(', ')}): a partial success`;
+    e.impact += `; other calls of the same action were answered without an error (${mixed.ok.slice(0, 3).map((r) => `${r.method} ${r.path} ${r.status}`).join(', ')}): possibly a partial success (not verified)`;
   }
   // a parse error the page catches leaves no trace: said when nothing was logged after it, so that a clean console is
   // not read as "it worked". An error that was logged (an uncaught one is a JS-EXCEPTION) is a finding of its own.

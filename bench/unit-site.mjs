@@ -67,6 +67,58 @@ test('the result shown is the real output the README quotes, line for line', () 
   assert.ok(lines.some((l) => l.includes('POST /api/notifications 500')) && lines.some((l) => l.startsWith('PASSED')));
 });
 
+test('the vision part shows real output, names refusal codes of the reference, and its picture is drawn in the page', () => {
+  const ref = readFileSync('docs/REFERENCE.md', 'utf8').replace(/\r\n/g, '\n');
+  const part = /<section class="part" id="sight">([\s\S]*?)<\/section>/.exec(html)?.[1] ?? '';
+  assert.ok(part, 'the part');
+  const pre = /<pre class="result still"><code>([\s\S]*?)<\/code><\/pre>/.exec(part);
+  assert.ok(pre, 'its result');
+  const lines = text(pre[1]).split('\n').filter((l) => l.trim());
+  // the shapes the product writes: a frame line, a step sent by a point, a step refused before input
+  assert.ok(lines.some((l) => /^Visual frame V-[0-9a-f]{8} · \d+×\d+ px · x,y are pixels of this image, 0,0 at its top left$/.test(l)), 'the frame line');
+  assert.ok(lines.some((l) => /^✓ click \[visual\] "[^"]+" — input sent to a canvas at \d+,\d+ of V-[0-9a-f]{8} · what it drew is not observed: the outcome is not established by this step/.test(l)), 'a click that claims only that input was sent');
+  assert.ok(lines.some((l) => /^✗ click \[visual\] "[^"]+" — refused before input \(stale_frame\): .*; nothing was sent$/.test(l)), 'a refusal before input');
+  assert.equal(new Set(lines.join(' ').match(/V-[0-9a-f]{8}/g)).size, 1, 'one frame through the whole example');
+  const codes = [...part.matchAll(/<ul class="refuse">([\s\S]*?)<\/ul>/g)].flatMap((m) => [...m[1].matchAll(/<code>([a-z_]+)<\/code>/g)].map((c) => c[1]));
+  assert.ok(codes.length >= 4 && new Set(codes).size === codes.length, 'refusal codes, each once');
+  for (const c of codes) assert.ok(ref.includes('`' + c + '`'), `${c} is a refusal code in the reference`);
+  assert.match(part, /role="img" aria-label="[^"]{60,}"/, 'the picture has a description');
+  assert.match(part, /illustration/, 'and is said to be an illustration');
+  assert.doesNotMatch(part, /<img\b/, 'drawn in the page: no picture file');
+  assert.match(part, /only says that input was sent/, 'the limit is on the page');
+  assert.doesNotMatch(text(part), /computer use|sees the page|understands/i, 'no claim past what it does');
+});
+
+test('the skills the page names are the README\'s eight, with what each helps with, and are said to come from the server', () => {
+  const part = /<section class="part" id="skills">([\s\S]*?)<\/section>/.exec(html)?.[1] ?? '';
+  assert.ok(part, 'the part');
+  const onPage = [...part.matchAll(/<li[^>]*><code>(fastqa-[a-z-]+)<\/code><span>([^<]+)<\/span><\/li>/g)].map((m) => [m[1], text(m[2])]);
+  const inReadme = [...readme.matchAll(/^\| `(fastqa-[a-z-]+)` \| (.+?) \|$/gm)].map((m) => [m[1], m[2]]);
+  assert.equal(inReadme.length, 8, 'the README table');
+  assert.deepEqual(onPage, inReadme, 'the same eight, the same words, the same order');
+  assert.match(text(part), /MCP server serves eight short skills along with its eight tools/, 'they come from the server');
+  assert.match(text(part), /loads a skill's text only when the agent decides it helps/, 'loaded when needed');
+  assert.match(text(part), /grants nothing/, 'a skill grants no permission');
+  for (const said of ['Claude Code 2.1.332 or later', 'experimental.mcp_skills', 'about 2,500 characters', 'about 2,600']) {
+    assert.ok(text(part).includes(said), `page: ${said}`);
+    assert.ok(readme.replace(/\*\*/g, '').includes(said.replace(/^about /, '')), `README: ${said}`);
+  }
+  assert.ok(html.includes('href="https://github.com/VnKk8/FastQA-MCP/blob/main/docs/REFERENCE.md#agent-skills-130"'), 'leads to the reference');
+  assert.match(readFileSync('docs/REFERENCE.md', 'utf8'), /^#+ Agent Skills \(1\.3\.0\)$/m, 'which has that heading');
+});
+
+test('a link to the page is shown with a picture: og:image is a 1200×630 PNG the site publishes', () => {
+  assert.match(html, /<meta property="og:image" content="https:\/\/fastqa-mcp\.com\/og\.png">/, 'a full address: a share preview does not resolve a relative one');
+  assert.match(html, /<meta property="og:image:width" content="1200">\s*<meta property="og:image:height" content="630">/);
+  assert.match(html, /<meta property="og:image:alt" content="[^"]{20,}">/);
+  assert.match(html, /<meta name="twitter:card" content="summary_large_image">/);
+  const png = readFileSync('site/og.png');
+  assert.equal(png.subarray(1, 4).toString('latin1'), 'PNG');
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1200, 630], 'the size the page states');
+  assert.ok(png.length < 300_000, 'small enough for a preview to fetch');
+  assert.ok(existsSync('docs/media/make-og.mjs'), 'and the script that draws it from the page');
+});
+
 test('the finding line is the one red thing on the page', () => {
   assert.match(html, /<span class="bug">F-001 HIGH <b class="stamp">NET-5XX<\/b> POST \/api\/notifications returned 500/, 'the finding line is marked');
   assert.equal(html.match(/class="bug"/g).length, 1, 'only that line');
@@ -92,10 +144,10 @@ test('the rules the page names are the rules of the reference, every one of them
 });
 
 test('install lines and figures are the ones the README gives', () => {
-  for (const line of ['/plugin install fastqa --marketplace VnKk8/FastQA-MCP', 'claude mcp add fastqa -- npx -y fastqa-mcp@latest']) {
-    assert.ok(readme.includes(line), `README: ${line}`);
-    assert.ok(text(html).includes(line), `page: ${line}`);
-  }
+  const line = 'claude mcp add fastqa -- npx -y fastqa-mcp@latest';
+  assert.ok(readme.includes(line), `README: ${line}`);
+  assert.equal(text(html).split(line).length - 1, 2, 'the page gives it at the top and under Install');
+  assert.doesNotMatch(html, /plugin|marketplace/i, 'the page offers no plugin: it is not in a directory a reader can install from');
   const json = /<pre class="cmd"[^>]*><code>(\{[\s\S]*?\})<\/code><\/pre>/.exec(html)?.[1];
   assert.ok(json, 'the JSON entry for other clients');
   const entry = JSON.parse(text(json));
@@ -111,7 +163,7 @@ test('install lines and figures are the ones the README gives', () => {
 test('every command block gets a Copy button that names what it copies, and copying sends nothing', () => {
   const blocks = [...html.matchAll(/<pre class="cmd"([^>]*)><code>([\s\S]*?)<\/code><\/pre>/g)];
   assert.equal(blocks.length, (html.match(/<pre class="cmd"/g) || []).length, 'every command block has its code inside');
-  assert.ok(blocks.length >= 4, 'the hero command and the three install ways');
+  assert.ok(blocks.length >= 3, 'the hero command and the two install ways');
   for (const [, attrs, code] of blocks) {
     assert.match(attrs, /^ data-copy="the [^"]+"$/, `a name for the Copy button: ${text(code).slice(0, 40)}`);
     assert.doesNotMatch(text(code), /^\s*[$>#]\s/, 'no prompt sign is copied');

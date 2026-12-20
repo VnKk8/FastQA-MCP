@@ -25,17 +25,37 @@ new EventSource('/events').onmessage = (e) => { change[e.data](); drawn(e.data);
 const post = (what) => `fetch('/api/${what}', { method: 'POST' })`;
 
 // Two controls at one place, told apart only by which is on top; one that stands alone; a tick box and a choice.
-const STACK = (twins) => `${head('Stack', `#a,#b{position:absolute;left:300px;top:100px;width:200px;height:60px;border:0;font-size:16px}
+const STACK = (twins, many, spin) => `${head('Stack', `${many ? Array.from({ length: 20001 }, (_, i) => `.r${i}{color:#000}`).join('') : ''}#a,#b{position:absolute;left:300px;top:100px;width:200px;height:60px;border:0;font-size:16px}
 #a{z-index:2;background:${twins ? '#d8e8f8' : '#19A88F'}}#b{z-index:1;background:${twins ? '#d8e8f8' : '#c0392b'}}
-body.flip #a{z-index:1}body.flip #b{z-index:2}#b.up{z-index:3}body.dark{background:#223}`)}
+body.flip #a{z-index:1}body.flip #b{z-index:2}#b.up{z-index:3}body.dark{background:#223}
+#sw.on ~ #b{z-index:3}#sw.pe ~ #a{pointer-events:none}body:has(#flag:checked) #b{z-index:3}#box:focus-within ~ #b{z-index:3}#mark ~ #b{z-index:3}
+@keyframes turn{to{transform:rotate(360deg)}}#spin{animation:turn 1s linear infinite}`)}
 <h1 style="position:absolute;left:20px;top:10px;margin:0">Stack</h1>
+${spin ? '<div id="spin" style="position:absolute;left:20px;top:200px;width:30px;height:30px;background:#888"></div>' : ''}
+<div id="box" style="position:absolute;left:20px;top:500px;width:200px;height:30px"><input id="sink" aria-label="Search" style="width:180px"></div>
+<input type="checkbox" id="flag" aria-label="Flag" style="position:absolute;left:20px;top:560px">
+<p id="note" style="position:absolute;left:20px;top:600px;margin:0">Note</p>
+<button type="button" id="ico" style="position:absolute;left:700px;top:300px;width:200px;height:60px" onclick="${post('ico')}"><span style="pointer-events:none;display:inline-block;width:150px;height:40px;line-height:40px">Star</span></button>
+<div id="sw"></div>
 <button type="button" id="a" onclick="${post('keep')}">${twins ? 'Open' : 'Keep'}</button>
 <button type="button" id="b" onclick="${post('wipe')}">${twins ? 'Open' : 'Delete all'}</button>
 <button type="button" id="solo" style="position:absolute;left:300px;top:300px;width:200px;height:60px" onclick="${post('solo')}">Save</button>
+<div id="pair2"><button type="button" id="c" style="position:absolute;left:700px;top:100px;width:200px;height:60px;border:0;background:#c0392b" onclick="${post('wipe2')}">Delete all</button><button type="button" id="d" style="position:absolute;left:700px;top:100px;width:200px;height:60px;border:0;background:#19A88F" onclick="${post('keep2')}">Keep</button></div>
 <label style="position:absolute;left:20px;top:420px;width:260px;height:30px"><input type="checkbox" id="agree" onchange="fetch('/api/agree?now=' + this.checked, { method: 'POST' })"> I agree to the terms</label>
 <label style="position:absolute;left:320px;top:420px;width:260px;height:30px"><input type="checkbox" id="news" onchange="fetch('/api/news?now=' + this.checked, { method: 'POST' })"> Send me the news</label>
 <script>
+const made = new CSSStyleSheet(); document.adoptedStyleSheets = [made];
+const own = document.styleSheets[0];
 const change = {
+  // R55: the style sheet itself is changed by a script, and no node or attribute of the document is
+  insert() { own.insertRule('#a{z-index:1}', own.cssRules.length); own.insertRule('#b{z-index:2}', own.cssRules.length); },
+  rule() { for (const r of own.cssRules) if (r.selectorText === '#b') r.style.zIndex = '5'; },
+  replace() { made.replaceSync('#a{z-index:1}#b{z-index:2}'); },
+  adopt() { const s = new CSSStyleSheet(); s.replaceSync('#a{z-index:1}#b{z-index:2}'); document.adoptedStyleSheets = [made, s]; },
+  // a rule that restyles the page and moves nothing
+  tint() { own.insertRule('body{background:#223}', own.cssRules.length); },
+  // the one beneath is put after the other in the document: the order of the two is all that changes
+  reorder() { document.getElementById('d').after(document.getElementById('c')); },
   // a class of <body> turns the order of the two around: nothing of either control changes
   flip() { document.body.classList.add('flip'); },
   // the same by a style sheet that is added to <head>
@@ -46,6 +66,21 @@ const change = {
   theme() { document.body.classList.add('dark'); },
   // a script ticks the box: no attribute and no node of the document changes
   tick() { document.getElementById('agree').checked = true; },
+  // C1: which of the two is on top is turned around with nothing of either changing
+  // a class of a sibling that comes before them, read by a sibling rule
+  on() { document.getElementById('sw').classList.add('on'); },
+  // the same sibling's class makes the one on top take no clicks: the click falls through to the one beneath
+  pe() { document.getElementById('sw').classList.add('pe'); },
+  // a box ticked by a script elsewhere (a property: no mutation at all), read by :has()
+  flag() { document.getElementById('flag').checked = true; },
+  // an animation raises the one beneath (no mutation, no rule text)
+  anim() { document.getElementById('b').animate([{ zIndex: 3 }, { zIndex: 3 }], { duration: 1e9, fill: 'forwards' }); },
+  // a script moves the focus into a box elsewhere, read by :focus-within
+  focus() { document.getElementById('sink').focus(); },
+  // a node is put in elsewhere, read by a sibling rule
+  mark() { const m = document.createElement('span'); m.id = 'mark'; document.body.insertBefore(m, document.getElementById('a')); },
+  // an attribute of something unrelated far from every control
+  attr() { document.getElementById('note').setAttribute('data-seen', '1'); },
 };
 ${LISTEN}</script></body></html>`;
 
@@ -103,6 +138,29 @@ const change = {
 };
 ${LISTEN}</script></body></html>`;
 
+// R56: a password field inside a closed shadow root, in the colour the tests look for in an image; ?empty: it holds
+// nothing; ?open: the same field in a root that can be looked into.
+const VAULT = (empty, open) => `${head('Vault')}<h1 style="position:absolute;left:20px;top:10px;margin:0">Vault</h1>
+<div id="vault" style="position:absolute;left:300px;top:100px;width:200px;height:60px"></div>
+<button type="button" id="far" style="position:absolute;left:300px;top:300px;width:200px;height:60px" onclick="${post('far')}">Save</button>
+<script>
+document.getElementById('vault').attachShadow({ mode: '${open ? 'open' : 'closed'}' }).innerHTML = '<input type="password" value="${empty ? '' : 'not-for-an-image'}" aria-label="Code" style="position:absolute;left:0;top:0;width:200px;height:60px;box-sizing:border-box;border:0;background:#ff00ff;color:#ff00ff">';
+const change = { none() {} };
+${LISTEN}</script></body></html>`;
+
+// R60: a page that keeps the browser from answering one event of the mouse for a while (its handler does not return),
+// once. Every event of the mouse that reaches the button is told to the server, numbered in the order it arrived.
+const LATE = (on, ms) => `${head('Late')}<button type="button" id="go" style="position:absolute;left:300px;top:100px;width:200px;height:60px">Go</button>
+<script>
+let n = 0, held = false;
+const go = document.getElementById('go');
+for (const type of ['mousemove', 'mousedown', 'mouseup', 'click']) go.addEventListener(type, () => {
+  const k = ++n;
+  if (type === '${on}' && !held) { held = true; const t = Date.now(); while (Date.now() - t < ${ms}) {} }
+  fetch('/api/' + String(k).padStart(2, '0') + '-' + type, { method: 'POST' });
+});
+</script></body></html>`;
+
 // A page that is busy elsewhere: a grid of six hundred cells that are all written anew, and a control far from it.
 const BUSY = `${head('Busy')}<h1 style="position:absolute;left:20px;top:10px;margin:0">Busy</h1>
 <div id="grid" style="position:absolute;left:20px;top:300px;width:1200px">${Array.from({ length: 600 }, (_, i) => `<span id="c${i}" style="display:inline-block;width:38px;height:14px;font-size:9px">${i}</span>`).join('')}</div>
@@ -138,7 +196,7 @@ const change = { reset() { document.querySelector('iframe')?.remove(); } };
 ${LISTEN}</script></body></html>`;
 
 /** where the targets lie, in CSS pixels of the viewport (fixed by the pages' styles) */
-const AT = { close: { x: 400, y: 230 }, xbtn: { x: 400, y: 130 }, slotted: { x: 330, y: 310 }, plain: [{ x: 380, y: 445 }, { x: 380, y: 495 }], menu: { x: 1000, y: 445 }, pair: { x: 400, y: 130 }, solo: { x: 400, y: 330 }, agree: { x: 28, y: 432 }, news: { x: 328, y: 432 }, cancel: [{ x: 380, y: 105 }, { x: 380, y: 155 }], far: { x: 400, y: 330 }, edit: { x: 380, y: 100 } };
+const AT = { pair2: { x: 800, y: 130 }, vault: { x: 400, y: 130 }, close: { x: 400, y: 230 }, xbtn: { x: 400, y: 130 }, slotted: { x: 330, y: 310 }, plain: [{ x: 380, y: 445 }, { x: 380, y: 495 }], menu: { x: 1000, y: 445 }, pair: { x: 400, y: 130 }, solo: { x: 400, y: 330 }, agree: { x: 28, y: 432 }, news: { x: 328, y: 432 }, cancel: [{ x: 380, y: 105 }, { x: 380, y: 155 }], far: { x: 400, y: 330 }, edit: { x: 380, y: 100 }, ico: { x: 800, y: 330 } };
 
 // ---------------------------------------------------------------- the server: what arrived, and the barrier
 const state = { got: [] };
@@ -146,9 +204,11 @@ const streams = new Set(); const waiting = new Map();
 const srv = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
   const page = (t) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(t); };
-  if (u.pathname === '/stack') return page(STACK(u.searchParams.has('twins')));
+  if (u.pathname === '/stack') return page(STACK(u.searchParams.has('twins'), u.searchParams.has('many'), u.searchParams.has('spin')));
   if (u.pathname === '/part') return page(PART);
   if (u.pathname === '/busy') return page(BUSY);
+  if (u.pathname === '/late') return page(LATE(u.searchParams.get('on'), Number(u.searchParams.get('ms'))));
+  if (u.pathname === '/vault') return page(VAULT(u.searchParams.has('empty'), u.searchParams.has('open')));
   if (u.pathname === '/over') return page(OVER);
   if (u.pathname === '/open') return page(OPEN);
   if (u.pathname === '/inner2') return page(INNER);
@@ -178,13 +238,13 @@ const frame = async () => frameOf(await s.raw('screenshot', { visual: true }));
 const click = (f, at) => s.call('act', { steps: [{ do: 'click', point: { frame: f.id, ...at } }] });
 const REFUSED = /refused before input \(stale_frame\)/;
 
-async function refusedAfter(name, path, what, at) {
+async function refusedAfter(name, path, what, at, why) {
   await open(path);
   const f = await frame();
   check(`${name}: a frame is given`, !!f.id, f.text);
   await change(what);
   const r = await click(f, at);
-  has(`${name}: the point is refused before any input`, r, REFUSED, 'nothing was sent');
+  has(`${name}: the point is refused before any input`, r, REFUSED, 'nothing was sent', ...(why ? [why] : []));
   const got = await arrived();
   check(`…${name}: nothing arrived at the server`, got.length === 0, got.join());
 }
@@ -207,6 +267,48 @@ await refusedAfter('a class of the one beneath brings it on top', '/stack', 'rai
 // what such a change does not touch: a control nothing else lies at
 await passesAfter('a class of <body> restyles the page: a control that stands alone', '/stack', 'theme', AT.solo, 'solo');
 await passesAfter('…and a style sheet is added: the same control', '/stack', 'sheet', AT.solo, 'solo');
+
+// ---------------------------------------------------------------- C1: which is on top turned around, neither of the two touched
+const CHANGED = 'the page changed since the frame was captured';
+await refusedAfter('C1 a class of a sibling before them, read by a sibling rule', '/stack', 'on', AT.pair, CHANGED);
+await refusedAfter('C1 …the same sibling makes the one on top take no clicks', '/stack', 'pe', AT.pair, 'takes no clicks');
+await refusedAfter('C1 a box elsewhere ticked by a script (no mutation), read by :has()', '/stack', 'flag', AT.pair, CHANGED);
+await refusedAfter('C1 an animation raises the one beneath (no mutation, no rule text)', '/stack', 'anim', AT.pair, CHANGED);
+await refusedAfter('C1 a script moves the focus into a box elsewhere, read by :focus-within', '/stack', 'focus', AT.pair, CHANGED);
+await refusedAfter('C1 a node put in elsewhere, read by a sibling rule', '/stack', 'mark', AT.pair, CHANGED);
+// what must still be acted on
+await passesAfter('C1 control: a control that stands alone, after an unrelated attribute changed elsewhere', '/stack', 'attr', AT.solo, 'solo');
+await passesAfter('C1 control: a button whose label takes no clicks (an icon inside it), after an unrelated change', '/stack', 'attr', AT.ico, 'ico');
+await passesAfter('C1 control: a spinner turning since before the capture, two things at the point, nothing else changed', '/stack?spin', '', AT.pair, 'keep');
+await passesAfter('C1 control: a control that stands alone, after a box elsewhere was ticked by a script', '/stack', 'flag', AT.solo, 'solo');
+
+// ---------------------------------------------------------------- R55: a style sheet changed by a script (no node, no attribute)
+await refusedAfter('R55 rules inserted into a style sheet change which is on top', '/stack', 'insert', AT.pair);
+await refusedAfter('R55 …the same where both look alike', '/stack?twins', 'insert', AT.pair);
+await refusedAfter('R55 a rule of a style sheet is written anew', '/stack', 'rule', AT.pair);
+await refusedAfter('R55 a style sheet made by a script is given other rules', '/stack', 'replace', AT.pair);
+await refusedAfter('R55 a style sheet made by a script is taken up by the page', '/stack', 'adopt', AT.pair);
+await passesAfter('R55 a rule is inserted that restyles the page: a control that stands alone', '/stack', 'tint', AT.solo, 'solo');
+await passesAfter('R55 …and rules that turn two others around: the same control', '/stack', 'insert', AT.solo, 'solo');
+await passesAfter('two things at a place told apart by their order in the document, nothing changed', '/stack', '', AT.pair2, 'keep2');
+// more style rules than are kept for a frame: what a script did to them is not known, so a point where two things lie is refused
+{
+  await open('/stack?many');
+  const f = await frame();
+  const r = await click(f, AT.pair);
+  has('R55 more than 20,000 style rules: a point where two things lie is refused, with the reason', r, REFUSED, 'more style rules than are compared', 'nothing was sent');
+  check('…nothing arrived at the server', (await arrived()).length === 0);
+}
+// a refusal whose reason already says that nothing was sent does not say it a second time
+{
+  await open('/stack');
+  const f = await frame();
+  await change('insert');
+  const r = await click(f, AT.pair);
+  check('a refused point says "nothing was sent" once', REFUSED.test(r) && r.split('nothing was sent').length === 2, r);
+}
+await passesAfter('R55 …a control that stands alone on that page is acted on', '/stack?many', '', AT.solo, 'solo');
+await refusedAfter('the one beneath is put after the other in the document', '/stack', 'reorder', AT.pair2);
 
 // ---------------------------------------------------------------- V16: state and parts the document does not show
 await refusedAfter('a script ticks the box at the point', '/stack', 'tick', AT.agree);
@@ -298,6 +400,39 @@ await refusedAfter('six hundred places changed, and the row of the point too', '
   let got = 0; for (let i = 0; i < 5; i++) if (frameOf(await s.raw('screenshot', { visual: true })).image) got++;
   check('an embedded document whose height is written anew all the time: frames are still given', got >= 4, `${got} of 5`);
 
+  // R56: a password field inside a closed shadow root. No selector reaches it, so no cover is laid on it: the limit
+  // the changelog names. What is checked is its remedy, the host named in privacy.maskSelectors, in every image.
+  {
+    const shot = (r) => { const im = r.content.find((c) => c.type === 'image'); return im ? Buffer.from(im.data, 'base64') : undefined; };
+    await open('/vault');
+    const f = frameOf(await s.raw('screenshot', { visual: true }));
+    console.log(`# limit: a visual frame of a filled password field in a closed shadow root shows ${f.image ? await secret(f.image) : '?'} pixels of it`);
+    await open('/vault?open');
+    const o = frameOf(await s.raw('screenshot', { visual: true }));
+    check('R56 the same field in a root that can be looked into: a frame is given, the field covered', !!o.image && (await secret(o.image)) === 0, o.text);
+    // the documented limit of a plain screenshot, shown and not asserted: its cover is the host named in the settings
+    await open('/vault');
+    const plain = shot(await s.raw('screenshot', {}));
+    console.log(`# limit: a plain screenshot of a filled password field in a closed shadow root shows ${plain ? await secret(plain) : '?'} pixels of it (privacy.maskSelectors names its host to cover it)`);
+    // with the host named in privacy.maskSelectors: covered in every image, returned and kept
+    const m = await connect({ prefix: 'fq-residual-mask-', config: { privacy: { maskSelectors: ['#vault'] } } });
+    await m.call('open', { url: `${base}/vault?case=masked` });
+    const mf = frameOf(await m.raw('screenshot', { visual: true }));
+    check('R56 the host named in privacy.maskSelectors: a frame is given', !!mf.id && !!mf.image, mf.text);
+    check('R56 …and nothing of the field is in its image', mf.image ? (await secret(mf.image)) === 0 : false);
+    const onIt = await m.call('act', { steps: [{ do: 'click', point: { frame: mf.id, x: 400, y: 130 } }] });
+    has('R56 …a point on the covered host is refused', onIt, 'refused before input (masked_target)', 'nothing was sent');
+    const mp = shot(await m.raw('screenshot', {}));
+    check('R56 …and nothing of the field is in a plain screenshot', mp ? (await secret(mp)) === 0 : false);
+    const failed = await m.call('act', { steps: [{ do: 'expect_text', value: 'no such text on this page' }] });
+    has('R56 a failed step keeps its screenshot', failed, 'screenshot saved');
+    const { readdirSync, readFileSync } = await import('node:fs'); const path = await import('node:path');
+    const kept = readdirSync(path.join(m.dir, 'artifacts')).filter((x) => /\.jpe?g$/.test(x));
+    let leaked = 0; for (const k of kept) if ((await secret(readFileSync(path.join(m.dir, 'artifacts', k)))) > 0) leaked++;
+    check(`R56 …and none of the ${kept.length} images kept on disk shows the field`, kept.length >= 2 && leaked === 0, `${leaked} of ${kept.length}`);
+    await m.close();
+  }
+
   // I06, asked of the watch itself: the end of an older watch that arrives late does not end a newer one
   if (!process.env.FASTQA_TEST_DIST) {
     const { startWatch, askWatch, endWatch } = await import('../dist/visual-watch.js');
@@ -310,6 +445,53 @@ await refusedAfter('six hundred places changed, and the row of the point too', '
     await p.close();
   }
   await app.close();
+}
+
+// ---------------------------------------------------------------- R60: an event the browser answers late
+// The wait for an event ends (400 ms here), and the event itself does not: it arrives when the page lets it. What is
+// checked is what reached the page in the end: one press and one release for one click, in order, and never a second
+// release for a button that was released.
+{
+  const l = await connect({ prefix: 'fq-residual-late-', env: { FASTQA_TIMEOUT_MS: '400' } });
+  const kinds = (got) => got.slice().sort().map((x) => x.slice(3));
+  const count = (got, type) => kinds(got).filter((x) => x === type).length;
+  const lateCase = async (on, ms) => {
+    state.got.length = 0;
+    await l.call('open', { url: `${base}/late?on=${on}&ms=${ms}&case=${++n}` });
+    const f = frameOf(await l.raw('screenshot', { visual: true }));
+    const r = await l.call('act', { steps: [{ do: 'click', point: { frame: f.id, x: 400, y: 130 } }] });
+    return r;
+  };
+  // the pointer's move is answered late: nothing was pressed, and nothing is pressed later
+  let r = await lateCase('mousemove', 1200);
+  has('R60 a move answered late: said as input that may have run, nothing pressed', r, 'input may have run', 'nothing was pressed');
+  await settle(1500);
+  let got = state.got.splice(0);
+  check('R60 …and what reached the page is the move alone', count(got, 'mousedown') === 0 && count(got, 'mouseup') === 0 && count(got, 'click') === 0, kinds(got).join());
+  // the press is answered late: it is released once, and the page saw one press, one release, in that order
+  r = await lateCase('mousedown', 1200);
+  has('R60 a press answered late: said as input that may have run', r, 'input may have run');
+  lacks('R60 …never as refused before input', r, 'refused before input', 'nothing was sent');
+  await settle(1500);
+  got = state.got.splice(0);
+  check('R60 …one press and one release reached the page, the press first', count(got, 'mousedown') === 1 && count(got, 'mouseup') === 1 && kinds(got).indexOf('mousedown') < kinds(got).indexOf('mouseup'), kinds(got).join());
+  // the release is answered late: it is not sent a second time while the first may still arrive
+  r = await lateCase('mouseup', 1200);
+  has('R60 a release answered late: said as input that may have run', r, 'input may have run');
+  await settle(1800);
+  got = state.got.splice(0);
+  check('R60 …one press and ONE release reached the page', count(got, 'mousedown') === 1 && count(got, 'mouseup') === 1, kinds(got).join());
+  check('R60 …and one click', count(got, 'click') === 1, kinds(got).join());
+  // the press is answered later than a release is waited for: the page is kept from further input until it is released
+  r = await lateCase('mousedown', 3500);
+  has('R60 a press answered later than its release is waited for: the button may still be held', r, 'input may have run', 'may still be held');
+  const next = await l.call('act', { steps: [{ do: 'click', target: 'Go' }] });
+  await settle(1500);
+  got = state.got.splice(0);
+  has('R60 …a step that follows waits for the release, then runs', next, 'PASSED 1/1');
+  check('R60 …the page saw each press released once, in order (press, release, press, release)', kinds(got).filter((x) => x === 'mousedown' || x === 'mouseup').join() === 'mousedown,mouseup,mousedown,mouseup', kinds(got).join());
+  check('R60 …and two clicks: the late one and the one that followed', count(got, 'click') === 2, kinds(got).join());
+  await l.close();
 }
 
 await s.close();

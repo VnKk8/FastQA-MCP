@@ -15,3 +15,23 @@ export function oneLine(s, max = 300) {
 export function quoted(s, max = 60) {
     return JSON.stringify(oneLine(s, max));
 }
+/**
+ * Lines in the order they stand, with each line a page repeats given once only where that loses nothing: a run of
+ * equal lines that stand next to each other is one entry with its length. Any other repeat is given where it stands,
+ * each time: a state that some rows hold and others do not ("Open", "Done") reads next to its own row, and an entry a
+ * later list holds again (a list of picks under its heading) stands under that heading too. A line at equal steps is
+ * no exception: from the lines alone, a line every card holds looks the same as a state that alternates from row to
+ * row or a badge on every fourth card, and said once at its first place it would leave the reader to guess which rows
+ * hold it. `n`: how often the entry stands there. One pass: the time it takes grows with the number of lines.
+ */
+export function foldLines(lines) {
+    const runs = [];
+    for (const l of lines) {
+        const r = runs[runs.length - 1];
+        if (r && r[0] === l)
+            r[1]++;
+        else
+            runs.push([l, 1]);
+    }
+    return runs;
+}

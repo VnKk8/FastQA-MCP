@@ -79,7 +79,7 @@ lacks('…as the text of that page, not as a change of order', TEXT(out), 'anoth
 
 // ---------------------------------------------------------------- 3. values that repeat, and pages where nothing does
 out = await open('/tools');
-has('a value three cards share is said with how often', TEXT(out), '"in stock" (×3)');
+has('a value three of four cards hold stands in each of them', TEXT(out), '"Drill" · "in stock" · "Saw" · "in stock" · "Ladder" · "lent" · "Vice" · "in stock"');
 lacks('…one that stands once has no note', TEXT(out), '"lent" (');
 out = await open('/plain');
 lacks('a page where nothing repeats has no note', out, '(×');

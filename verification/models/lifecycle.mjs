@@ -116,7 +116,8 @@ export function step(s0, ev, bug) {
     case 'ack': case 'fail': case 'timeout': {
       if (!A || !A.pending) return null;
       const Pg = L.pages[A.page]; const { op, button, cleanup } = A.pending;
-      if (ev.type === 'timeout' && op !== 'up') return null;
+      // (1.4.3: a wait can end for any event, not only a release. The event itself is not taken back by that: it may
+      // still reach the page, in the order it was sent.)
       A.pending = null;
       if (cleanup) {
         if (ev.type === 'ack') { Pg.truth = Pg.truth === button ? 'none' : Pg.truth; Pg.held = 'none'; }
@@ -127,13 +128,20 @@ export function step(s0, ev, bug) {
         end('input_may_have_run');
         break;
       }
+      if (op === 'up') A.upOut = ev.type === 'timeout';
       if (ev.type === 'ack') {
         if (op === 'up') { if (Pg.truth === button) Pg.truth = 'none'; if (Pg.held === button) Pg.held = 'none'; }
         A.pc++;
         if (A.pc === PROGRAMS[A.kind].length) end('ok');
         break;
       }
-      if (ev.type === 'timeout') Pg.late = button;
+      // A release whose wait ended is still on its way: it IS the release of this press. No second one is sent after
+      // it; the same one is waited for once more, bounded, as a cleanup would be.
+      if (ev.type === 'timeout' && op === 'up' && bug !== 'second-release-while-first-on-its-way') {
+        A.cleanup = 'pending'; A.pending = { op: 'up', button, cleanup: true };
+        break;
+      }
+      if (ev.type === 'timeout' && op === 'up') Pg.late = button;
       // a failed or unanswered event may have reached the page: never sent again, a possibly held button is released
       if (bug === 'down-repeated-after-failure' && op === 'down') break; // the same press is requested once more
       if (Pg.held !== 'none') A.cleanup = 'needed';
@@ -200,6 +208,7 @@ export const BUGS = {
   'down-repeated-after-failure': ['T6'],
   'close-clears-other-lane': ['T7'],
   'late-completion-ends-frame': ['T8'],
+  'second-release-while-first-on-its-way': ['T10'],
   'failed-cleanup-forgets-button': ['S1', 'S2'],
 };
 
@@ -232,6 +241,7 @@ export function checkStep(pre, ev, post, out, result) {
     if (A0?.cancel && e.purpose === 'intent') return `T3 lane ${l}: ${e.op} sent as part of the action after its cancellation was acknowledged`;
     if (Pg.quarantined && !(e.op === 'up' && e.purpose === 'cleanup' && e.button === Pg.held)) return `T4 lane ${l} page ${e.page}: ${e.op} reached a quarantined page`;
     if (e.purpose === 'cleanup' && Pg.truth !== 'none' && e.button !== Pg.truth) return `T9 lane ${l} page ${e.page}: the ${Pg.truth} button was "cleaned up" by a ${e.button} release`;
+    if (e.op === 'up' && e.purpose === 'cleanup' && A0?.upOut) return `T10 lane ${l} page ${e.page}: a second release was sent while the release of this press was still on its way`;
     if (e.purpose === 'intent' && A0 && A0.emitted >= A0.pc) return `T6 lane ${l}: step ${A0.pc} (${e.op}) of the ${A0.kind} was sent again after it may have run`;
   }
   if (A0 && A0.sent && /^(refused|cancelled_before_input)$/.test(result ?? '')) {
@@ -287,7 +297,7 @@ export function selfTest() {
     // one lane first (every state of it); a defect between lanes needs the second lane to act as well
     let r = explore(bug);
     if (r.ok) r = explore(bug, { run: 'two-lanes' });
-    return { bug, expected, run: r.run, found: !r.ok, invariant: r.violation?.slice(0, 2), violation: r.violation, trace: r.trace, states: r.states, ms: r.ms };
+    return { bug, expected, run: r.run, found: !r.ok, invariant: r.violation?.match(/^[A-Z]\d+/)?.[0], violation: r.violation, trace: r.trace, states: r.states, ms: r.ms };
   });
 }
 

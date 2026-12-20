@@ -1,6 +1,6 @@
 # Runs, checkpoints and questions
 
-Call shapes for FastQA 1.3.0. The live tool schema wins if it differs.
+Call shapes for FastQA 1.4. The live tool schema wins if it differs.
 
 ## A checkpoint inside a script
 

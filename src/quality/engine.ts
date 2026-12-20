@@ -510,6 +510,7 @@ export class QualityEngine {
       // a later occurrence without a clear action lowers the confidence; the action first associated stays visible
       const conf = d.confidence ?? confidenceOf(d.association);
       if (confRank[conf] < confRank[f.confidence]) f.confidence = conf;
+      noteAction(f, d.association);
     } else {
       if (this.findings.length >= MAX_FINDINGS) {
         this.findingsDropped++;
@@ -532,6 +533,7 @@ export class QualityEngine {
         late: batchId !== undefined && batchId !== this.ctx.currentBatchId() && this.ctx.isReported(batchId) ? true : undefined,
         endpoint: rec ? { method: rec.method, route: rec.route, origin: rec.origin, status: rec.status, path: rec.path } : undefined,
       };
+      noteAction(f, d.association);
       this.findings.push(f); this.byFp.set(fp, f);
       if (rec && rec.path !== rec.route) {
         // the same words with the route in place of the path, for when a later occurrence went to another path
@@ -663,6 +665,18 @@ export class QualityEngine {
 }
 
 const confRank = { low: 0, medium: 1, high: 2 } as const;
+/**
+ * Keeps the action an occurrence came after in the finding's list of actions (Finding.actions): one entry per action,
+ * moved to the end when it comes again, at most 8 (the oldest is dropped first; the first one stays in `association`).
+ */
+function noteAction(f: Finding, a: Association): void {
+  const key = (x: Pick<Association, 'actionId' | 'candidateActionIds'>) => x.actionId ?? x.candidateActionIds?.join('/') ?? '';
+  const list = (f.actions ??= []);
+  const i = list.findIndex((x) => key(x) === key(a));
+  if (i >= 0) list.splice(i, 1);
+  list.push({ ...(a.actionId ? { actionId: a.actionId } : {}), ...(a.candidateActionIds?.length ? { candidateActionIds: a.candidateActionIds } : {}), confidence: a.confidence });
+  if (list.length > 8) list.splice(0, list.length - 8);
+}
 const outcome = (r: RequestRecord) => (r.status !== undefined ? `returned ${r.status}` : `failed (${(r.failure ?? 'failed').replace(/^net::/, '')})`);
 /** one finding per distinct endpoint or message: capped so a page that logs unique errors cannot grow the list forever */
 const MAX_FINDINGS = 500;

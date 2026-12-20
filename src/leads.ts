@@ -324,8 +324,13 @@ export function typedLeads(pieces: string[], typed: Iterable<string>, said: Set<
   return out;
 }
 
-/** A value the agent saved: the field's label, what it held, and how to compare it (text, a choice, a box). */
-export interface Entry { label: string; value: string; kind: 'text' | 'choice' | 'box' }
+/**
+ * A value the agent sent: the field's label, what it held, how to compare it (text, a choice, a box), and the status
+ * the write that carried it was answered with (a status is not proof that the value was kept).
+ */
+export interface Entry { label: string; value: string; kind: 'text' | 'choice' | 'box'; answered?: number }
+/** "you sent "Paid" in "Status" (answered 201)": what was sent and how the server answered, never that it was saved */
+const sent = (e: Entry) => `you sent ${q(e.value)} in ${q(e.label)}${e.answered ? ` (answered ${e.answered})` : ''}`;
 
 const norm = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
 const words = (s: string) => norm(s).replace(/[^\p{L}\p{N} ]/gu, ' ').replace(/\s+/g, ' ').trim();
@@ -381,7 +386,7 @@ export function echoLeads(p: PageTables, entries: Entry[], said: Set<string>, ma
         if (!row) continue;
         const own = anchors.some((a) => a !== e && (norm(t.title).includes(norm(a.value)) || t.rows.some((r) => r !== row && norm(r[1] ?? '') === norm(a.value))));
         if (!own || shows(row[1] ?? '', e, p.lang) !== false) continue;
-        said.add(key); out.push(`you saved ${q(e.value)} in ${q(e.label)}; ${t.title ? `${q(t.title)} ` : 'this record '}shows ${q(`${row[0]} ${row[1] || '(nothing)'}`)}`);
+        said.add(key); out.push(`${sent(e)}; ${t.title ? `${q(t.title)} ` : 'this record '}shows ${q(`${row[0]} ${row[1] || '(nothing)'}`)}`);
         continue;
       }
       const c = t.headers.findIndex((h) => h && sameLabel(h, e.label));
@@ -393,7 +398,7 @@ export function echoLeads(p: PageTables, entries: Entry[], said: Set<string>, ma
       const r = rows[judged.indexOf(false)];
       const anchor = anchors.find((a) => a !== e && r.some((cell, i) => i !== c && norm(cell).includes(norm(a.value))))!;
       said.add(key);
-      out.push(`you saved ${q(e.value)} in ${q(e.label)}; ${t.title ? `${q(t.title)}: ` : ''}the row of ${q(anchor.value)} shows ${q(`${t.headers[c]} ${r[c] || '(nothing)'}`)}${rows.length > 1 ? ` (${rows.length} rows of it, none with the value)` : ''}`);
+      out.push(`${sent(e)}; ${t.title ? `${q(t.title)}: ` : ''}the row of ${q(anchor.value)} shows ${q(`${t.headers[c]} ${r[c] || '(nothing)'}`)}${rows.length > 1 ? ` (${rows.length} rows of it, none with the value)` : ''}`);
     }
   }
   return out;

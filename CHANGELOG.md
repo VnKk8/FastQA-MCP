@@ -2,6 +2,81 @@
 
 All notable changes to `fastqa-mcp`. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.4.3 (2026-12-20)
+
+Still eight tools, eight skills and six runtime dependencies, and no new setting; the tool list an agent receives is byte for byte the one of 1.4.2. Three things: the risks that 1.4.2 named as open in visual targeting are closed or decided, each with a test that fails on 1.4.2; a result says only what was observed (four evidence contracts, written down and tested); and aiming by a screenshot is now verified in OpenCode as well as in Claude Code. An independent review of the finished change found one more way to a wrong click and one misleading fold of repeated text; both are fixed here, each with a test that failed first.
+
+### Fixed
+
+- **Which of two things is on top, when a script rewrites a style rule.** 1.4.2 followed nodes, attributes and style sheets added to the page, and said in its known limits that a rule changed through the style sheet's own interface was not seen. It was not: `insertRule`, a rule whose text is set anew, `replaceSync` on a constructed sheet and a newly adopted sheet each put the lower of two controls on top with nothing else changed, and the click went to the other control (in the tests: `Delete all` instead of `Keep`, with the server's receipt). The text of the page's style rules is now kept with the frame and compared at the moment of the input, for a point where a second thing that takes clicks lies; such a point is then refused (`stale_frame`). A point on a control that stands alone is not asked. A page with more than 20,000 rules (or three million characters of them) is not compared: a point where two things lie is refused there with that reason.
+- **Which of two things is on top, by their order in the document.** Two overlapping controls without a stacking order of their own are drawn in document order; a script that moved the lower one after the other changed no attribute and no style. A point there is now refused when either of the two, or a part that holds one of them, was put somewhere else since the capture.
+- **Which of two things is on top, when nothing about the two changed.** The independent review of this release found four more ways, each of which sent the click to the other control: a class set on a sibling that a rule reads (`#switch.on ~ #b`), the same rule turning the upper control's `pointer-events` off, a box ticked by a script that a `:has()` rule reads (no change to the document at all), and an animation that ends on another stacking order. Following the two elements cannot see these, so the frame now keeps what is cheap to keep about the whole page: one flag for any change to the document, the element that had the focus, the state of every form control, and the animations that existed. A point where a second thing that takes clicks lies, or over which something lies that takes no clicks, is refused when any of these differs at the moment of the input. A point on a control that stands alone is sent as before, and so is any point on a page where nothing changed since the frame.
+- **One release of the button, not two.** When the browser answered the release of a click by a point later than the step waits for (`FASTQA_TIMEOUT_MS`), 1.4.2 sent a second release while the first was still on its way: the page received `mouseup, click, mouseup`. The release that is on its way is now the one waited for; a release the browser refused is still tried once more.
+- **A window that answers and closes while it is clicked.** A picker window that closes itself inside its own click handler could end the click as a failed step ("page has been closed") although the click had worked: seen once in about forty CI runs since 1.4.0, now reproduced with a barrier. The step still fails, since nothing proves what the click did, and its line says what happened: the window closed while the click was being sent, the click may have reached it, and it is not sent again. `act {resume}` goes on from the next step.
+- **Image work that does not end.** The page kept for image work (1.4.2) had no bound of its own: a comparison that never ended held its caller and the page, and a cancelled call went on waiting. Image work is now given 15 seconds, a cancelled call is let go at once, and a kept page that died while idle is closed when it is found instead of after its 15 seconds.
+
+### A result says only what was observed
+
+Four contracts for what a result may claim are written down (`verification/specs/E5-evidence.md`, for development, not in the package) and tested by a suite of their own (`bench/evidence-contracts.mjs`, 75 checks). The spec and the checks were written by an independent author before the code was read for counterexamples; 11 of the first 73 checks failed on 1.4.2. What holds on 1.4.2 already and is now tested: an expected failure (a negative test, `quality.expectedResponses`, a known issue) never hides another failure, also not of the same endpoint or in strict mode.
+
+- **"you saved" is "you sent".** The lead that compares a value you entered with what the page shows afterwards said `you saved "Paid" in "Status"` whenever the write was answered without an error, also where the server answered 201 and kept nothing. It now says what was observed: `you sent "Paid" in "Status" (answered 201); "Records": the row of "Ana Kovac" shows "Status Draft"`.
+- **A click whose time ran out while it was being sent.** A click by name on a control whose handler holds the page ended as `Timeout 5000ms exceeded`, as if nothing had happened, although the click had reached the page. Its line now says that the click may have reached the page and is not sent again. A timeout while the control was still waited for reads as before.
+- **A failure that comes after several actions names them.** The same failed request or console error after two different actions is one finding with a count; it kept the first action only. `evidence {view: "findings", action}` did not find it by the second action, a result marked `(again)` named an action of an earlier batch, and the events of a finding carried no action. A finding now keeps the actions of its occurrences (the latest eight): the filter matches any of them, an `(again)` line names the action of this batch, and a line that stands for several says so (`— A-7 click "Close ticket" (inferred), also after A-5 click "Send reminder"`). A finding seen after one action reads as before, to the character. In structured content `association` is still the first action.
+- **"a partial success" is "possibly a partial success (not verified)".** Where one call of an action failed and others were answered without an error, the explanation called that a partial success; a status alone does not prove that any part took effect.
+- **A refusal says "nothing was sent" once.** A point refused because the page changed said it twice.
+
+### What a result leaves the agent with
+
+Nine sessions of the released 1.4.2 (Sonnet 5.5 and Opus 5.5 on 45 small test tasks, 137 tool calls) were read call by call: 22 calls were outside what the tasks needed, and four patterns in FastQA's own result text explained most of them. Each is fixed for its class of page, with fixtures of its own (`bench/handback-truth.mjs`, 39 checks).
+
+- **A repeated label reads next to its own row.** A text a page holds several times was said once, at its first place, with a count: `"3. R-203 · C" · "Done" (×2) · "4. R-204 · D"` did not say which rows were done, and an entry that a second list repeats was missing under its heading. Models took a screenshot or a second read to find out. A repeat is now folded only where equal texts stand next to each other; otherwise it stands where it stands, each time. (A first version also folded a text that recurs at equal steps, as one that every row holds; the independent review showed that a state every second row holds recurs at equal steps too, so that fold is gone.) Where a count goes up on the same page, the line says where the new one stands. On the suites' own pages the text of results grew by 0.04 % (206,444 → 206,529 characters over seven suites).
+- **"… N lines as listed before" is said only of lines that were listed.** A second field added by a click, under a new ref and with the same empty text as the first, was counted as listed before, so the result did not show it and the next call was a snapshot. On the same page a line now folds only when it was shown with this very ref, or when no other line has its role and name.
+- **A name that matches two fields says how to reach the other.** `✓ fill "Part" "Pedal" (the first of 2 matches)` named no way out, and a model overwrote the first row. Now: `(the first of 2 matches; the other: e8)`, or, where the others have no ref yet, that another is picked by `within` or by the ref a snapshot gives it.
+- **A click by a point says that its frame is used.** The successful line ends `· the frame is used: screenshot {visual: true} for the next point`; until now only the frame itself said so, and a second point of it was refused.
+
+Not changed: an `act` step named after a tool (`screenshot`, `snapshot`) is answered by the schema's own list of step names (two wasted calls in the 137); changing that message means changing the input schema's error path.
+
+### What it costs
+
+- A visual frame writes out the text of the page's style rules once: measured against 1.4.2 in paired runs, 24.4 → 24.9 ms on a page with 300 rules, 27.0 → 33.5 ms with 3,000 and 61.5 → 83.9 ms with 15,000 (means of 30 rounds at 1280×800). A point where two things lie reads them a second time.
+- Asking about a point costs what it did: about 1 ms on a page of 3,000 elements, whether the page changed or not (30 rounds each).
+- Everything else, in paired runs against 1.4.2 (120 rounds, the builds in turn, 1280×800; run twice, the second on an idle machine and given here). By name, at p95: a click with a check 124.8 → 124.3 ms, a fill 109.4 → 109.0, a form of 12 steps 233.9 → 234.5, a snapshot 4.5 → 4.3, opening a page again 115.2 → 114.0. A plain screenshot is 33.3 → 33.5 ms at the median; its p95 moved by +3.3 % in one run and by −12 % in the other, which is no difference. By a point with a check, at p95: 115.3 → 115.5 ms on a control and 130.8 → 131.1 ms on a still canvas.
+- Cold start 959 → 953 ms at the median of 16 runs. Eight lanes working at once: 206 → 201 ms a round at the median of six rounds, with no failed step.
+
+### Measured with models
+
+A sealed set of 40 small test tasks in ten families (a defect and its clean counterpart; the truth labelled before any run, the answers not read until the code was frozen), run three times per build and model with the builds in mixed order: 480 tasks, every one answered.
+
+| Model | Build | Right verdicts | Defects missed | Tool calls per task | Tokens per task |
+|---|---|---|---|---|---|
+| Sonnet 5.5 | 1.4.2 | 118 of 120 | 0 | 2.9 (2.9–3.0) | 19,417 (19,127–19,794) |
+| Sonnet 5.5 | 1.4.3 | 118 of 120 | 0 | 2.7 (2.6–2.8) | 16,409 (15,712–16,763) |
+| Opus 5.5 | 1.4.2 | 118 of 120 | 0 | 3.3 (3.0–3.6) | 24,214 (23,164–25,535) |
+| Opus 5.5 | 1.4.3 | 119 of 120 | 0 | 3.2 (3.2–3.3) | 22,060 (20,288–24,139) |
+
+In brackets: the lowest and the highest of the three repeats. On Sonnet the repeats of the two builds do not overlap (7 % fewer tool calls, 15 % fewer tokens); on Opus they do, so nothing is shown there. Neither build missed a defect, and the wrong verdicts are clean tasks called failed, as many in one build as in the other: the set is too easy to show a gain in precision. Two things bound the claim. The 1.4.3 build measured is the one before the independent review's fixes (the fold of repeats was narrowed after it). And the four patterns above were found in sessions of 1.4.2 on these tasks' pages (never their answers), so the fewer calls are measured where they were looked for.
+
+### Verified in hosts
+
+An image-only test (labelled circles drawn on a canvas at random places, named in no text of the page; the page's server counts the hits) with the model given no sizes:
+
+| Host | Model | Tool calls | Hits | Distance from the centre |
+|---|---|---|---|---|
+| Claude Code | Sonnet 5.5 | standard | 5 of 5 | 0–1 px |
+| Claude Code | Opus 5.5 | standard | 5 of 5 | 0–1 px |
+| OpenCode 2.5.1 | a free vision model | standard (`codemode: false`) | 5 of 5 | 1–2 px |
+| OpenCode 2.5.1 | the same | Code Mode (`codemode: true`) | 5 of 5 | 1–2 px |
+| OpenCode 2.5.1 | a second free model | the host's default | 3 of 3 | 1 px |
+| OpenCode 2.5.1 | a third free model | the host's default | no result | its provider failed before any frame, as in 1.4.1 and 1.4.2 |
+
+In every passing run the transcript holds the image as an attachment to the tool result. This replaces the limit stated since 1.4.0 that aiming by a screenshot was not verified in OpenCode: it works there where the model takes images. Five rounds on one page say that the image arrives and can be aimed by, not how often a model aims well on real applications.
+
+### Known limits
+
+- Which of two things is on top is still not worked out. Where another element that takes clicks lies at the point, or something that takes no clicks lies over it, and anything on the page changed since the frame (a node, an attribute, a typed value, the focus, a new animation, a style rule), the point is refused whether or not the order changed; a frame taken right before the step, or the control's name, is the way on. Measured model-free on twelve public pages (a hover by a point three seconds after its frame): of 144 points of a fixed grid 1.4.2 and 1.4.3 both sent all; of 144 points on shown links, buttons and fields 1.4.2 sent 143 and 1.4.3 sent 141 (an image that takes no clicks over a link of a map page, and a link under an icon beside a running carousel). On an application that keeps a layer over its controls and never rests, a point is refused every time.
+- A password field inside a closed shadow root is not found by the covers of any screenshot: no selector reaches into a closed root. The image shows the dots of the field, not its value. Cover its host with `privacy.maskSelectors`: the host is then covered in frames, plain screenshots and kept images, and a point on it is refused (tested).
+- A part with a closed shadow root that animates, or an application that lives wholly in one, is refused by a point every time (as in 1.4.2).
+
 ## 1.4.2 (2026-12-19)
 
 Still eight tools, eight skills and six runtime dependencies, and no new setting. Two things: the residual risks that the review of 1.4.1 left open in visual targeting are closed, each with a test that fails on 1.4.1; and image work is faster, measured against 1.4.1 in paired runs. A plain screenshot takes about half the time, a frame of a large window about 40 % less, a point on a canvas that redraws about a quarter less. Everything else on the ordinary path measured unchanged.

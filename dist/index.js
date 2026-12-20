@@ -965,19 +965,21 @@ function textLine(f, tail) {
         return '';
     // one character in quotes is in many listings (a field's ="5"): such a value is said all the same. So is a text
     // that stands more or less often than before: the listing may carry its words (an alert that says what a row says),
-    // and never how often they stand
-    const lines = f.lines.filter((x) => x.length < 2 || f.times?.get(x)?.includes(', was ') || !tail.includes(JSON.stringify(x)));
+    // and never how often they stand. A repeat that some rows hold stands where it stands, each time (`runs`)
+    const all = f.runs ?? f.lines.map((t) => ({ t, times: f.times?.get(t) }));
+    const lines = all.filter(({ t: x }) => x.length < 2 || f.times?.get(x)?.includes(', was ') || !tail.includes(JSON.stringify(x)));
     const parts = [];
     let used = 0;
     let noted = 0;
     const [maxLines, maxChars] = f.same ? [8, 600] : f.view ? [24, 1000] : [16, 1000];
-    for (const x of lines) {
+    for (const { t: x, times } of lines) {
         const role = noted < 4 ? f.was?.get(x) : undefined;
         if (role)
             noted++;
-        // how often the text stands, when more than once or when that changed (Session.textFacts): fastqa's own count
-        const times = f.times?.get(x);
-        const quoted = JSON.stringify(x) + (times ? ` (${times})` : '') + (role ? ` (a ${role} before, text now)` : '');
+        // how often the text stands, when more than once or when that changed (Session.textFacts): fastqa's own count;
+        // where the new one stands, when a text stands more often now
+        const at = f.where?.get(x);
+        const quoted = JSON.stringify(x) + (times ? ` (${times})` : '') + (at ? ` (${at})` : '') + (role ? ` (a ${role} before, text now)` : '');
         if (parts.length >= maxLines || used + quoted.length > maxChars)
             break;
         parts.push(quoted);

@@ -323,6 +323,9 @@ test('C07 a right click whose release never answers: the call ends within its bo
   console.log(`# C07 journal of the unanswered right click after ${Date.now() - t0} ms: ${show(r.journal)} → ${got instanceof Error ? got.code : got}`);
   assert.ok(mayHaveRun(got), `expected input_may_have_run within the bound of the event and of the release (and margin), got: ${got instanceof Error ? got.message : got}`);
   assert.equal(mayBeHeld(r.page), true);
+  // (E3 T10, 1.4.3: the release whose wait ended is still on its way and is the release of this press; a second one
+  // would reach the page as a button let go twice)
+  assert.deepEqual(ups(r.journal), ['right'], 'one release was sent, not a second one after the wait for the first ended');
 });
 
 test('C08 a double click cancelled after its first press and release: no second press, and it is not reported as done', async () => {

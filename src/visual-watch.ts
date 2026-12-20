@@ -21,6 +21,13 @@ const WORLD = 'fastqa-watch';
 const WALK_MAX = 60_000;
 /** Elements of the row or control at a point that are looked through for a change. Past it the point is refused. */
 const SCOPE_MAX = 4_000;
+/**
+ * Style rules whose text is kept when a frame is captured, and the length of all of it. A script can change a rule with
+ * no node and no attribute of the document changing, and two things at one place can then lie the other way round.
+ * Past either, what the rules say is not known, and a point where two things lie is refused.
+ */
+const RULES_MAX = 20_000;
+const RULES_TEXT_MAX = 3_000_000;
 /** Around a point on a canvas: half the side, in CSS pixels, of the square that must still show what the frame shows. */
 export const PIXEL_BOX = 24;
 
@@ -38,13 +45,17 @@ const link = (page: Page): Promise<Link | undefined> => {
 
 type Place = [number, number, number, number, boolean];
 interface InPage {
-  id: number; places: Map<Element, Place>; states: Map<Element, string>; content: WeakSet<Node>; attrs: WeakSet<Node>;
-  state: { style: boolean; frames: boolean }; partial: boolean;
-  shown(el: Element): boolean; sig(el: Element): string; flush(): void; stop(id?: number): void;
+  id: number; places: Map<Element, Place>; states: Map<Element, string>; content: WeakSet<Node>; attrs: WeakSet<Node>; moved: WeakSet<Node>;
+  state: { style: boolean; frames: boolean; any: boolean }; partial: boolean;
+  /** what the style rules of the page said when the frame was captured; undefined: more of them than are kept */
+  rules: string | undefined;
+  /** the element that had the focus, and the animations there were, when the frame was captured */
+  focus: Element | null; anims: WeakSet<Animation>;
+  shown(el: Element): boolean; sig(el: Element): string; rulesNow(): string | undefined; focused(): Element | null; flush(): void; stop(id?: number): void;
 }
 
 /** In the watch's own world: notes where everything on the screen lies and follows what changes from now on. */
-function startInPage(a: { max: number }): { kept: number; partial: boolean; id: number } {
+function startInPage(a: { max: number; rules: number; text: number }): { kept: number; partial: boolean; id: number } {
   const g = globalThis as unknown as { __fqw?: InPage; __fqn?: number };
   g.__fqw?.stop();
   // each watch has a number of its own: an end that arrives late ends only the watch it was meant for
@@ -78,15 +89,53 @@ function startInPage(a: { max: number }): { kept: number; partial: boolean; id: 
       places.set(el, [r.left, r.top, r.width, r.height, shown(el)]);
     }
   }
+  // What the style rules say, of the document and of every part that can be looked into: the rules of each sheet as
+  // they are now (a rule put in, taken out or written anew by a script shows here and nowhere in the document),
+  // whether a sheet is switched off and for which media it holds. A sheet of another origin cannot be read, and
+  // cannot be changed by a script of the page either: of it, only that it is there.
+  const rulesNow = (): string | undefined => {
+    const parts: string[] = []; let n = 0; let size = 0;
+    const one = (sh: CSSStyleSheet): boolean => {
+      let list: CSSRuleList;
+      try { parts.push(`\u0002${sh.disabled ? 0 : 1}${sh.media.mediaText}`); list = sh.cssRules; } catch { parts.push('\u0003'); return true; }
+      for (let i = 0; i < list.length; i++) {
+        if (++n > a.rules) return false;
+        const r = list[i]; const t = r.cssText;
+        if ((size += t.length) > a.text) return false;
+        parts.push(t);
+        const inner = (r as CSSImportRule).styleSheet;
+        if (inner && !one(inner)) return false;
+      }
+      return true;
+    };
+    try {
+      for (const root of roots) {
+        for (const sh of Array.from(root.styleSheets)) if (!one(sh)) return undefined;
+        for (const sh of root.adoptedStyleSheets ?? []) if (!one(sh)) return undefined;
+      }
+    } catch { return undefined; }
+    return parts.join('\u0001');
+  };
+  const rules = rulesNow();
+  // Which of two things at one place is on top can also follow from what no record of the document tells: where the
+  // focus is (a rule of :focus-within) and what an animation does. Both are kept as they are now, without a copy.
+  const focused = (): Element | null => { let f = document.activeElement; for (let d = 0; f && f.shadowRoot?.activeElement && d < 12; d++) f = f.shadowRoot.activeElement; return f; };
+  const focus = focused();
+  const anims = new WeakSet<Animation>();
+  try { for (const x of document.getAnimations()) anims.add(x); } catch { /* none kept: any animation counts as new */ }
   // what FastQA and the browser driver put under <html> for a moment (the headed indicator, the covers of a
   // screenshot) and the refs a listing writes are no change of the page
   const ours = (n: Node) => n.nodeName === 'FASTQA-VISUAL' || n.nodeName === 'X-PW-GLASS';
   // What changed is marked on the node itself, without holding it: a page that is busy for minutes fills no list here,
   // and nothing is ever "too much to tell apart". Looked up from the point when one is asked about.
   const content = new WeakSet<Node>(); const attrs = new WeakSet<Node>();
+  // An element that was put somewhere in the document or taken out of it: where it lay among the others before is
+  // not known, and with it which of two things at one place was drawn on top.
+  const moved = new WeakSet<Node>();
   // style: something that can change how things lie over each other without touching them (a class of the page, a
-  // style sheet). frames: an embedded document came, went or was changed.
-  const state = { style: false, frames: false };
+  // style sheet). frames: an embedded document came, went or was changed. any: anything at all of the document changed
+  // (a class of an element nothing lies at can still turn two others around, by a rule of siblings).
+  const state = { style: false, frames: false, any: false };
   const EMBEDDED = 'iframe,frame,object,embed,fencedframe';
   const isSheet = (n: Node) => n.nodeName === 'STYLE' || n.nodeName === 'LINK' || n.nodeName === 'style' || n.nodeName === 'link';
   const has = (n: Node, sel: string) => { try { return n.nodeType === 1 && ((n as Element).matches(sel) || !!(n as Element).querySelector(sel)); } catch { return true; } };
@@ -96,6 +145,7 @@ function startInPage(a: { max: number }): { kept: number; partial: boolean; id: 
       if (ours(t)) continue;
       if (m.type === 'attributes') {
         if (m.attributeName === 'data-fq') continue;
+        state.any = true;
         if (t === document.documentElement || t === document.body || isSheet(t)) state.style = true;
         // (a size or a style written anew is no other document: which of them are on the screen is looked at apart)
         if ((m.attributeName === 'src' || m.attributeName === 'srcdoc' || m.attributeName === 'data') && has(t, EMBEDDED) && (t as Element).matches(EMBEDDED)) state.frames = true;
@@ -107,12 +157,14 @@ function startInPage(a: { max: number }): { kept: number; partial: boolean; id: 
         const each = (n: Node) => {
           if (ours(n)) return;
           own = false;
+          if (n.nodeType === 1) moved.add(n);
           if (has(n, EMBEDDED)) state.frames = true;
           if (has(n, 'style,link[rel~=stylesheet i]')) state.style = true;
         };
         m.addedNodes.forEach(each); m.removedNodes.forEach(each);
         if (own) continue;
       }
+      state.any = true;
       // a text is marked on the element it is the text of, a change right under a shadow root on its host
       let c: Node | null = t.nodeType === 1 ? t : t instanceof ShadowRoot ? t.host : t.parentNode;
       if (c instanceof ShadowRoot) c = c.host;
@@ -124,7 +176,7 @@ function startInPage(a: { max: number }): { kept: number; partial: boolean; id: 
   const mo = new MutationObserver(note);
   for (const r of roots) mo.observe(r, { subtree: true, childList: true, attributes: true, characterData: true });
   const w: InPage = {
-    id, places, states, content, attrs, state, partial, shown, sig,
+    id, places, states, content, attrs, moved, state, partial, rules, focus, anims, shown, sig, rulesNow, focused,
     flush: () => note(mo.takeRecords()),
     stop: (of?: number) => { if (of !== undefined && of !== id) return; mo.disconnect(); places.clear(); states.clear(); if (g.__fqw === w) delete g.__fqw; },
   };
@@ -176,6 +228,38 @@ function askInPage(a: { id: number; pts: Array<[number, number]>; rows: string; 
     }
     return false;
   };
+  // What the style rules say is read again once, and only for a point where two things lie.
+  let rules: boolean | undefined;
+  const rulesChanged = () => (rules ??= w.rules === undefined || w.rulesNow() !== w.rules);
+  // Whether the page changed at all since the capture, in any way that can turn two things at one place around without
+  // touching either: '' when it did not, else what changed. Asked only for a point where two things lie, or where
+  // something that takes no clicks lies over the point; on a page where nothing changed it costs a few looks.
+  let since: string | undefined;
+  const changedSince = (): string => {
+    if (since !== undefined) return since;
+    const states = () => { for (const [e, s] of w.states) if (w.sig(e) !== s) return true; return false; };
+    const newAnim = () => { try { return document.getAnimations().some((x) => !w.anims.has(x)); } catch { return true; } };
+    return (since = w.state.any ? 'something in the document changed'
+      : w.focused() !== w.focus ? 'the focus moved'
+        : states() ? 'what a field holds, or whether a box is ticked, changed'
+          : newAnim() ? 'an animation started'
+            : rulesChanged() ? 'a style sheet changed' : '');
+  };
+  /** an animation runs now on `n` or on what holds it: where it is drawn, and over what, is the animation's to say */
+  let running: Element[] | undefined;
+  const animated = (n: Element): boolean => {
+    try { running ??= document.getAnimations().filter((x) => x.playState === 'running').map((x) => (x.effect as KeyframeEffect | null)?.target).filter((t): t is Element => !!t); } catch { return true; }
+    return running.some((t) => holds(t, n));
+  };
+  /** one of the two was put somewhere else in the document since: looked for from each up to where they meet */
+  const reordered = (p: Element, q: Element): boolean => {
+    const above = new Set<Node>();
+    for (let n: Node | null = q; n; n = shownIn(n)) above.add(n);
+    let meet: Node | null = p;
+    for (; meet && !above.has(meet); meet = shownIn(meet)) if (w.moved.has(meet)) return true;
+    for (let n: Node | null = q; n && n !== meet; n = shownIn(n)) if (w.moved.has(n)) return true;
+    return false;
+  };
   for (const [x, y] of a.pts) {
     let el = document.elementFromPoint(x, y);
     for (let depth = 0; el && el.shadowRoot && depth < 12; depth++) {
@@ -197,6 +281,8 @@ function askInPage(a: { id: number; pts: Array<[number, number]>; rows: string; 
     // Which of several things is on top. Where another thing that can take a click lay at the point as well, neither
     // of them has to change for the other to be on top now: a class of the page or a style sheet does it, or a change
     // of the other one. Which was on top when the image was taken is not known from here, so such a point is refused.
+    // (whether another thing that takes clicks lies there, and the first thing that takes none and was shown over it)
+    let layered = false; let cover: Element | undefined;
     for (const [o, p] of w.places) {
       if (o === el || x < p[0] || x > p[0] + p[2] || y < p[1] || y > p[1] + p[3]) continue;
       if (holds(o, el) || holds(el, o)) continue;
@@ -212,9 +298,28 @@ function askInPage(a: { id: number; pts: Array<[number, number]>; rows: string; 
       if (!(p[4] || w.shown(o))) continue;
       let takes = true;
       try { takes = getComputedStyle(o).pointerEvents !== 'none'; } catch { /* counted */ }
-      if (!takes) continue;
+      if (!takes) { if (p[4]) cover ??= o; continue; }
+      layered = true;
       if (w.state.style) return `the styling of the page changed since the frame was captured (a class of the page or a style sheet), and a ${words(o)} lies at the point as well as the ${words(el)}: which of them is on top may have changed`;
       for (let n: Node | null = o; n; n = up(n)) if (n !== html && n !== body && w.attrs.has(n)) return `a ${words(o)} that lies at the point as well as the ${words(el)} changed since the frame was captured: which of them is on top may have changed`;
+      if (reordered(o, el)) return `a ${words(o)} lies at the point as well as the ${words(el)}, and one of them was put somewhere else in the document since the frame was captured: which of them is on top may have changed`;
+      if (rulesChanged()) return w.rules === undefined
+        ? `a ${words(o)} lies at the point as well as the ${words(el)}, and the page holds more style rules than are compared for a frame: whether a script changed which of them is on top is not known`
+        : `a style sheet of the page was changed by a script since the frame was captured, and a ${words(o)} lies at the point as well as the ${words(el)}: which of them is on top may have changed`;
+      // Neither of the two changed, and yet a rule of siblings, a box ticked elsewhere (:has), the focus (:focus-within)
+      // or an animation can put the other on top: any change of the page since the capture refuses such a point.
+      const why = changedSince() || (animated(o) || animated(el) ? 'an animation runs on one of them' : '');
+      if (why) return `a ${words(o)} lies at the point as well as the ${words(el)}, and the page changed since the frame was captured (${why}): which of them is on top may have changed`;
+    }
+    // Something that takes no clicks lay over the point when the image was taken: a click goes through it to what lies
+    // beneath. When the page changed since, it may be what took the click then and takes none now (a rule turned its
+    // clicks off), and what takes the click is not what the image shows there. An icon inside a button, or a layer
+    // around it, is neither. Looked at only when the page changed: an unchanged page is never refused by it.
+    if (!layered && (cover || w.partial)) {
+      const why = changedSince() || (cover && (animated(cover) || animated(el)) ? 'an animation runs on one of them' : '');
+      if (why) return cover
+        ? `a ${words(cover)} that takes no clicks lies over the point, and the page changed since the frame was captured (${why}): what takes the click may not be what the image shows there`
+        : `the page holds more elements than are followed for a frame and changed since the frame was captured (${why}): whether something that takes no clicks lies over the point is not known`;
     }
     // the page itself (a point on its empty ground): where it lies is all there is to compare
     if (el === html || el === body) continue;
@@ -266,7 +371,7 @@ const send = async (page: Page, fn: (a: never) => unknown, arg: unknown, fresh: 
 
 /** Starts the watch of a frame that is about to be captured. undefined: the page cannot be watched, and gets no frame. */
 export async function startWatch(page: Page): Promise<Watch | undefined> {
-  const r = await send(page, startInPage as (a: never) => unknown, { max: WALK_MAX }, true);
+  const r = await send(page, startInPage as (a: never) => unknown, { max: WALK_MAX, rules: RULES_MAX, text: RULES_TEXT_MAX }, true);
   const v = r.value as { kept: number; partial: boolean; id: number } | undefined;
   return v && typeof v.kept === 'number' && typeof v.id === 'number' ? { page, partial: !!v.partial, id: v.id } : undefined;
 }
