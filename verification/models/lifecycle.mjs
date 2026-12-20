@@ -45,7 +45,7 @@ export function events(s) {
   s.lanes.forEach((L, l) => {
     if (!L.open || L.budget === 0) return;
     const simple = ['capture', 'expire', 'navigate', 'switch', 'confirm', 'abort', 'request', 'ack', 'fail', 'timeout', 'cleanup',
-      'retry-ok', 'retry-fail', 'close', 'semantic', 'late-0', 'late-1'];
+      'retry-ok', 'retry-fail', 'close', 'semantic', 'late-0', 'late-1', 'under-same', 'under-other'];
     for (const type of simple) out.push({ type, lane: l });
     for (const kind of Object.keys(PROGRAMS)) for (let ref = 0; ref < s.lanes.length; ref++) out.push({ type: 'validate', lane: l, kind, ref });
   });
@@ -82,7 +82,7 @@ export function step(s0, ev, bug) {
       if (A || !s.lanes[ev.ref].frame) return null;
       if (!authorized(ev.ref)) { if (L.frame && ev.ref === ev.lane) L.frame.valid = false; end('refused'); break; }
       L.act = { kind: ev.kind, ref: ev.ref, frame: s.lanes[ev.ref].frame.n, page: L.cur, ready: false, cancel: false, sent: false,
-        pc: 0, emitted: -1, pending: null, cleanup: 'none' };
+        pc: 0, emitted: -1, pending: null, cleanup: 'none', looked: 'none' };
       break;
     }
     case 'confirm': {
@@ -97,6 +97,16 @@ export function step(s0, ev, bug) {
       break;
     }
     case 'abort': if (!A || A.cancel) return null; A.cancel = true; break;
+    // (1.4.4) the look under the pointer, once, after the move was answered and before the first press: a page can
+    // answer a pointer (a row shows its actions under it). Another thing there: nothing is pressed, and the action
+    // ends as input that may have run (the pointer did move).
+    case 'under-same': case 'under-other': {
+      if (!A || !A.ready || A.pending || A.cleanup !== 'none' || A.cancel || A.pc !== 1 || A.looked !== 'none') return null;
+      if (ev.type === 'under-same') A.looked = 'same';
+      else if (bug === 'press-without-look') A.looked = 'other';
+      else end('input_may_have_run');
+      break;
+    }
     case 'request': {
       if (!A || !A.ready || A.pending || A.cleanup !== 'none') return null;
       const prog = PROGRAMS[A.kind]; const Pg = L.pages[A.page];
@@ -108,6 +118,8 @@ export function step(s0, ev, bug) {
         else end(A.sent ? 'input_may_have_run' : 'cancelled_before_input');
         break;
       }
+      // (1.4.4) the pointer rests at the point: nothing is pressed before the page was looked at once more under it
+      if (A.pc === 1 && A.looked !== 'same' && bug !== 'press-without-look') return null;
       emit(A.page, op, button, 'intent'); A.sent = true; A.emitted = A.pc;
       if (op === 'down') { Pg.held = button; Pg.truth = button; }
       A.pending = { op, button, cleanup: false };
@@ -159,6 +171,9 @@ export function step(s0, ev, bug) {
     case 'retry-ok': case 'retry-fail': {
       // releaseHeld: before further input on a quarantined page, one more release of the button that may be held
       if (A || !P.quarantined) return null;
+      // (1.4.4, T11) a release that is still on its way is waited for, also after the call returned to the host: the
+      // next call sends no other one. Only a release that failed is followed by one more.
+      if (P.late !== 'none' && bug !== 'release-resent-at-reentry') return null;
       const button = bug === 'cleanup-uses-left-button' ? 'left' : P.held;
       emit(L.cur, 'up', button, 'cleanup');
       if (ev.type === 'retry-ok') {
@@ -209,6 +224,8 @@ export const BUGS = {
   'close-clears-other-lane': ['T7'],
   'late-completion-ends-frame': ['T8'],
   'second-release-while-first-on-its-way': ['T10'],
+  'release-resent-at-reentry': ['T11'],
+  'press-without-look': ['T12'],
   'failed-cleanup-forgets-button': ['S1', 'S2'],
 };
 
@@ -242,6 +259,8 @@ export function checkStep(pre, ev, post, out, result) {
     if (Pg.quarantined && !(e.op === 'up' && e.purpose === 'cleanup' && e.button === Pg.held)) return `T4 lane ${l} page ${e.page}: ${e.op} reached a quarantined page`;
     if (e.purpose === 'cleanup' && Pg.truth !== 'none' && e.button !== Pg.truth) return `T9 lane ${l} page ${e.page}: the ${Pg.truth} button was "cleaned up" by a ${e.button} release`;
     if (e.op === 'up' && e.purpose === 'cleanup' && A0?.upOut) return `T10 lane ${l} page ${e.page}: a second release was sent while the release of this press was still on its way`;
+    if (e.op === 'up' && e.purpose === 'cleanup' && !A0 && pre.lanes[l].pages[e.page].late !== 'none') return `T11 lane ${l} page ${e.page}: after the call had returned, the next one sent a second release while the first was still on its way`;
+    if (e.purpose === 'intent' && e.op === 'down' && A0 && A0.pc === 1 && A0.looked !== 'same') return `T12 lane ${l}: a button went down at the point though the page was not seen to show the same thing under the pointer (looked: ${A0.looked})`;
     if (e.purpose === 'intent' && A0 && A0.emitted >= A0.pc) return `T6 lane ${l}: step ${A0.pc} (${e.op}) of the ${A0.kind} was sent again after it may have run`;
   }
   if (A0 && A0.sent && /^(refused|cancelled_before_input)$/.test(result ?? '')) {

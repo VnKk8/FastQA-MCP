@@ -3,6 +3,8 @@
 //   E5-2 input that may have reached the page is never "refused before input", and a true refusal never "may have run"
 //   E5-3 the same failure after two different actions keeps both actions; one occurrence is one finding
 //   E5-4 an expected or known failure never hides a different, unexpected severe defect
+//   E5-5 a finding that repeats over many actions and batches: batch and action filters, explicit retention, one
+//        occurrence per line, expected and unexpected occurrences of one fingerprint, the first-seen fields (R70)
 // Real MCP results over stdio against a local fixture server that keeps a receipt of every request that reached it.
 // Run: npm run build && node bench/evidence-contracts.mjs
 import http from 'node:http';
@@ -104,6 +106,15 @@ for (const type of ['mousemove', 'mousedown', 'mouseup', 'click']) go.addEventLi
 </script></body></html>`,
   // E5-2.3: a click by name whose handler holds the renderer longer than a step waits, then tells the server
   '/hold': () => `${head('Hold')}<h1>Hold</h1><button type="button" onclick="const t = Date.now(); while (Date.now() - t < 3000) {} fetch('/api/held', { method: 'POST' }); document.getElementById('st').textContent = 'Held done'">Hold</button><p role="status" id="st"></p></body></html>`,
+  // E5-5: fourteen tasks that fail the same call; one answered late, one fast; a negative test and a real call of the
+  // same endpoint; one sent by a timer long after its click (no action), one shortly after its click (ambiguous)
+  '/jobs': () => `${head('Jobs')}<h1>Jobs</h1>${Array.from({ length: 14 }, (_, i) => `<button type="button" onclick="${post(`/api/jobs?t=${i + 1}`, '{}')}">Task ${i + 1}</button>`).join('')}
+<button type="button" onclick="document.getElementById('out').textContent = 'q' + Date.now()">Quiet</button>
+<button type="button" onclick="${post('/api/jobs?d=7000', '{}')}">Slow</button><button type="button" onclick="${post('/api/jobs?d=0', '{}')}">Fast</button>
+<button type="button" onclick="${post('/api/jobs?n=1', '{}')}">Negative</button><button type="button" onclick="${post('/api/jobs?n=2', '{}')}">Positive</button>
+<button type="button" onclick="setTimeout(() => ${post('/api/jobs?timer=1', '{}')}, 3500)">Later</button>
+<button type="button" onclick="setTimeout(() => ${post('/api/jobs?soon=1', '{}')}, 400)">Soon</button>
+<p id="out"></p></body></html>`,
 };
 const receipts = [];
 let picked; let pickedArrived; // the window race (E5-2.2)
@@ -124,6 +135,7 @@ const srv = http.createServer((q, r) => {
       case '/api/login': return JSON.parse(body || '{}').mode === 'wrong' ? json(401, { error: 'bad credentials' }) : json(500, { error: 'down' });
       case '/api/stats': case '/api/sync': case '/api/export': case '/api/a': case '/api/b': return json(500, { error: 'down' });
       case '/api/bookings': return JSON.parse(body || '{}').qty === 0 ? json(422, { error: 'qty' }) : json(500, { error: 'down' });
+      case '/api/jobs': return void setTimeout(() => json(500, { error: 'down' }), Number(u.searchParams.get('d') ?? 0));
       case '/api/picked': picked = () => { r.writeHead(200); r.end('ok'); }; pickedArrived?.(); return;
       case '/picker': r.writeHead(200, { 'content-type': 'text/html' }); return r.end(`${head('Pick a clinic')}<h1>Pick a clinic</h1><button type="button" id="north">North</button><script>
 document.getElementById('north').addEventListener('click', () => { window.opener.postMessage('clinic=North', '*'); const x = new XMLHttpRequest(); x.open('POST', '/api/picked', false); try { x.send(); } catch {} });</script></body></html>`);
@@ -427,6 +439,145 @@ const login401 = [{ do: 'click', target: 'Sign in' }, { do: 'expect_request', ta
   out = await st.call('act', { steps: [...login401, { do: 'click', target: 'Load stats' }] });
   has('E5-4.7 strict: an expected 401 beside an unexpected 500 fails the policy', out, 'QA policy (strict): FAILED');
   await st.close();
+}
+
+// ================================================================ E5-5 repeated findings: scope and retention (R70)
+// Ids are read from the timeline, never assumed: the batch an action ran in is the batch row before it.
+async function ids(s) {
+  const map = new Map(); let batch;
+  for (const l of (await timeline(s)).split('\n')) {
+    const b = /^\+\s*\d+ms (B-\d+) /.exec(l); if (b) { batch = b[1]; continue; }
+    const a = /^\+\s*\d+ms (A-\d+) click "([^"]+)"/.exec(l); if (a) map.set(a[2], { action: a[1], batch });
+  }
+  return map;
+}
+const jobsRow = (out) => out.split('\n').filter((l) => /NET-5XX[^\n]*\/api\/jobs/.test(l)).join('\n');
+const listsJobs = (out) => jobsRow(out) !== '';
+// a filtered list that does not list the finding must name it and say that an occurrence may not be retained
+const saysSampled = (out) => /F-\d{3}/.test(out) && /may be missing/.test(out);
+{
+  const s = await connect({ prefix: 'fq-e5-5-', env: { FASTQA_STRUCTURED: 'true' } });
+  await s.call('open', { url: `${base}/jobs`, fresh: true });
+  await s.call('act', { steps: [{ do: 'click', target: 'Task 1' }] });
+  await s.call('act', { steps: [{ do: 'click', target: 'Quiet' }] });
+  await s.call('act', { steps: [{ do: 'click', target: 'Task 2' }] });
+  let m = await ids(s);
+  const [t1, q, t2] = [m.get('Task 1'), m.get('Quiet'), m.get('Task 2')];
+  check('E5-5 control: three actions in three batches', !!t1?.batch && !!q?.batch && !!t2?.batch && new Set([t1.batch, q.batch, t2.batch]).size === 3, JSON.stringify([...m]));
+  let out = await s.call('evidence', { view: 'findings', batch: t2.batch });
+  check('E5-5.1 the batch of the second occurrence lists the repeated finding', listsJobs(out), `${t2.batch}\n${out}`);
+  check('E5-5.1 control: the batch of its first occurrence lists it', listsJobs(await s.call('evidence', { view: 'findings', batch: t1.batch })), t1.batch);
+  out = await s.call('evidence', { view: 'findings', batch: q.batch });
+  check('E5-5.1 negative: a batch where it did not occur does not list it', !listsJobs(out), `${q.batch}\n${out}`);
+  out = await s.call('evidence', { view: 'findings', batch: t2.batch, action: t2.action });
+  check('E5-5.2 batch and action of the second occurrence together list it', listsJobs(out), `${t2.batch} ${t2.action}\n${out}`);
+  out = await s.call('evidence', { view: 'findings', batch: q.batch, action: t2.action });
+  check('E5-5.2 negative: an action of another batch gives nothing', !listsJobs(out), `${q.batch} ${t2.action}\n${out}`);
+
+  // twelve more, one batch each: more distinct actions and batches than a finding keeps
+  let last;
+  for (let i = 3; i <= 14; i++) last = await s.raw('act', { steps: [{ do: 'click', target: `Task ${i}` }] });
+  m = await ids(s);
+  const lastOut = last.content.map((c) => c.text ?? '').join('\n');
+  const again = findingLines(lastOut).find((l) => /NET-5XX[^\n]*\/api\/jobs/.test(l)) ?? '';
+  check('E5-5 control: the fourteenth repeat is reported, ×14 (again)', /×14 \(again\)/.test(again) && again.includes('click "Task 14"'), qaBlock(lastOut));
+  const lowerBound = (l) => !/ and \d+ more/.test(l) || / and at least \d+ more/.test(l);
+  check('E5-5.3 the result line does not give an exact count of other actions it no longer holds', lowerBound(again), again);
+  const list = await s.call('evidence', { view: 'findings' });
+  check('E5-5.3 …nor the findings list', lowerBound(jobsRow(list)), list);
+  const fid = /(F-\d{3}) HIGH NET-5XX[^\n]*\/api\/jobs/.exec(list)?.[1];
+  const det = await s.call('evidence', { finding: fid, details: true });
+  check('E5-5.3 …nor the details', lowerBound(det.split('\n').find((l) => l.includes('association:')) ?? ''), det);
+  out = await s.call('evidence', { view: 'findings', action: t2.action });
+  check('E5-5.3 an action filter for an action it no longer holds lists it or says an occurrence may be missing', listsJobs(out) || saysSampled(out), `${t2.action}\n${out}`);
+  out = await s.call('evidence', { view: 'findings', batch: t2.batch });
+  check('E5-5.3 …and so does a batch filter for a batch it no longer holds', listsJobs(out) || saysSampled(out), `${t2.batch}\n${out}`);
+  out = await s.call('evidence', { view: 'findings', batch: m.get('Task 13')?.batch });
+  check('E5-5.1 a recent batch of a repeat lists it', listsJobs(out), out);
+  out = await s.call('evidence', { view: 'findings', action: q.action });
+  check('E5-5.3 negative: an action it never came after does not list it', !listsJobs(out), out);
+  // first-seen fields, for clients that read only them
+  const sf = last.structuredContent?.quality?.findings?.find((x) => x.ruleId === 'NET-5XX');
+  check('E5-5.6 structured association stays the first occurrence, occurrences the total', sf?.association?.actionId === t1.action && sf?.occurrences === 14, JSON.stringify(sf));
+  check('E5-5.6 details: first seen in the first batch, ×14', det.includes(`in ${t1.batch}`) && det.includes('×14') && det.includes(`association: ${t1.action} click "Task 1"`), det);
+  await s.close();
+}
+
+// ---- E5-5.3: the event store's budget evicts old events; the batch filter does not depend on them
+{
+  const s = await connect({ prefix: 'fq-e5-5b-', config: { capture: { maxEvents: 8 } } });
+  await s.call('open', { url: `${base}/jobs`, fresh: true });
+  for (let i = 1; i <= 4; i++) await s.call('act', { steps: [{ do: 'click', target: `Task ${i}` }] });
+  const m = await ids(s);
+  const det = await s.call('evidence', { finding: 'F-001', details: true });
+  check('E5-5 control: early events of the finding were evicted by the budget', /evicted/.test(det) || /dropped/.test(await s.call('evidence', { view: 'summary' })), det);
+  const out = await s.call('evidence', { view: 'findings', batch: m.get('Task 3')?.batch });
+  check('E5-5.1 with old events evicted, the batch of the third occurrence lists the finding', listsJobs(out) || saysSampled(out), out);
+  await s.close();
+}
+
+// ---- E5-5.4: a late first occurrence and a prompt repeat
+{
+  const s = await connect({ prefix: 'fq-e5-5c-' });
+  await s.call('open', { url: `${base}/jobs`, fresh: true });
+  await s.call('act', { steps: [{ do: 'click', target: 'Slow' }] });
+  await settle(7500);
+  const late = await s.call('act', { steps: [{ do: 'click', target: 'Quiet' }] });
+  check('E5-5.4 control: the slow failure is reported late, under its own action', /F-\d{3} HIGH NET-5XX POST \/api\/jobs returned 500 — late · A-\d+ click "Slow"/.test(late), qaBlock(late));
+  const fast = await s.call('act', { steps: [{ do: 'click', target: 'Fast' }] });
+  const line = findingLines(fast).find((l) => /NET-5XX[^\n]*\/api\/jobs/.test(l)) ?? '';
+  check('E5-5.4 control: the prompt repeat names its own action', line.includes('click "Fast"') && /\(again\)/.test(line), qaBlock(fast));
+  check('E5-5.4 the repeat answered within its batch is not marked late (late belongs to the first occurrence)', !/late · A-\d+ click "Fast"/.test(line), line);
+  await s.close();
+}
+
+// ---- E5-5.5: expected and unexpected occurrences of one fingerprint
+const negative = [{ do: 'click', target: 'Negative' }, { do: 'expect_request', target: 'POST /api/jobs', value: '500' }];
+{
+  const s = await connect({ prefix: 'fq-e5-5d-' });
+  await s.call('open', { url: `${base}/jobs`, fresh: true });
+  let out = await s.call('act', { steps: negative });
+  check('E5-5.5 control: the asserted 500 is an expected failure, not a lead', /1 expected failure/.test(out) && !findingLines(out).some((l) => /NET-5XX/.test(l)), qaBlock(out));
+  out = await s.call('act', { steps: [{ do: 'click', target: 'Positive' }] });
+  const line = findingLines(out).find((l) => /NET-5XX[^\n]*\/api\/jobs/.test(l)) ?? '';
+  check('E5-5.5a the unasserted 500 after an asserted one is a HIGH lead that names its action', /HIGH NET-5XX/.test(line) && line.includes('click "Positive"'), qaBlock(out));
+  has('E5-5.5c …and evidence keeps it a candidate', await s.call('evidence', { view: 'findings' }), /NET-5XX candidate[^\n]*\/api\/jobs/);
+  await s.close();
+
+  const t = await connect({ prefix: 'fq-e5-5e-' });
+  await t.call('open', { url: `${base}/jobs`, fresh: true });
+  await t.call('act', { steps: [{ do: 'click', target: 'Positive' }] });
+  out = await t.call('act', { steps: negative });
+  check('E5-5.5b an asserted 500 after an open one is not "seen again" in its result', !findingLines(out).some((l) => /NET-5XX/.test(l)), qaBlock(out));
+  const m = await ids(t);
+  const row = jobsRow(await t.call('evidence', { view: 'findings', action: m.get('Negative')?.action }));
+  check('E5-5.5b the row listed under the negative test\'s action says an occurrence was expected', row === '' || /expected of \d+ occurrences/.test(row), row);
+  has('E5-5.5c the open 500 is still a HIGH candidate', await t.call('evidence', { view: 'findings' }), /HIGH NET-5XX candidate[^\n]*\/api\/jobs/);
+  await t.close();
+}
+
+// ---- E5-5.7: an occurrence without an action and an ambiguous one among the repeats
+{
+  const s = await connect({ prefix: 'fq-e5-5f-' });
+  await s.call('open', { url: `${base}/jobs`, fresh: true });
+  await s.call('act', { steps: [{ do: 'click', target: 'Task 1' }] });
+  await s.call('act', { steps: [{ do: 'click', target: 'Later' }] });
+  await settle(4000);
+  let out = await s.call('act', { steps: [{ do: 'click', target: 'Quiet' }] });
+  let line = findingLines(out).find((l) => /NET-5XX[^\n]*\/api\/jobs/.test(l)) ?? '';
+  check('E5-5.7 the repeat sent by a timer is shown as no action (unattributed)', line.includes('no action (unattributed)') && /\(again\)/.test(line), qaBlock(out));
+  check('E5-5.7 …and is not blamed on the quiet click of its result', !line.includes('click "Quiet"'), line);
+  await s.call('act', { steps: [{ do: 'click', target: 'Later' }] });
+  await settle(4000);
+  await s.call('act', { steps: [{ do: 'click', target: 'Soon' }] });
+  const m = await ids(s);
+  const tl = await timeline(s);
+  const soonAmbiguous = /\[ambiguous [^\]]*\]/.test(tl);
+  out = await s.call('evidence', { view: 'findings', batch: m.get('Soon')?.batch });
+  check('E5-5.1 the batch of a repeat whose action is ambiguous or inferred lists it', listsJobs(out), `${soonAmbiguous ? 'ambiguous' : 'not ambiguous'} ${m.get('Soon')?.batch}\n${out}`);
+  const det = await s.call('evidence', { finding: 'F-001', details: true });
+  check('E5-5.7 the details name the first action, and the timer\'s occurrences add no action', det.includes('association:') && det.includes('click "Task 1"') && !/also after[^\n]*click "(Later|Quiet)"/.test(det), det);
+  await s.close();
 }
 
 srv.close();

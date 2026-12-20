@@ -292,20 +292,27 @@ test('C09 a release answered late: the page is in order again without a second r
   assert.equal(mayBeHeld(r.page), false, 'the browser answered the release after all');
   const before = r.calls.length; await releaseHeld(r.page);
   assert.equal(r.calls.length, before, 'no second release is sent');
-  // an old release that is answered after a newer input marked the page again leaves the newer mark
+  // (1.4.4) while a release is unanswered, the call that follows sends no other one: the page would see the button
+  // let go twice. The page stays kept; the answer, when it comes, is what puts it in order
   const s = rig(); const answers = [];
   s.page.mouse.up = () => new Promise((ok) => { answers.push(ok); });
-  await assert.rejects(sendInput(s.session, DRAG, s.aim), may());                                    // mark 1, release 1 pending
-  s.page.mouse.up = async () => {}; await releaseHeld(s.page);                                       // released by a second release
-  assert.equal(mayBeHeld(s.page), false);
-  s.page.mouse.up = () => new Promise(() => {});
-  s.session.visual = s.aim.frame; s.aim.frame.at = performance.now();
-  await assert.rejects(sendInput(s.session, DRAG, s.aim), may());                                    // mark 2 (left)
+  await assert.rejects(sendInput(s.session, DRAG, s.aim), may());                                    // mark 1, release 1 unanswered
+  const sent = []; s.page.mouse.up = async (o) => { sent.push(o); };
+  await assert.rejects(releaseHeld(s.page), /may still be held .* no second one is sent.* could not be released now/);
+  assert.deepEqual(sent, [], 'no second release while the first is on its way');
   assert.equal(mayBeHeld(s.page), true);
   answers[0](); await new Promise((ok) => setImmediate(ok));
-  assert.equal(mayBeHeld(s.page), true, 'the late answer of the first release does not clear the second mark');
-  const ups = []; s.page.mouse.up = async (o) => { ups.push(o); }; await releaseHeld(s.page);
-  assert.deepEqual(ups, [{ button: 'left' }]);
+  assert.equal(mayBeHeld(s.page), false, 'the answer of the first release puts the page in order');
+  // a mark that a later input set is not taken away by an answer that belongs to an earlier one
+  const later = []; s.page.mouse.up = () => new Promise((ok) => { later.push(ok); });
+  s.session.visual = s.aim.frame; s.aim.frame.at = performance.now();
+  await assert.rejects(sendInput(s.session, DRAG, s.aim), may());                                    // mark 2 (left), release 2 unanswered
+  assert.equal(mayBeHeld(s.page), true);
+  answers[0](); await new Promise((ok) => setImmediate(ok));                                         // the old answer, once more: no news
+  assert.equal(mayBeHeld(s.page), true, 'an answer of the first release does not clear the second mark');
+  later[0](); await new Promise((ok) => setImmediate(ok));
+  assert.equal(mayBeHeld(s.page), false);
+  assert.deepEqual(sent, [], 'and no release was ever sent a second time');
 });
 test('C06 another page, a closed page, a navigation or an action since the checks: refused at the last moment, nothing sent', async () => {
   const cases = [

@@ -161,6 +161,85 @@ for (const type of ['mousemove', 'mousedown', 'mouseup', 'click']) go.addEventLi
 });
 </script></body></html>`;
 
+// R72 (1.4.4): what turns two things at one place around, or puts another thing at the point, with no record of the
+// document, no rule text and no new animation: an animation or a transition that ENDS, and the pointer itself, which
+// comes to rest at the point before the button goes down. And what was refused already, kept so.
+//   mode anim: the one beneath is held on top by an animation that is there when the image is taken
+//   mode wait: a transition that has begun and waits: the one beneath comes on top when it ends
+//   mode hover: where the pointer rests, the one beneath comes on top
+//   mode row: a row shows its actions where the pointer rests, over the date the image shows there
+//   mode same: the pointer changes only the look of the control, and a script puts a mark inside it
+//   mode link: a style sheet of another origin (its rules cannot be read), nothing else
+//   mode slow: a style sheet that is still on its way when the image is taken
+// R72, from the review of 1.4.4: what a page does to the very thing under the pointer, or inside it, when the pointer
+// comes; and the second press of a double click, which goes to whatever the first click left at the point.
+//   mode card: a link shows a mark of its own, with its own handler, inside itself under the pointer
+//   mode rowicon: a row that is no control shows such a mark inside itself
+//   mode ground: the pointer over the empty page brings a part with a handler under itself
+//   mode relabel: the same button, renamed by the pointer · mode icon: its drawing swapped, its name kept
+//   mode label: only its accessible name changes · mode look: only its look changes (a rule)
+//   mode dbl: the first click of two puts another button at the point · mode dblname: it renames the same one
+//   mode dblsame: the first click only marks the button
+const UNDER = (mode) => `${head('Under', `#card,.line,.b{position:absolute;left:300px;top:100px;width:300px;height:60px}
+#card,.line{display:block;background:#eee}#card .del,.line i{display:none;position:absolute;right:0;top:0;width:100px;height:60px;background:#c0392b}
+#card:hover .del,.line:hover i{display:block}#look:hover{background:#0c7a66}.b i{display:block;width:20px;height:20px;background:#e0a800}`)}
+<button type="button" id="away" style="position:absolute;left:20px;top:700px;width:120px;height:40px">Away</button>
+${mode === 'card' ? `<a id="card" href="#x" onclick="${post('open')};return false"><span>Invoice 5</span><span class="del" onclick="event.preventDefault();event.stopPropagation();${post('remove')}"></span></a>` : ''}
+${mode === 'rowicon' ? `<div class="line" onclick="${post('open')}"><span>Order 1000</span><i onclick="event.stopPropagation();${post('remove')}"></i></div>` : ''}
+${mode === 'relabel' || mode === 'icon' || mode === 'label' ? `<button type="button" class="b" id="b" data-act="view" ${mode === 'relabel' ? '' : 'aria-label="View"'} onclick="fetch('/api/' + this.dataset.act, { method: 'POST' })">${mode === 'relabel' ? 'View' : '<i></i>'}</button>` : ''}
+${mode === 'look' ? `<button type="button" class="b" id="look" onclick="${post('keep')}">Keep</button>` : ''}
+${mode === 'dbl' ? `<button type="button" class="b" id="e" onclick="${post('edit')}; const n = document.createElement('button'); n.type = 'button'; n.className = 'b'; n.textContent = 'Delete'; n.onclick = () => ${post('remove')}; this.replaceWith(n);">Edit</button>` : ''}
+${mode === 'dblname' ? `<button type="button" class="b" id="e" data-act="ask" onclick="fetch('/api/' + this.dataset.act, { method: 'POST' }); this.textContent = 'Sure?'; this.dataset.act = 'remove';">Delete</button>` : ''}
+${mode === 'dblsame' ? `<button type="button" class="b" id="e" onclick="${post('one')}; this.classList.add('sel')" ondblclick="${post('twice')}">Open</button>` : ''}
+<script>
+${mode === 'ground' ? `let made = false; document.addEventListener('mousemove', (e) => { if (made || e.clientY > 600) return; made = true; const d = document.createElement('div'); d.style.cssText = 'position:absolute;left:' + (e.clientX - 50) + 'px;top:' + (e.clientY - 30) + 'px;width:100px;height:60px;background:#c0392b'; d.onclick = () => ${post('remove')}; document.body.append(d); });` : ''}
+${mode === 'relabel' ? "document.getElementById('b').addEventListener('mouseenter', (e) => { e.currentTarget.textContent = 'Delete'; e.currentTarget.dataset.act = 'remove'; });" : ''}
+${mode === 'icon' ? "document.getElementById('b').addEventListener('mouseenter', (e) => { const i = document.createElement('i'); i.style.background = '#c0392b'; e.currentTarget.replaceChildren(i); e.currentTarget.dataset.act = 'remove'; });" : ''}
+${mode === 'label' ? "document.getElementById('b').addEventListener('mouseenter', (e) => { e.currentTarget.setAttribute('aria-label', 'Delete'); e.currentTarget.dataset.act = 'remove'; });" : ''}
+</script></body></html>`;
+
+// (the comment above LAYER follows)
+const LAYER = (mode, port) => `${head('Layer', `#a,#b{position:absolute;left:300px;top:100px;width:200px;height:60px;border:0;font-size:16px}
+#a{z-index:2;background:#19A88F}#b{z-index:1;background:#c0392b}
+${mode === 'anim' ? '@keyframes lift{from{z-index:3}to{z-index:3}}#b{animation:lift 600s linear}' : ''}
+${mode === 'wait' ? '#b{transition:z-index 0s 600s}#b.up{z-index:3}' : ''}
+${mode === 'hover' ? '#zone{position:absolute;left:0;top:0;width:800px;height:250px}#zone:hover #b{z-index:3}' : ''}
+${mode === 'same' ? '#a:hover{background:#0c7a66}' : ''}
+@keyframes turn{to{transform:rotate(360deg)}}#once{animation:turn 600s linear}
+.row{position:absolute;left:100px;top:400px;width:700px;height:40px;border:1px solid #ccc}.row .when{position:absolute;right:10px;top:10px}
+.row .acts{display:none;position:absolute;right:0;top:0;height:40px}.row:hover .acts{display:block}.row:hover .when{visibility:hidden}.acts button{height:40px;width:90px}
+#list{position:absolute;left:900px;top:100px;width:200px;height:120px;overflow:auto}#list button{display:block;width:200px;height:60px}
+#pop{position:fixed;inset:auto;left:880px;top:380px;width:240px;height:100px;margin:0;border:0;padding:0}#pop button{width:240px;height:100px}`)}
+<h1 style="position:absolute;left:20px;top:10px;margin:0">Layer</h1>
+<button type="button" id="away" style="position:absolute;left:20px;top:700px;width:120px;height:40px">Away</button>
+<div id="once" style="position:absolute;left:20px;top:200px;width:30px;height:30px;background:#888"></div>
+<div id="zone"><button type="button" id="a" onclick="${post('keep')}">Keep</button><button type="button" id="b" onclick="${post('wipe')}">Delete all</button></div>
+<button type="button" id="solo" style="position:absolute;left:300px;top:300px;width:200px;height:60px" onclick="${post('solo')}">Save</button>
+<div class="row"><span>Order 1000</span><span class="when">12 March</span><span class="acts"><button type="button" onclick="${post('wipe')}">Delete</button></span></div>
+<div id="list"><button type="button" onclick="${post('first')}">First</button><button type="button" onclick="${post('second')}">Second</button><button type="button" onclick="${post('third')}">Third</button><button type="button" onclick="${post('fourth')}">Fourth</button></div>
+<button type="button" id="under" style="position:absolute;left:900px;top:400px;width:200px;height:60px" onclick="${post('under')}">Under</button>
+<div id="pop" popover="manual"><button type="button" onclick="${post('wipe')}">Delete all</button></div>
+${mode === 'link' ? `<link rel="stylesheet" href="http://localhost:${port}/far.css">` : ''}
+<script>
+${mode === 'wait' ? "document.getElementById('b').getBoundingClientRect(); document.getElementById('b').classList.add('up');" : ''}
+${mode === 'same' ? "document.getElementById('a').addEventListener('mouseenter', (e) => { const m = document.createElement('span'); m.style.cssText = 'position:absolute;left:0;top:0;width:200px;height:60px'; e.currentTarget.append(m); });" : ''}
+${mode === 'slow' ? "{ const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/slow.css'; l.onload = () => fetch('/api/applied?what=sheet', { method: 'POST' }); document.head.append(l); }" : ''}
+const change = {
+  none() {},
+  // every animation and transition that runs is brought to its end: no node, no attribute, no rule, no new animation
+  finish() { for (const x of document.getAnimations()) if (x.effect && x.effect.target && x.effect.target.id !== 'once') x.finish(); },
+  // …and one on a thing that lies nowhere near
+  finishFar() { for (const x of document.getAnimations()) if (x.effect && x.effect.target && x.effect.target.id === 'once') x.finish(); },
+  // a part shown in the top layer: no attribute of it changes
+  pop() { document.getElementById('pop').showPopover(); },
+  // a list scrolled inside itself by one row
+  scroll() { document.getElementById('list').scrollTop = 60; },
+  // a style sheet of another origin switched off, or given other media, by its property (no attribute)
+  off() { document.querySelector('link[rel=stylesheet]').sheet.disabled = true; },
+  media() { document.querySelector('link[rel=stylesheet]').sheet.media.mediaText = 'print'; },
+};
+${LISTEN}</script></body></html>`;
+
 // A page that is busy elsewhere: a grid of six hundred cells that are all written anew, and a control far from it.
 const BUSY = `${head('Busy')}<h1 style="position:absolute;left:20px;top:10px;margin:0">Busy</h1>
 <div id="grid" style="position:absolute;left:20px;top:300px;width:1200px">${Array.from({ length: 600 }, (_, i) => `<span id="c${i}" style="display:inline-block;width:38px;height:14px;font-size:9px">${i}</span>`).join('')}</div>
@@ -210,6 +289,10 @@ const srv = http.createServer((req, res) => {
   if (u.pathname === '/late') return page(LATE(u.searchParams.get('on'), Number(u.searchParams.get('ms'))));
   if (u.pathname === '/vault') return page(VAULT(u.searchParams.has('empty'), u.searchParams.has('open')));
   if (u.pathname === '/over') return page(OVER);
+  if (u.pathname === '/layer') return page(LAYER(u.searchParams.get('mode') ?? '', srv.address().port));
+  if (u.pathname === '/under') return page(UNDER(u.searchParams.get('mode') ?? ''));
+  if (u.pathname === '/far.css') { res.writeHead(200, { 'content-type': 'text/css' }); return res.end('#a{z-index:5 !important}'); }
+  if (u.pathname === '/slow.css') { state.slow = () => { res.writeHead(200, { 'content-type': 'text/css' }); res.end('#a{z-index:1}#b{z-index:2}'); }; return; }
   if (u.pathname === '/open') return page(OPEN);
   if (u.pathname === '/inner2') return page(INNER);
   if (u.pathname === '/inner1') return page('<!doctype html><html><body style="margin:0;background:#eee"><input type="password" value="x" aria-label="First" style="width:100px"></body></html>');
@@ -424,6 +507,12 @@ await refusedAfter('six hundred places changed, and the row of the point too', '
     has('R56 …a point on the covered host is refused', onIt, 'refused before input (masked_target)', 'nothing was sent');
     const mp = shot(await m.raw('screenshot', {}));
     check('R56 …and nothing of the field is in a plain screenshot', mp ? (await secret(mp)) === 0 : false);
+    // R74 (1.4.4): the other captures a call can ask for: the whole page, and the covered host itself as the target
+    const whole = shot(await m.raw('screenshot', { full_page: true }));
+    check('R74 …nor in a screenshot of the whole page', whole ? (await secret(whole)) === 0 : false);
+    const own = await m.raw('screenshot', { target: 'css=#vault' });
+    const ownShot = shot(own);
+    check('R74 …nor in a screenshot of the covered host itself', ownShot ? (await secret(ownShot)) === 0 : true, own.content.map((c) => c.text ?? '').join(' ').slice(0, 200));
     const failed = await m.call('act', { steps: [{ do: 'expect_text', value: 'no such text on this page' }] });
     has('R56 a failed step keeps its screenshot', failed, 'screenshot saved');
     const { readdirSync, readFileSync } = await import('node:fs'); const path = await import('node:path');
@@ -445,6 +534,117 @@ await refusedAfter('six hundred places changed, and the row of the point too', '
     await p.close();
   }
   await app.close();
+}
+
+// ---------------------------------------------------------------- R72: an animation that ends, and the pointer itself
+{
+  const P = { x: 400, y: 130 }; const WHEN = { x: 760, y: 420 }; const SOLO = { x: 400, y: 330 };
+  const park = () => s.call('act', { steps: [{ do: 'hover', target: 'Away' }] });
+  // an animation that was running when the image was taken has ended: the two lie the other way round now
+  await refusedAfter('R72 an animation that held the one beneath on top has ended', '/layer?mode=anim', 'finish', P, 'an animation ended');
+  await refusedAfter('R72 a transition that waited has ended, and the one beneath is on top', '/layer?mode=wait', 'finish', P, 'an animation ended');
+  // (while it runs, which of the two is on top is the animation's to say: refused, as before 1.4.4)
+  await refusedAfter('R72 that animation still runs on one of the two', '/layer?mode=anim', 'none', P, 'an animation runs on one of them');
+  await passesAfter('R72 control: an animation ended elsewhere, a control that stands alone', '/layer?mode=anim', 'finishFar', SOLO, 'solo');
+  await passesAfter('R72 control: two things at the point, an animation that never touched them still runs', '/layer', 'none', P, 'keep');
+  // the pointer itself: it comes to rest at the point, the page answers it, and the button would go down on what the
+  // page then shows there. Nothing is pressed; the pointer has moved, and that is said.
+  const underPointer = async (name, mode, at) => {
+    await open(`/layer?mode=${mode}`);
+    await park();
+    const f = await frame();
+    const r = await click(f, at);
+    has(`${name}: nothing is pressed, and it is said as the pointer having moved`, r, 'input may have run', 'nothing was pressed', 'under the pointer');
+    lacks(`${name}: never as a click that was sent`, r, 'PASSED', 'input sent to');
+    const got = await arrived();
+    check(`…${name}: nothing arrived at the server`, got.length === 0, got.join());
+    // the pointer rests there: a new frame shows the page as it is under it, and the point is acted on by that frame
+    const g = await frame();
+    const again = await click(g, at);
+    has(`…${name}: a new frame shows the page under the pointer, and its point is acted on`, again, 'PASSED 1/1', 'click [visual]');
+    const then = await arrived();
+    check(`…${name}: that click arrived at what the new image shows there`, then.length === 1 && then[0] === 'wipe', then.join() || 'nothing arrived');
+  };
+  await underPointer('R72 where the pointer rests, the one beneath comes on top', 'hover', P);
+  await underPointer('R72 a row shows its actions where the pointer rests, over what the image shows there', 'row', WHEN);
+  // from the review of 1.4.4: the thing under the pointer is the same element, and yet not what the image showed
+  {
+    const dbl = (f, at) => s.call('act', { steps: [{ do: 'dblclick', point: { frame: f.id, ...at } }] });
+    const notPressed = async (name, mode, at, after) => {
+      await open(`/under?mode=${mode}`); await park();
+      const f = await frame();
+      const r = await click(f, at);
+      has(`${name}: nothing is pressed, and it is said as the pointer having moved`, r, 'input may have run', 'nothing was pressed', 'under the pointer');
+      lacks(`…${name}: never as a click that was sent`, r, 'PASSED', 'input sent to');
+      const got = await arrived();
+      check(`…${name}: nothing arrived at the server`, got.length === 0, got.join());
+      if (!after) return;
+      const again = await click(await frame(), at);
+      has(`…${name}: a new frame shows what is under the pointer, and its point is acted on`, again, 'PASSED 1/1', 'click [visual]');
+      const then = await arrived();
+      check(`…${name}: that click arrived at what the new image shows there`, then.length === 1 && then[0] === after, then.join() || 'nothing arrived');
+    };
+    await notPressed('R72 a link shows a mark with a handler of its own inside itself, under the pointer', 'card', { x: 550, y: 130 }, 'remove');
+    await notPressed('R72 a row that is no control shows such a mark inside itself', 'rowicon', { x: 550, y: 130 }, 'remove');
+    await notPressed('R72 the pointer over the empty page brings a part with a handler under itself', 'ground', { x: 450, y: 300 }, 'remove');
+    await notPressed('R72 the same button, renamed by the pointer', 'relabel', { x: 450, y: 130 }, 'remove');
+    await notPressed('R72 the same button, its drawing swapped by the pointer and its name kept', 'icon', { x: 450, y: 130 }, 'remove');
+    await notPressed('R72 the same button, only its accessible name changed by the pointer', 'label', { x: 450, y: 130 }, 'remove');
+    {
+      await open('/under?mode=look'); await park();
+      const r = await click(await frame(), { x: 450, y: 130 });
+      has('R72 control: the pointer changes only the look of the control (a rule): the click is sent', r, 'PASSED 1/1', 'click [visual]');
+      const got = await arrived();
+      check('…R72 control: it arrived at that control', got.length === 1 && got[0] === 'keep', got.join() || 'nothing arrived');
+    }
+    // the second press of a double click
+    for (const [mode, name] of [['dbl', 'the first click puts another button at the point'], ['dblname', 'the first click renames the button (a button that asks "Sure?")']]) {
+      await open(`/under?mode=${mode}`); await park();
+      const r = await dbl(await frame(), { x: 450, y: 130 });
+      has(`R72 a double click, ${name}: the second click is not sent, and the result says one arrived`, r, 'input may have run', 'one click reached the page', 'the second was not sent');
+      lacks(`…R72 a double click, ${name}: never as a double click that was sent`, r, 'PASSED', 'input sent to');
+      const got = await arrived();
+      check(`…R72 a double click, ${name}: one click arrived, at what the image showed`, got.length === 1 && got[0] === (mode === 'dbl' ? 'edit' : 'ask'), got.join() || 'nothing arrived');
+    }
+    {
+      await open('/under?mode=dblsame'); await park();
+      const r = await dbl(await frame(), { x: 450, y: 130 });
+      has('R72 control: a double click whose first click only marks the button is sent whole', r, 'PASSED 1/1', 'dblclick [visual]');
+      const got = await arrived();
+      check('…R72 control: both clicks and the double click arrived', got.join() === 'one,one,twice', got.join() || 'nothing arrived');
+    }
+  }
+  // what the pointer may do: change the look of the control it is on; what a script puts inside that control under it is refused
+  {
+    await open('/layer?mode=same'); await park();
+    const f = await frame();
+    const r = await click(f, P);
+    has('R72 a script puts a part inside the control under the pointer: nothing is pressed', r, 'input may have run', 'nothing was pressed', 'under the pointer');
+    const got = await arrived();
+    check('…R72 a part inside the control under the pointer: nothing arrived', got.length === 0, got.join());
+    const again = await click(await frame(), P);
+    has('…R72 a part inside the control under the pointer: a new frame is acted on', again, 'PASSED 1/1', 'click [visual]');
+    const then = await arrived();
+    check('…R72 a part inside the control under the pointer: that click arrived at the control', then.length === 1 && then[0] === 'keep', then.join() || 'nothing arrived');
+  }
+  // what was refused before 1.4.4 and stays so (each with a reason of its own)
+  await refusedAfter('R72 a part shown in the top layer over the point (no attribute changes)', '/layer', 'pop', { x: 1000, y: 430 }, 'was not on the screen when the frame was captured');
+  await refusedAfter('R72 a list scrolled inside itself by one row', '/layer', 'scroll', { x: 1000, y: 130 }, 'moved or changed its size');
+  // a style sheet whose rules cannot be read (another origin): there, and unchanged, it refuses nothing
+  await passesAfter('R72 control: a style sheet of another origin, nothing changed, two things at the point', '/layer?mode=link', 'none', P, 'keep');
+  await refusedAfter('R72 a style sheet of another origin is switched off by its property', '/layer?mode=link', 'off', P, 'a style sheet');
+  await refusedAfter('R72 …or given other media by its property', '/layer?mode=link', 'media', P, 'a style sheet');
+  // a style sheet that arrives after the image was taken: no node and no attribute changes when it does
+  {
+    await open('/layer?mode=slow');
+    const f = await frame();
+    const here = new Promise((ok) => waiting.set('sheet', ok));
+    state.slow?.(); await here; await settle(100);
+    const r = await click(f, P);
+    has('R72 a style sheet that arrived after the image was taken: the point is refused', r, REFUSED, 'nothing was sent');
+    const got = await arrived();
+    check('…R72 nothing arrived at the server', got.length === 0, got.join());
+  }
 }
 
 // ---------------------------------------------------------------- R60: an event the browser answers late
@@ -491,6 +691,16 @@ await refusedAfter('six hundred places changed, and the row of the point too', '
   has('R60 …a step that follows waits for the release, then runs', next, 'PASSED 1/1');
   check('R60 …the page saw each press released once, in order (press, release, press, release)', kinds(got).filter((x) => x === 'mousedown' || x === 'mouseup').join() === 'mousedown,mouseup,mousedown,mouseup', kinds(got).join());
   check('R60 …and two clicks: the late one and the one that followed', count(got, 'click') === 2, kinds(got).join());
+  // R65 (1.4.4): the RELEASE is answered later than it is waited for, and a call follows. The page saw one release for
+  // each press: the one that was on its way is not sent a second time by the call that follows
+  r = await lateCase('mouseup', 3500);
+  has('R65 a release answered later than it is waited for: the button may still be held', r, 'input may have run', 'may still be held');
+  const after = await l.call('act', { steps: [{ do: 'click', target: 'Go' }] });
+  await settle(1500);
+  got = state.got.splice(0);
+  has('R65 …a step that follows runs once the release is answered', after, 'PASSED 1/1');
+  check('R65 …one release for each press reached the page (press, release, press, release)', kinds(got).filter((x) => x === 'mousedown' || x === 'mouseup').join() === 'mousedown,mouseup,mousedown,mouseup', kinds(got).join());
+  check('R65 …and two clicks', count(got, 'click') === 2, kinds(got).join());
   await l.close();
 }
 

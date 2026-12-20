@@ -12,6 +12,7 @@ import { crosses, frameScale, frameSize, aim, sendInput, releaseHeld, mayBeHeld,
 import { touches, touchesByParameter, pointInRect } from '../verification/oracles/segment-rect.mjs';
 import { allowedImage, withinLimits, toCss, compareTo, FRAME_MAX_EDGE as EDGE, FRAME_MAX_PIXELS as PIXELS } from '../verification/oracles/scale.mjs';
 import { explore, selfTest, RUNS, BOUNDS } from '../verification/models/lifecycle.mjs';
+import * as imagePage from '../verification/models/image-page.mjs';
 
 /** mulberry32: a small deterministic generator, so a failing case can be found again from its seed. */
 const prng = (seed) => () => { seed |= 0; seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
@@ -269,6 +270,19 @@ test('F03 each invariant catches the defect injected for it, with the shortest t
   }
 });
 
+// ---- F04 (1.4.4): the model of the page kept for image work ------------------------------------------------------------
+test('F04 the image page model: every reachable state within the bounds keeps every invariant', () => {
+  const r = imagePage.explore();
+  console.log(`# F04 bounds ${JSON.stringify(imagePage.BOUNDS)}: ${r.states} states, ${r.transitions} transitions, depth ${r.depth}, ${r.ms} ms`);
+  assert.equal(r.ok, true, `${r.violation}\n${r.trace?.join(' → ')}`);
+});
+test('F04 each invariant catches the defect injected for it', () => {
+  for (const r of imagePage.selfTest()) {
+    assert.equal(r.found, true, `${r.bug} was not found by ${r.expected.join('/')} (${r.violation ?? 'no violation'})`);
+    console.log(`# F04 ${r.bug}: ${r.violation} (${r.trace.length} events)`);
+  }
+});
+
 // ---- C07–C09: the production sendInput with a mouse that records every call -------------------------------------------
 /**
  * A page whose mouse records each call (name and options) in `journal`. Rules name a call: 'up', or ['up', n] for its
@@ -378,4 +392,97 @@ test('C09 sendInput itself sends nothing to a page whose button may still be hel
   const after = r.journal.slice(before);
   console.log(`# C09 direct call on a kept page: ${show(after)} → ${got instanceof Error ? got.code : got}`);
   assert.deepEqual(after.filter((j) => j[0] === 'move' || j[0] === 'down'), [], 'no move or press reaches a page that is kept from input');
+});
+
+// ---- R65, R66 (1.4.4, E3 T11): the call has returned, a release is still unanswered, and the next call comes ---------
+// A release whose wait ended is still on its way (T10). That holds after the call returned as well: the call that
+// follows may wait for it, and may not send another one, because the page would then see the button let go twice for
+// one press. Only a release that FAILED did not happen: one more is sent for that, as before.
+const BOUND = Number(process.env.FASTQA_TIMEOUT_MS || 5000) + 2000 + 1500;
+test('R65 a release still unanswered when the next call comes: nothing leaves for the page while it may still arrive', { timeout: 40_000 }, async () => {
+  for (const kind of ['drag', 'rightclick']) {
+    const r = rig({ kind, hang: ['up', 1] });
+    assert.ok(mayHaveRun(await settles(sendInput(r.session, r.step, r.a), BOUND)), kind);
+    assert.equal(mayBeHeld(r.page), true);
+    const before = r.journal.length;
+    // the next call as the runner makes it, twice: each waits for the release that is on its way, bounded, and sends nothing
+    for (let i = 0; i < 2; i++) {
+      const t0 = Date.now();
+      await assert.rejects(releaseHeld(r.page), /may still be held .* could not be released now: open the page again/);
+      assert.ok(Date.now() - t0 < 3500, `${kind}: the wait is bounded (${Date.now() - t0} ms)`);
+    }
+    console.log(`# R65 ${kind}: journal after two further calls: ${show(r.journal.slice(before))} (a release that is on its way is not sent again)`);
+    assert.deepEqual(r.journal.slice(before), [], `${kind}: no second release while the first is unanswered`);
+    assert.equal(mayBeHeld(r.page), true, 'and the page stays kept from input');
+    // sendInput itself, called directly: no event at all, and it does not say that a release was sent
+    const got = await settles(sendInput(r.session, { do: 'click', point: { frame: 'V-0123abce', x: 30, y: 40 } }, r.next()), 3500);
+    assert.deepEqual(r.journal.slice(before), [], `${kind}: sendInput sends nothing either`);
+    assert.ok(got instanceof VisualRefusal && got.sent === false, `nothing of that step was sent, and it is said so: ${got instanceof Error ? `${got.code} sent=${got.sent}: ${got.message}` : got}`);
+    assert.doesNotMatch(got.message, /a release of the button was/, 'no release was sent by this call');
+  }
+});
+
+test('R65 the unanswered release is answered while the next call waits for it: the call goes on, and no second release was sent', { timeout: 20_000 }, async () => {
+  const r = rig({ kind: 'drag', late: [['up', 1], 2700] }); // the call ends at 2 s; the answer comes while the next one waits
+  await assert.rejects(sendInput(r.session, r.step, r.a), mayHaveRun);
+  assert.equal(mayBeHeld(r.page), true);
+  const before = r.journal.length;
+  await releaseHeld(r.page);
+  assert.equal(mayBeHeld(r.page), false, 'the answer confirms the release');
+  assert.deepEqual(r.journal.slice(before), [], 'it was waited for, not sent again');
+  await sendInput(r.session, { do: 'click', point: { frame: 'V-0123abce', x: 30, y: 40 } }, r.next());
+  assert.deepEqual(r.journal.slice(before).map((j) => j[0]), ['move', 'down', 'up'], 'the click that follows is the click alone');
+});
+
+test('R65 a release that failed is not on its way: one more is sent, of the same button; unanswered, it is then the one on its way', { timeout: 20_000 }, async () => {
+  const ok = rig({ kind: 'rightclick', failOn: 'up' }); // the release and the one that follows it in the call both fail
+  await assert.rejects(sendInput(ok.session, ok.step, ok.a), mayHaveRun);
+  assert.equal(mayBeHeld(ok.page), true);
+  let before = ok.journal.length;
+  ok.page.mouse.up = async (...a) => { ok.journal.push(['up', ...a]); }; // the browser takes a release again
+  await releaseHeld(ok.page);
+  assert.deepEqual(ok.journal.slice(before), [['up', { button: 'right' }]], 'a failed release did not happen: one more, of the right button');
+  assert.equal(mayBeHeld(ok.page), false);
+  // the retry itself is not answered: it is the release on its way now, and no third one follows it
+  const r = rig({ kind: 'rightclick', failOn: 'up' });
+  await assert.rejects(sendInput(r.session, r.step, r.a), mayHaveRun);
+  before = r.journal.length;
+  r.page.mouse.up = (...a) => { r.journal.push(['up', ...a]); return new Promise(() => {}); };
+  await assert.rejects(releaseHeld(r.page), /may still be held/);
+  assert.deepEqual(ups(r.journal.slice(before)), ['right'], 'the one retry');
+  await assert.rejects(releaseHeld(r.page), /may still be held/);
+  assert.deepEqual(ups(r.journal.slice(before)), ['right'], 'no third release while the second is unanswered');
+});
+
+test('R66 a press and its release both unanswered: one press, one release, and the next call sends nothing', { timeout: 40_000 }, async () => {
+  for (const kind of ['click', 'rightclick', 'dblclick', 'drag']) {
+    const r = rig({ kind, hang: 'down' });
+    r.page.mouse.up = (...a) => { r.journal.push(['up', ...a]); return new Promise(() => {}); };
+    assert.ok(mayHaveRun(await settles(sendInput(r.session, r.step, r.a), BOUND)), kind);
+    const button = kind === 'rightclick' ? 'right' : 'left';
+    assert.deepEqual(r.journal.map((j) => j[0]), ['move', 'down', 'up'], `${kind}: the press is not repeated and is released once`);
+    assert.deepEqual(ups(r.journal), [button], `${kind}: by the button that went down`);
+    const before = r.journal.length;
+    await assert.rejects(releaseHeld(r.page), /may still be held/);
+    assert.deepEqual(r.journal.slice(before), [], `${kind}: the next call adds nothing`);
+  }
+});
+
+test('R71 a drag whose release is never answered names no error it does not have', { timeout: 20_000 }, async () => {
+  const r = rig({ kind: 'drag', hang: 'up' });
+  const e = await settles(sendInput(r.session, r.step, r.a), BOUND);
+  assert.ok(mayHaveRun(e), String(e?.message));
+  assert.doesNotMatch(String(e.message), /undefined/, 'no "(undefined)" where there was no error to name');
+});
+
+test('R66 a hold belongs to the page it was made on: another page of the lane is not kept, and gets no release', { timeout: 20_000 }, async () => {
+  const a = rig({ kind: 'drag', hang: ['up', 1] });
+  await assert.rejects(sendInput(a.session, a.step, a.a), mayHaveRun);
+  const b = rig({ kind: 'click' });
+  assert.equal(mayBeHeld(b.page), false);
+  await releaseHeld(b.page);
+  await sendInput(b.session, b.step, b.a);
+  assert.deepEqual(b.journal.map((j) => j[0]), ['move', 'down', 'up'], 'the other page takes its click, and no release that is not its own');
+  assert.equal(a.journal.filter((j) => j[0] === 'up').length, 1, 'and nothing more went to the page that is kept');
+  assert.equal(mayBeHeld(a.page), true);
 });
