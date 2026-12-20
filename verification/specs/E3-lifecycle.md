@@ -14,7 +14,8 @@ model `verification/models/lifecycle.mjs` (a pure transition function and a brea
 - Visual actions: click, rightclick, dblclick (two presses of ONE action), drag (move, press, move, release).
 - Events: capture/replace, expire, navigate, switch page, validate (aim), confirm, abort, request (the next low-level
   event), ack, fail, timeout (up only), cleanup (the one bounded release inside the action), retry-ok / retry-fail
-  (`releaseHeld` at the next call), late answer, close, semantic/script act.
+  (`releaseHeld` at the next call), late answer, close, semantic/script act, and the look under the pointer as a wait:
+  look-begin, look-same, look-other, look-error, look-deadline, look-late (see the last section).
 
 ## Invalid inputs
 An event that is not enabled in a state (`step` returns null): an ack with nothing waiting, a capture past the bound,
@@ -37,6 +38,7 @@ release), and, when an action ends, how it is reported: `ok`, `refused`, `cancel
 - **T7** An event of one lane (close and replace included) never changes the other lane's state.
 - **T8** A late answer never changes the lane's current frame.
 - **T9** A cleanup release is of the button that may be down: a right-button hold is never "cleaned up" by a left one.
+- **T10–T12** (1.4.3 and 1.4.4) are stated in the sections below; **T13** and **T14** in the last one.
 - **S1** While a button may be down on a page, the server keeps that button's identity.
 - **S2** While a button may be down and no action owns the page, the page is quarantined.
 
@@ -54,16 +56,18 @@ release), and, when an action ends, how it is reported: `ok`, `refused`, `cancel
 - What a page does with the input; the watch and pixel comparison (they only end frames, i.e. `expire`).
 
 ## Bounds and runs
-- `one-lane`: lane 0 without an event budget (every state within the value bounds), lane 1 idle. 26 073 states,
-  127 996 transitions, depth 31, about 1 s (46 329 states before T11 of 1.4.4, which takes away every state reached by
-  a second release; T12 adds the look under the pointer and its two outcomes).
-- `two-lanes`: both lanes act, interleaved; lane 0 at most 6 events, lane 1 at most 3. 110 376 states, 605 156
-  transitions, depth 9, about 4 s.
+- `one-lane`: lane 0 without an event budget (every state within the value bounds), lane 1 idle. 36 609 states,
+  182 232 transitions, depth 37, about 1 s (26 073 states and depth 31 with the look as one event, before the look
+  became a wait; 46 329 states before T11 of 1.4.4, which takes away every state reached by a second release).
+- `two-lanes`: both lanes act, interleaved; lane 0 at most 6 events, lane 1 at most 3. 110 880 states, 607 080
+  transitions, depth 9, about 4 s. Six events of lane 0 reach the beginning of a look and no further: the look's
+  outcomes, the cancel during it and its late answer are explored in the one-lane run.
 Breadth-first: the first violation found has the shortest trace within the bounds.
 
 ## Self-test
 `node verification/models/lifecycle.mjs --self-test` injects one deliberate defect per invariant and shows that the
-explorer finds it and with which trace. All thirteen are found by the invariant written for them; the F03 test asserts it and prints each trace (2 to 11 events).
+explorer finds it and with which trace. All twenty are found by the invariant written for them; the F03 test asserts
+it and prints each trace (2 to 18 events).
 
 ## Counterexamples found in v1.4.1, fixed in 1.4.2 (from bench/unit-verified-core.mjs)
 Each test below failed on the 1.4.1 build and passes on 1.4.2: the held mark keeps the button (C07a), every event of
@@ -136,12 +140,73 @@ shows under a pointer took the click.
   there: nothing is pressed, and the action ends as input that may have run (the pointer did move, and the page
   saw it).
 
-The model has the look as one event with two outcomes (`under-same`, `under-other`) between the answered move and the
-first press. What makes two things "the same" is not modelled: that rule is tested with a real browser
-(`bench/visual-residual.mjs`, R72), as is the look before the second press of a double click, and the model has no
-program for a wheel turn. So T12 proves that a look happens before the first press, not that the look is right; the self-test injects `press-without-look` and finds it by T12. The production counterpart is
+The model had the look as one event with two outcomes between the answered move and the first press; since the
+review of N144-05 it is a wait with a beginning and an answer, before the first press and before the second press of
+a double click (next section). What makes two things "the same" is not modelled: that rule is tested with a real
+browser (`bench/visual-residual.mjs`, R72), and the model has no program for a wheel turn. So T12 proves that a look
+happens before each press, not that the look is right; the self-test injects `press-without-look` and
+`second-press-without-look` and finds both by T12. The production counterpart is
 `bench/visual-residual.mjs` (R72: the four checks of the two pointer cases fail on 1.4.3). Not in the rule: what a
 page shows under a pointer only after a while (a timer), and what a canvas draws under it.
+
+## 1.4.4 (N144-01, N144-02, N144-05, N144-06): the look is a wait, and a call can be cancelled during it
+
+The look under the pointer is not an instant. It is asked of the page and answered later; while it is unanswered the
+call can be cancelled, the page can navigate, and the page can take its time or never answer. The review of 1.4.4
+found that the candidate looked at the cancel after the move and then, after the look had answered "the same", pressed
+without looking at it again: a call cancelled while the look was unanswered still pressed, wheeled or sent the second
+press of a double click (reproduced with a recorded mouse in `bench/unit-visual-cancel.mjs` R77, R78, and in a real
+browser whose page holds the look, `bench/visual-hover.mjs`). A call that waited at its start for an earlier release
+moved the pointer after a cancel that came during that wait (R79), and a look that never answered held the call for
+good (R80).
+
+The model now has, for each press position (the first press; the second press of a double click):
+
+| Event | Meaning | Production |
+|---|---|---|
+| `look-begin` | the look is asked; the action waits for it (`looked: pending`) | `look(first)` in `sendInput`, after `halt()` found nothing |
+| `look-same` | it answers the same thing under the pointer (and, for a drag, nothing covered on the path and the same thing at its end) | `look` resolves `''` |
+| `look-other`, `look-error` | another thing there, or the look failed: nothing is pressed, input that may have run | `look` resolves a reason, or `'gone'` |
+| `look-deadline` | the wait ends unanswered (FASTQA_TIMEOUT_MS): as above, and the answer may still come | the timer inside `look` |
+| `abort` while pending | the wait ends at once; the action ends as input that may have run (the pointer moved) | the `abort` listener inside `look`, then `halt()` |
+| `look-late` | the answer of a look whose wait ended | the `asked` promise of an abandoned look: it resolves into nothing |
+| `navigate` | the page's generation changes at any moment | `session.docGen`, read by `halt()` |
+| `confirm` waiting | a release still on its way is waited for before the action becomes ready; a cancel meanwhile is seen after it | `releaseHeld` at the start of `sendInput`, then `aborted()` |
+
+A `request` (the next low-level event of the program) that is not a cleanup is enabled only when the action is not
+cancelled and the page is of the generation the point was confirmed in; a press also needs `looked: same`. In
+production that is `halt()` (the call's own signal and the session's, the page, the document generation, the input
+generation, and no newer frame) immediately before each `page.mouse.move/down/wheel` of the action, with nothing
+awaited between the check and the call that sends the event.
+
+- **T3** (unchanged, now reached through the wait) — no intentional event after a cancel is acknowledged, also when
+  the cancel came while the look was unanswered and the look then answered "the same".
+- **T13** — no intentional event is sent by an answer that came after the action it belonged to ended (a late look
+  presses nothing).
+- **T14** — no intentional event of an action reaches a page after it navigated away from the generation the point
+  was confirmed in.
+- **T8** (extended) — a late look changes no frame.
+
+Injected defects, each found by its invariant with the shortest trace: `press-after-cancel-during-look` (T3, 9 events:
+capture, validate, confirm, request, ack, look-begin, abort, look-same, request — the candidate's defect; R86 replays
+it on the production code), `second-press-without-look` (T12), `late-look-presses` (T13), `late-look-ends-frame` (T8),
+`press-ignores-generation` (T14), `reentry-ignores-cancel` (T3, the move after a cancel during the wait at re-entry).
+
+N144-06 is not in the model: what the page shows on the path of a drag is a property of the look's answer
+(`look-same` includes "nothing covered on the path, the same thing at the end, the same view"), tested with a real
+browser in `bench/visual-hover.mjs` (R87, R88).
+
+Timing assumptions the model does not cover, stated so they are not read as proven:
+- A check and the event it lets through are one step in the model. In production the check is synchronous and the
+  event is handed to the browser driver in the same turn; a cancel that arrives after that is a cancel after the event
+  left, and the event may run (it is then said as input that may have run).
+- The cancel is the call's own signal and the session's; a cancel the host sends that never reaches the server is not
+  seen. A cancel of the caller does not take back an event the browser already has.
+- The look's deadline is FASTQA_TIMEOUT_MS, the same as for an event of the input; the total wait of one step is the
+  sum of its waits (move, look, press, release, look, press, release), each bounded on its own.
+- Not modelled: what the browser driver does with an event after it was handed over, a renderer that answers events
+  out of order, and the time between a look's answer and the press (a page that changes in that moment changes after
+  the last look, and is not seen).
 
 ## 1.4.4: the page kept for image work (`models/image-page.mjs`)
 
