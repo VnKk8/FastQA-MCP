@@ -631,6 +631,9 @@ export async function runStep(session, s, tmpl, o = {}) {
         // the button is released: costs nothing where that never happened
         if (!/^(expect_|read$)/.test(s.do))
             await releaseHeld(page);
+        // nor any before the page answered the raw input of an earlier step that it has not answered yet (unanswered)
+        if (INPUT_STEPS.test(s.do))
+            await unansweredBefore(page, timeout, session.signal);
         if (s.point !== undefined || s.to !== undefined || s.do === 'drag') {
             // Aimed by a point of a visual frame (visual-frame.ts). Never recorded: a replay has no image and no one to look
             // at it. Every check runs here, at the moment of the input and inside the action the batch began, so what the
@@ -899,7 +902,8 @@ export async function runStep(session, s, tmpl, o = {}) {
                         st = await r.loc.evaluateHandle(movedBefore).catch(() => undefined);
                         sending = 'swipe';
                     };
-                    const g = await swipeGesture(page, r.loc, s.value ?? '', ready).catch((e) => { st?.dispose().catch(() => { }); throw e; });
+                    // the mouse and touch have no wait of their own: each input of the swipe is bounded by the step's wait (rawInTime)
+                    const g = await swipeGesture(page, r.loc, s.value ?? '', ready, rawInTime(page, 'swipe', timeout, session.signal)).catch((e) => { st?.dispose().catch(() => { }); throw e; });
                     facts.push(swipeLine(g));
                     after = async (want) => {
                         if (!st)
@@ -975,8 +979,18 @@ export async function runStep(session, s, tmpl, o = {}) {
                     }
                     sending = 'scroll';
                     try {
-                        await page.mouse.move(x, y);
-                        await page.mouse.wheel(dx, dy);
+                        // the mouse has no wait of its own: a page that holds its main thread is waited for within the step's wait,
+                        // and a wheel is never turned after a move that page did not answer (rawInTime)
+                        const raw = rawInTime(page, 'scroll', timeout, session.signal);
+                        await raw(page.mouse.move(x, y));
+                        // a target: what lies at that point now that the pointer is there (also an element the hover just showed).
+                        // Another element on top would take the wheel and scroll itself, and the step would pass on the target's
+                        // behalf, so it fails before the wheel turns. One evaluation; a page shown zoomed or a frame is not asked
+                        // (coverAtInPage), and a child of the target or an element around it is the target
+                        const cover = r ? await r.loc.evaluate(coverAtInPage, { x, y }, { timeout: 500 }).catch(() => undefined) : undefined;
+                        if (cover)
+                            throw new Error(`${q(s.target ?? '')} is covered by ${cover} where the wheel turns (${Math.round(x)}, ${Math.round(y)}): the pointer was moved there and the wheel was not turned`);
+                        await raw(page.mouse.wheel(dx, dy));
                     }
                     catch (e) {
                         st?.dispose().catch(() => { });
@@ -1025,7 +1039,8 @@ export async function runStep(session, s, tmpl, o = {}) {
                             for (const [k, v] of used)
                                 session.redactor.addSecret(v, k);
                         sending = 'type';
-                        await page.keyboard.type(value, { delay: 10 });
+                        // the keyboard has no wait of its own: bounded by the step's wait and the pauses between the keys (rawInTime)
+                        await rawInTime(page, 'type', timeout + value.length * 10, session.signal)(page.keyboard.type(value, { delay: 10 }));
                         note = `into ${at.what}, which has focus`;
                         recorded.code = `await page.keyboard.type(${V(value)});`;
                         break;
@@ -1196,7 +1211,8 @@ export async function runStep(session, s, tmpl, o = {}) {
                     }
                     else {
                         sending = 'press';
-                        await page.keyboard.press(key);
+                        // the keyboard has no wait of its own: bounded by the step's wait (rawInTime)
+                        await rawInTime(page, 'press', timeout, session.signal)(page.keyboard.press(key));
                         recorded.code = `await page.keyboard.press(${q(key)});`;
                     }
                     break;
@@ -1938,17 +1954,102 @@ function refusedBeforeInput(full) {
     const log = lines.filter((l) => l.startsWith('- '));
     if (log.length && REFUSED.test(log[log.length - 1]))
         return true;
-    return lines.some((l) => /^- waiting for /.test(l)) && !lines.some((l) => /locator resolved to|elementHandle\./.test(l));
+    // the element was never found: the log says only that it was waited for. A log with any other line (an element found,
+    // an act started, in words this reading does not know) is no evidence that nothing left, whatever line it lacks
+    return log.length > 0 && log.every((l) => /^- waiting for /.test(l)) && !lines.some((l) => /locator resolved to|elementHandle\./.test(l));
 }
-/** The line of a step whose input may have reached the page: how it failed (its time ran out, or the window closed). */
+/** The line of a step whose input may have reached the page: how it failed (its time ran out, the call was cancelled, or the window closed). */
 function sentWords(kind, how) {
     const w = SENT_WORD[kind] ?? kind;
     const click = kind === 'click' || kind === 'dblclick' || kind === 'rightclick';
-    const head = how.timeout ? `${how.timeout} while the ${w} was being sent` : `the window closed while the ${w} was being sent`;
-    const where = how.timeout ? 'the page' : 'it';
+    const head = how.timeout ? `${how.timeout} while the ${w} was being sent` : how.cancelled ? `the call was cancelled while the ${w} was being sent` : `the window closed while the ${w} was being sent`;
+    const where = how.timeout || how.cancelled ? 'the page' : 'it';
     const why = !click ? '' : how.timeout ? ' (a handler that holds the page does this)' : ' (a window that answers and closes does this)';
     const may = kind === 'hover' ? 'the pointer may have moved onto it; the hover is not sent again' : `the ${w} may have reached ${where}${why} and is not sent again`;
     return `${head}: ${may}; check what it did before anything is repeated`;
+}
+/**
+ * Raw input of an earlier step that its page has not answered yet: a key press, typing, a wheel turn or a swipe whose
+ * step ended (its time ran out, or the call was cancelled) while the page held its main thread. Such input is not taken
+ * back: the page gets it once it answers again. Until then no further input goes to that page, as the two would reach it
+ * together and what the later step observed would be the earlier one's work (unanswered). Once the page has answered
+ * it, the page is acted on as before.
+ */
+const unanswered = new WeakMap();
+function leftUnanswered(page, kind, p) {
+    const rec = { kind, p };
+    unanswered.set(page, rec);
+    const gone = () => { if (unanswered.get(page) === rec)
+        unanswered.delete(page); };
+    void p.then(gone, gone);
+}
+/** The steps that send input to the page by name: the ones an unanswered earlier input keeps from the page. */
+const INPUT_STEPS = /^(click|dblclick|rightclick|hover|check|uncheck|fill|type|select|press|swipe|scroll|drag|upload)$/;
+/**
+ * Before an input step on a page that has not answered an earlier step's input: that input is waited for, within this
+ * step's wait (a page that was held only for a moment answers it meanwhile). Answered, the step goes on; still
+ * unanswered, the step fails before it sends anything. Costs one lookup where nothing of the kind happened.
+ */
+async function unansweredBefore(page, timeout, signal) {
+    const rec = unanswered.get(page);
+    if (!rec)
+        return;
+    let timer;
+    let onAbort;
+    const end = await Promise.race([
+        rec.p.then(() => 'answered', () => 'answered'),
+        new Promise((r) => { timer = setTimeout(() => r('held'), timeout); }),
+        new Promise((r) => { onAbort = () => r('cancelled'); signal?.addEventListener('abort', onAbort, { once: true }); }),
+    ]).finally(() => { clearTimeout(timer); if (onAbort)
+        signal?.removeEventListener('abort', onAbort); });
+    if (end === 'cancelled')
+        throw new CancelledError();
+    if (end === 'held' && unanswered.get(page) === rec) {
+        const w = SENT_WORD[rec.kind] ?? rec.kind;
+        throw new Error(`the page has not yet answered the ${w} of an earlier step: nothing was sent, as the two would reach it together. The page gets that ${w} once it answers; a wait step gives it time, and open {fresh: true} starts over`);
+    }
+}
+/**
+ * A wait for raw input that has no wait of its own (the keyboard, the mouse and touch with no element to wait for),
+ * bounded by the step's wait and by a cancel of the call. A page that holds its main thread answers such input only
+ * when it is free again, and the input cannot be taken back once it left: when the wait is over, the step fails and
+ * says the input may have reached the page (Timeout ... exceeded, read by sentLine), and the input is kept as unanswered
+ * so that no further input goes to that page before it answered (unansweredBefore). Every input given to the same
+ * bound after that is sent as it is (a release of a mouse button that went down) and not waited for. A late answer or a
+ * late failure is caught here: it never becomes an unhandled rejection. The work on the normal path is one timer.
+ */
+function rawInTime(page, kind, ms, signal) {
+    let over;
+    return async (p) => {
+        p.catch(() => { });
+        if (over) {
+            leftUnanswered(page, kind, p);
+            throw over;
+        }
+        let timer;
+        let onAbort;
+        const cut = new Promise((_, no) => {
+            timer = setTimeout(() => no(over = new Error(`Timeout ${ms}ms exceeded.`)), ms);
+            onAbort = () => no(over = new SentError(sentWords(kind, { cancelled: true })));
+            if (signal?.aborted)
+                onAbort();
+            else
+                signal?.addEventListener('abort', onAbort, { once: true });
+        });
+        try {
+            return await Promise.race([p, cut]);
+        }
+        catch (e) {
+            if (e === over)
+                leftUnanswered(page, kind, p);
+            throw e;
+        }
+        finally {
+            clearTimeout(timer);
+            if (onAbort)
+                signal?.removeEventListener('abort', onAbort);
+        }
+    };
 }
 /**
  * An input step that failed after its input had started to leave for the page (`sending`): its time ran out (a handler
@@ -2022,7 +2123,16 @@ async function checkHeld(loc, kind, timeout, signal) {
                 return await pointerAct(h, kind, Math.max(1, until - Date.now()));
             }
             catch (e) {
-                const st = await h.evaluate((el) => ({ clicked: el.__fqClicked === true, gone: !el.isConnected })).catch(() => undefined);
+                // the box's own receipt, read within a moment: a page that holds its main thread answers no read either
+                const read = h.evaluate((el) => ({ clicked: el.__fqClicked === true, gone: !el.isConnected })).catch(() => undefined);
+                const st = await Promise.race([read, sleep(HELD_READ_MS).then(() => 'unanswered')]);
+                // unread because the page does not answer, after an act whose time ran out: the tick may be in that page
+                if (st === 'unanswered') {
+                    const t = /Timeout \d+ms exceeded/.exec(String(e?.message ?? '').split('\n')[0]);
+                    if (t && !refusedBeforeInput(String(e?.message ?? '')))
+                        throw new SentError(sentWords(kind, { timeout: t[0] }));
+                    throw e;
+                }
                 if (!st) {
                     // unread, and the window, page or browser is gone: the step's line says the tick may have reached it (sentLine)
                     if (loc.page().isClosed()) {
