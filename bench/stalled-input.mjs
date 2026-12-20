@@ -7,25 +7,35 @@
 // the step, how long the call took against the step's wait, what the next step on that page does while the page is
 // still held, and what it does once the page answered again. The contract:
 //   - the step returns within its wait and a margin (STEP_UPPER_MS, read from the session's timeline), never pinned by
-//     the page; the call around it is measured too, and what pins it after the step is printed as "# open" (a check
-//     with STALLED_STRICT=1): that work is not the step runner's;
+//     the page, and so does the whole call (CALL_UPPER_MS: what follows the step on a page that does not answer is
+//     bounded too);
 //   - a step that returned before the page answered says its input may have reached the page, never "nothing was sent";
 //   - the input is never sent a second time: once the page is let go, the held event is received exactly once;
 //   - while that input is unanswered, the next input step on the page sends nothing and says why (R82: no later input
 //     from an obsolete continuation); once the page answered, the next step acts again (a verified recovery);
 //   - a late answer or failure of the driver becomes no unhandled rejection (the server logs those as "fastqa: ...").
 // G: a second lane acts on its own page while the first lane's page is held, and is not slowed by it.
+// H: the whole call on a page that stops answering, for every tool: a failed step, a passed step after which the page
+// holds, a batch with later steps, a script, snapshot, screenshot (plain and visual), evidence, open (plain and fresh)
+// and close, on a page held 30 s and on one that never answers until the test ends; an attached browser is never
+// closed. The bound of a call (session.ts pageRead, runner.ts unansweredBefore): the steps that ended before the page
+// stopped answering, then at most the wait W of the step during which it stopped (T, the step's wait; 2T for a check or
+// a read, whose last look may start just before its wait ends; max(T, 15 s) for goto and back), one wait T of the next
+// step for the page to answer, and 2 s of work around them: every later step and read of that page is refused at once.
 // The watchdog of each call (WATCH_MS) ends a pinned call by letting the page go, so the suite never hangs.
 // Run: npm run build && node bench/stalled-input.mjs     (STALLED_ONLY=press-focused,scroll-page narrows it)
 import http from 'node:http';
+import net from 'node:net';
+import { chromium } from 'playwright';
 import { connect, suite } from './lib.mjs';
 
 const { check, done } = suite('stalled-input');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const TIMEOUT_MS = 2000; // the step's wait (FASTQA_TIMEOUT_MS)
 const STEP_UPPER_MS = TIMEOUT_MS + 1500; // the step's wait, a swipe's own moves (160ms) and the work of the step around its input
-const CALL_UPPER_MS = TIMEOUT_MS + 2500; // the same, and the call around the step
-const WATCH_MS = 8000; // a call that has not returned by then was pinned by the page
+const CALL_UPPER_MS = 3 * TIMEOUT_MS + 2000; // W + T + 2 s with W = 2T: the bound of a call on a page that stops answering (see H)
+const OPEN_UPPER_MS = Math.max(TIMEOUT_MS, 15000) + TIMEOUT_MS + 2000; // the same with W of a goto
+const WATCH_MS = CALL_UPPER_MS + 3000; // a call that has not returned by then was pinned by the page
 const ONLY = process.env.STALLED_ONLY ? new Set(process.env.STALLED_ONLY.split(',')) : undefined;
 
 // ---------------------------------------------------------------- the fixture: one page, every control reports what it receives
@@ -76,6 +86,7 @@ const srv = http.createServer((q, r) => {
     if (u.pathname === '/api/r') { const l = seen(c); const e = u.searchParams.get('ev'); l[e] = (l[e] ?? 0) + 1; r.writeHead(204); return r.end(); }
     if (u.pathname === '/api/hold') { const g = gate(c); if (g.opened) { r.writeHead(200); return r.end('ok'); } g.pending.push(r); g.arrive(); return; }
     if (u.pathname === '/page') { r.writeHead(200, { 'content-type': 'text/html' }); return r.end(PAGE); }
+    if (u.pathname === '/held') { r.writeHead(200, { 'content-type': 'text/html' }); return r.end(HELD_PAGE); }
     r.writeHead(404); r.end();
   });
 });
@@ -111,7 +122,6 @@ const MAY = /may have (reached|run|moved)|input may have run|not known whether/i
 const quote = (s, n = 240) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1) + '…' : t; };
 const textOf = (res) => res.content.map((x) => (x.type === 'text' ? x.text : `[${x.type}]`)).join('\n');
 const failLine = (out) => out.split('\n').find((l) => /^\s*(\d+\. )?✗/.test(l)) ?? '';
-const open = []; // what is still open outside the step itself: printed, and checks with STALLED_STRICT=1
 let seq = 0;
 
 /** One call, ended by the watchdog when the page pins it: then the page is let go and the call's own end is awaited. */
@@ -153,10 +163,9 @@ async function run(name) {
       check(`${name}: R81: …and says its input may have reached the page`, MAY.test(line), line);
       check(`${name}: R81: …and never that nothing was sent`, !NOTHING.test(line), line);
     }
-    // the call around the step: what it does after the step on a page that does not answer is not the step's own
-    const callOk = !a.pinned && a.ms <= CALL_UPPER_MS;
-    if (!callOk) open.push(`${name}: the call took ${a.ms}ms${a.pinned ? ' and was pinned until the watchdog let the page go' : ''}; the step itself ${own}ms`);
-    if (process.env.STALLED_STRICT) check(`${name}: the call returned within ${CALL_UPPER_MS}ms (took ${a.ms}ms)`, callOk, quote(out, 400));
+    // the whole call: what follows the step on a page that does not answer is bounded as well
+    check(`${name}: the whole call returned within ${CALL_UPPER_MS}ms although the page was held (took ${a.ms}ms)`, !a.pinned && a.ms <= CALL_UPPER_MS, quote(out, 400));
+    check(`${name}: …and says the page could not be read after it, never a clean page`, /not read|did not answer/.test(out) && !/QA: clean/.test(out), quote(out, 600));
     // R82: the next input step on the page while the earlier input is still unanswered (reachable only when the call
     // returned before the page was let go)
     if (K.own && !gate(cid).opened) {
@@ -210,8 +219,8 @@ async function peer() {
     check(`G: the other lane acts and passes while the first lane's page is held (${freeMs}ms)`, free !== 'pinned' && !/✗/.test(freeOut) && freeMs < CALL_UPPER_MS, freeOut);
     const h = await Promise.race([held, sleep(WATCH_MS).then(() => 'pinned')]);
     const heldMs = Date.now() - t0;
-    if (h === 'pinned') { release(cid); open.push(`G: the held lane's call was pinned (${heldMs}ms) until the watchdog let the page go`); }
-    if (process.env.STALLED_STRICT) check(`G: the held lane's call returns within ${CALL_UPPER_MS}ms (took ${heldMs}ms)`, h !== 'pinned' && heldMs <= CALL_UPPER_MS, h === 'pinned' ? 'pinned' : textOf(h));
+    if (h === 'pinned') release(cid);
+    check(`G: the held lane's call returns within ${CALL_UPPER_MS}ms (took ${heldMs}ms)`, h !== 'pinned' && heldMs <= CALL_UPPER_MS, h === 'pinned' ? 'pinned' : textOf(h));
     if (h === 'pinned') await Promise.race([held, sleep(20000)]);
     const own = await stepMs(s, 'scroll', 'held');
     check(`G: R81: the held lane's scroll step itself returned within ${STEP_UPPER_MS}ms (${own}ms)`, own !== undefined && own <= STEP_UPPER_MS, String(own));
@@ -224,10 +233,181 @@ async function peer() {
   }
 }
 
+// ---------------------------------------------------------------- H: the whole call on a page that stops answering
+// /held: "Hold now" holds the page in its click handler, "Hold soon" a moment after its click (the step passes first).
+// A hold ends when the test lets it go: after 30 s (hold30) or only when the test ends (never). Each scenario has a
+// session of its own; a second lane checks meanwhile that the lane next to it keeps working.
+const HELD_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Held page</title><link rel="icon" href="data:,"></head><body>
+<p>Ready</p><label>Name <input id="name"></label>
+<button id="now">Hold now</button><button id="soon">Hold soon</button>
+<script>
+const Q = new URLSearchParams(location.search); const CASE = Q.get('case'); const IN = Number(Q.get('in') || 150);
+const hold = () => { const x = new XMLHttpRequest(); x.open('POST', '/api/hold?case=' + CASE, false); try { x.send(); } catch (e) {} };
+const rc = (ev) => { const x = new XMLHttpRequest(); x.open('POST', '/api/r?case=' + CASE + '&ev=' + ev, false); try { x.send(); } catch (e) {} };
+document.getElementById('now').onclick = () => { rc('now'); hold(); };
+document.getElementById('soon').onclick = () => { rc('soon'); setTimeout(hold, IN); };
+document.getElementById('name').addEventListener('input', () => rc('name'));
+</script></body></html>`;
+const heldUrl = (cid, more = '') => `${base}/held?case=${cid}${more}`;
+
+/** One call with its time; one the watchdog ends lets the page go first, so that it can end at all. */
+async function timedCall(s, tool, args, cid, watch = WATCH_MS) {
+  const t0 = Date.now();
+  const call = s.raw(tool, args);
+  const first = await Promise.race([call.then((r) => ({ r }), (e) => ({ e })), sleep(watch).then(() => 'pinned')]);
+  if (first !== 'pinned') return { out: first.r ? textOf(first.r) : `(error) ${first.e?.message}`, ms: Date.now() - t0, pinned: false };
+  release(cid);
+  const late = await Promise.race([call.then((r) => textOf(r), (e) => `(error) ${e?.message}`), sleep(20000).then(() => '(no result)')]);
+  return { out: late, ms: Date.now() - t0, pinned: true };
+}
+/** Holds the page of a fresh session: a click on "Hold soon" in a call of its own, then the moment the hold begins. */
+async function heldSession(cid, extra = {}) {
+  const s = await connect({ prefix: 'fq-stall-h-', env: { FASTQA_TIMEOUT_MS: String(TIMEOUT_MS), ...(extra.env ?? {}) } });
+  await s.call('open', { url: heldUrl(cid, `&in=${extra.inMs ?? 150}`) });
+  return s;
+}
+const holdNow = async (s, cid) => { await s.call('act', { steps: [{ do: 'click', target: 'Hold soon' }] }).catch(() => {}); await Promise.race([gate(cid).arrived, sleep(5000)]); };
+const UNHANDLED = /fastqa: .*(Timeout|closed|Target|detached|Input\.|cancel|did not answer)/i;
+const CLEAN = /QA: clean/;
+
+async function calls() {
+  const results = [];
+  const say = (name, a, bound) => results.push(`${name.padEnd(40)} ${String(a.ms).padStart(6)}ms (bound ${bound}ms)${a.pinned ? ' PINNED' : ''}: ${quote(a.out.split('\n').filter((l) => !/^\s*$/.test(l)).slice(0, 3).join(' | '), 230)}`);
+  // a second lane, on a page that never holds, works while the scenarios run (G for every tool)
+  const peerCid = `h-peer.${++seq}`;
+  const p = await connect({ prefix: 'fq-stall-hp-', env: { FASTQA_TIMEOUT_MS: String(TIMEOUT_MS) } });
+  await p.call('open', { url: heldUrl(peerCid) });
+  let peerRuns = 0; let peerBad = ''; let peerMax = 0; let peerOn = true;
+  const peerLoop = (async () => {
+    while (peerOn) {
+      const t0 = Date.now();
+      const out = await p.call('act', { steps: [{ do: 'fill', target: 'Name', value: `n${peerRuns}` }, { do: 'expect_value', target: 'Name', value: `n${peerRuns}` }] }).catch((e) => `✗ ${e.message}`);
+      peerMax = Math.max(peerMax, Date.now() - t0); peerRuns++;
+      if (/✗/.test(out) && !peerBad) peerBad = quote(out, 300);
+      await sleep(200);
+    }
+  })();
+
+  // inMs: how long after the click on "Hold soon" the page holds (40 ms: while the work after the step reads the page)
+  const scenario = async (name, hold, body, inMs) => {
+    const cid = `h-${name}.${++seq}`;
+    const s = await heldSession(cid, { inMs });
+    const errs0 = s.stderr.join('').length;
+    let timer;
+    if (hold === 30000) timer = setTimeout(() => release(cid), 30000);
+    try { await body(s, cid); } finally {
+      clearTimeout(timer);
+      // a late answer of what was given up arrives now: no unhandled rejection, and the page answers again
+      if (hold !== 'none') release(cid);
+      await sleep(600);
+      const errs = s.stderr.join('').slice(errs0);
+      check(`H ${name}: no unhandled rejection from a late answer of a read or an input that was given up`, !UNHANDLED.test(errs), quote(errs, 400));
+      await Promise.race([s.close().catch(() => {}), sleep(15000)]);
+    }
+  };
+
+  const failedStep = (hold) => scenario(`failed-step-${hold === 30000 ? 'hold30' : 'never'}`, hold, async (s, cid) => {
+    const a = await timedCall(s, 'act', { steps: [{ do: 'click', target: 'Hold now' }] }, cid);
+    say(`failed step (${hold === 30000 ? '30 s hold' : 'never answers'})`, a, CALL_UPPER_MS);
+    check(`H failed step (${hold}): the call returned within ${CALL_UPPER_MS}ms (${a.ms}ms)`, !a.pinned && a.ms <= CALL_UPPER_MS, quote(a.out, 500));
+    check(`H failed step (${hold}): it failed, said the click may have reached the page, and the page now as not read`, /FAILED/.test(a.out) && MAY.test(a.out) && /--- page now ---\nnot read, the page is not ready: /.test(a.out), quote(a.out, 600));
+    check(`H failed step (${hold}): no QA line reads as if the page had been looked at`, !CLEAN.test(a.out) && /not judged: the page did not answer/.test(a.out), quote(a.out, 600));
+    // the next call on that page: its input step is refused at once, its read says the page does not answer
+    const n = await timedCall(s, 'act', { steps: [{ do: 'fill', target: 'Name', value: 'x' }] }, cid);
+    say(`  next fill on that page (${hold})`, n, CALL_UPPER_MS);
+    check(`H failed step (${hold}): the next input step on that page sends nothing and says why, within ${CALL_UPPER_MS}ms (${n.ms}ms)`, !n.pinned && n.ms <= CALL_UPPER_MS && /nothing was sent/.test(n.out) && !seen(cid).name, quote(n.out, 400));
+    if (hold === 30000) {
+      for (const end = Date.now() + 40000; !gate(cid).opened && Date.now() < end;) await sleep(200);
+      await sleep(500);
+      const r = await timedCall(s, 'act', { steps: [{ do: 'fill', target: 'Name', value: 'back' }, { do: 'expect_value', target: 'Name', value: 'back' }] }, cid);
+      check('H failed step (30 s hold): once the page answers again the next steps act and pass (recovery)', !/✗/.test(r.out) && /PASSED/.test(r.out), quote(r.out, 400));
+      const snap = await s.call('snapshot', {});
+      check('H failed step (30 s hold): a snapshot after it reads the page as it is now (no late answer of the abandoned read is used)', /textbox "Name"/.test(snap) && !/did not answer/.test(snap), quote(snap, 300));
+    }
+  });
+  const passedThenHold = scenario('passed-then-hold', 'never', async (s, cid) => {
+    const a = await timedCall(s, 'act', { steps: [{ do: 'click', target: 'Hold soon' }] }, cid);
+    say('passed step, then the page holds', a, CALL_UPPER_MS);
+    check(`H passed step then hold: the call returned within ${CALL_UPPER_MS}ms (${a.ms}ms)`, !a.pinned && a.ms <= CALL_UPPER_MS, quote(a.out, 500));
+    check('H passed step then hold: control: the page held while the work after the step ran', gate(cid).pending.length > 0, JSON.stringify(seen(cid)));
+    check('H passed step then hold: the step passed, and the page after it is said not read (no empty listing, no clean page, no effect said)', /PASSED/.test(a.out) && /--- page now ---\nnot read, the page is not ready: /.test(a.out) && !CLEAN.test(a.out) && /not judged/.test(a.out) && !/no page change|no effect/.test(a.out), quote(a.out, 600));
+  }, 40);
+  const laterSteps = scenario('later-steps', 'never', async (s, cid) => {
+    const a = await timedCall(s, 'act', { steps: [{ do: 'click', target: 'Hold soon' }, { do: 'wait', value: '400' }, { do: 'fill', target: 'Name', value: 'x' }, { do: 'expect_text', value: 'Ready' }] }, cid);
+    say('batch with later steps', a, CALL_UPPER_MS);
+    check(`H later steps: the call returned within ${CALL_UPPER_MS}ms (${a.ms}ms)`, !a.pinned && a.ms <= CALL_UPPER_MS, quote(a.out, 600));
+    check('H later steps: the later input step sends nothing and says why; the steps after it do not run', /✗ fill "Name" "x" — the page has not answered/.test(a.out) && /nothing was sent/.test(a.out) && !seen(cid).name && /after it did not run/.test(a.out), quote(a.out, 700));
+    const b = await timedCall(s, 'act', { keep_going: true, steps: [{ do: 'expect_text', value: 'Ready' }, { do: 'expect_visible', target: 'Name' }, { do: 'read', target: 'Name' }] }, cid);
+    say('  checks with keep_going on that page', b, CALL_UPPER_MS);
+    check(`H later steps: checks with keep_going on that page end within ${CALL_UPPER_MS}ms (${b.ms}ms), each said not checked, none passed`, !b.pinned && b.ms <= CALL_UPPER_MS && !/✓ expect/.test(b.out) && /not checked|did not answer/.test(b.out), quote(b.out, 700));
+  });
+  const script = scenario('script', 'never', async (s, cid) => {
+    const a = await timedCall(s, 'act', { script: "await page.getByRole('button', {name: 'Hold soon'}).click(); await page.waitForTimeout(400); await page.getByLabel('Name').fill('x'); return await page.title();" }, cid);
+    say('script', a, CALL_UPPER_MS);
+    check(`H script: the call returned within ${CALL_UPPER_MS}ms (${a.ms}ms)`, !a.pinned && a.ms <= CALL_UPPER_MS, quote(a.out, 600));
+    check('H script: it failed, said the page did not answer, nothing was typed, and no clean page', /FAILED script/.test(a.out) && /did not answer|has not answered/.test(a.out) && !seen(cid).name && !CLEAN.test(a.out), quote(a.out, 700));
+  });
+  const tools = scenario('tools', 'never', async (s, cid) => {
+    await holdNow(s, cid);
+    const sn = await timedCall(s, 'snapshot', {}, cid);
+    say('snapshot on a held page', sn, TIMEOUT_MS + 2000);
+    check(`H snapshot: returned within ${TIMEOUT_MS + 2000}ms (${sn.ms}ms) and says the page did not answer, no listing`, !sn.pinned && sn.ms <= TIMEOUT_MS + 2000 && /did not answer/.test(sn.out) && !/textbox/.test(sn.out), quote(sn.out, 300));
+    const sh = await timedCall(s, 'screenshot', {}, cid);
+    say('screenshot on a held page', sh, TIMEOUT_MS + 2000);
+    check(`H screenshot: returned within ${TIMEOUT_MS + 2000}ms (${sh.ms}ms): nothing captured, said why`, !sh.pinned && sh.ms <= TIMEOUT_MS + 2000 && /Nothing was captured: the page did not answer/.test(sh.out) && !/\[image\]/.test(sh.out), quote(sh.out, 300));
+    const vi = await timedCall(s, 'screenshot', { visual: true }, cid);
+    say('visual screenshot on a held page', vi, TIMEOUT_MS + 2000);
+    check(`H visual screenshot: returned within ${TIMEOUT_MS + 2000}ms (${vi.ms}ms): no frame, said why`, !vi.pinned && vi.ms <= TIMEOUT_MS + 2000 && /Nothing was captured|could not be read/.test(vi.out) && !/\[image\]/.test(vi.out), quote(vi.out, 300));
+    const ev = await timedCall(s, 'evidence', {}, cid);
+    say('evidence on a held page', ev, 2000);
+    check(`H evidence: returned within 2000ms (${ev.ms}ms)`, !ev.pinned && ev.ms <= 2000, quote(ev.out, 300));
+    const op = await timedCall(s, 'open', { url: heldUrl(cid) }, cid, OPEN_UPPER_MS + 3000);
+    say('open (same session) on a held page', op, OPEN_UPPER_MS);
+    check(`H open on a held page: returned within ${OPEN_UPPER_MS}ms (${op.ms}ms)`, !op.pinned && op.ms <= OPEN_UPPER_MS, quote(op.out, 400));
+    const fr = await timedCall(s, 'open', { url: heldUrl(`${cid}-fresh`), fresh: true }, cid);
+    say('open {fresh} on a held page', fr, 3000);
+    check(`H open {fresh: true} on a held page: frees the lane within 3000ms (${fr.ms}ms) and reads the new page`, !fr.pinned && fr.ms <= 3000 && /textbox "Name"/.test(fr.out), quote(fr.out, 300));
+  });
+  const closeHeld = scenario('close', 'never', async (s, cid) => {
+    await holdNow(s, cid);
+    const c = await timedCall(s, 'close', {}, cid);
+    say('close on a held page', c, 3000);
+    check(`H close on a held page: frees the lane within 3000ms (${c.ms}ms)`, !c.pinned && c.ms <= 3000 && /closed/.test(c.out), quote(c.out, 300));
+    const again = await timedCall(s, 'open', { url: heldUrl(`${cid}-again`) }, cid);
+    check('H close on a held page: an open after it works', !again.pinned && /textbox "Name"/.test(again.out), quote(again.out, 300));
+  });
+  await Promise.all([failedStep(30000), failedStep('never'), passedThenHold, laterSteps, script, tools, closeHeld]);
+
+  // an attached browser that FastQA does not own: a close on a held page ends FastQA's part, never the browser
+  {
+    const cid = `h-attached.${++seq}`;
+    const port = await new Promise((res, rej) => { const t = net.createServer(); t.once('error', rej); t.listen(0, '127.0.0.1', () => { const { port } = t.address(); t.close(() => res(port)); }); });
+    const app = await chromium.launch({ args: [`--remote-debugging-port=${port}`] });
+    const s = await connect({ prefix: 'fq-stall-ha-', env: { FASTQA_TIMEOUT_MS: String(TIMEOUT_MS), FASTQA_CDP_URL: `http://127.0.0.1:${port}` } });
+    try {
+      await s.call('open', { url: heldUrl(cid, '&in=150') });
+      await holdNow(s, cid);
+      const c = await timedCall(s, 'close', {}, cid);
+      say('close on a held page of an attached browser', c, 3000);
+      check(`H attached: close on a held page returns within 3000ms (${c.ms}ms)`, !c.pinned && c.ms <= 3000, quote(c.out, 300));
+      await sleep(300);
+      check('H attached: the attached browser that FastQA does not own is still running after the close', app.isConnected(), '');
+    } finally {
+      release(cid);
+      await Promise.race([s.close().catch(() => {}), sleep(15000)]);
+      await app.close().catch(() => {});
+    }
+  }
+  peerOn = false; await peerLoop;
+  check(`H peer: the second lane kept working meanwhile (${peerRuns} batches, the slowest ${peerMax}ms)`, peerRuns >= 5 && !peerBad && peerMax < CALL_UPPER_MS, peerBad);
+  await Promise.race([p.close().catch(() => {}), sleep(15000)]);
+  for (const r of results) console.log(`CALL ${r}`);
+}
+
 const names = Object.keys(CASES).filter((n) => !ONLY || ONLY.has(n));
 const pool = [...names];
 await Promise.all(Array.from({ length: 3 }, async () => { for (let n; (n = pool.shift());) await run(n); }));
 if (!ONLY || ONLY.has('peer')) await peer();
-for (const o of open) console.log(`# open (after the step, outside the step runner): ${o}`);
+if (!ONLY || ONLY.has('calls')) await calls();
 srv.close();
 process.exit(done() ? 1 : 0);

@@ -38,7 +38,12 @@
  */
 import type { BrowserContext } from 'playwright';
 import { computeContext, releaseCompute } from './compute.js';
-import type { Session } from './session.js';
+import { pageRead, type Session } from './session.js';
+/**
+ * A read of the page that has no wait of its own (a count, a title, all texts of a locator), bounded by the wait of a
+ * step: a page that holds its main thread answers none, and the script then gets PageNotAnswering (session.ts).
+ */
+const pageAsk = <T>(page: NonNullable<Session['page']>, read: () => Promise<T>): Promise<T> => pageRead(page, 'the page', read);
 import { runBatch, type BatchResult } from './exec.js';
 import { pageLeads } from './leads.js';
 import { buildChain, chainTarget, ChainError, type Part } from './chain.js';
@@ -259,7 +264,9 @@ async function operate(session: Session, run: Run, op: string, a: Record<string,
     }
     run.journal.add(check ? 'check' : 'action', `✓ ${what}`);
     if (!check) {
-      const leads = await pageLeads(session.page, session.leadsSaid, undefined, { typed: session.typed, entries: session.justSaved });
+      // bounded as every read of the page after a step is: a page that does not answer gives no leads
+      const page = session.page;
+      const leads = page ? await pageRead(page, 'the leads of the page', () => pageLeads(page, session.leadsSaid, undefined, { typed: session.typed, entries: session.justSaved })).catch(() => [] as string[]) : [];
       for (const l of leads) run.journal.add('lead', l);
       t.leads.push(...leads);
     }
@@ -271,13 +278,13 @@ async function operate(session: Session, run: Run, op: string, a: Record<string,
     const end = Date.now() + CHECK_MS;
     for (;;) {
       if (session.signal?.aborted) throw new ScriptError('cancelled');
-      const n = await loc.count();
+      const n = await pageAsk(page, () => loc.count());
       if (n > 1) throw new ScriptError(`strict mode: ${code} matches ${n} elements; use .first(), .nth(i) or a narrower locator`);
       if (n === 1) break;
       if (Date.now() >= end) throw new ScriptError(`${code} matches no element`);
       await sleep(50);
     }
-    const s = await loc.evaluate(stampInPage, session.refBase);
+    const s = await pageAsk(page, () => loc.evaluate(stampInPage, session.refBase));
     session.refBase = Math.max(session.refBase, Number(s.ref.slice(1)) || 0);
     session.hints.set(s.ref, { hint: s.hint, code, gen: session.docGen, id: s.name ? { role: s.role, name: s.name } : undefined });
     return { ref: s.ref, code };
@@ -297,7 +304,7 @@ async function operate(session: Session, run: Run, op: string, a: Record<string,
     // another open window is acted on from here (its number, or part of its address or title); close: it is closed
     case 'window': return step({ do: 'window', target: String(a.target ?? ''), ...(a.close ? { value: 'close' } : {}) }, `window ${q(String(a.target ?? ''))}${a.close ? ' close' : ''}`);
     case 'url': return session.redactor.pageUrl(page.url());
-    case 'title': return text(await page.title());
+    case 'title': return text(await pageAsk(page, () => page.title()));
     case 'wait': { const ms = Math.max(0, Math.min(Number(a.ms) || 0, WAIT_MAX_MS)); await sleep(ms); return null; }
     case 'load': {
       // a load state the page has, waited for truthfully and bounded (never a silent no-op)
@@ -322,19 +329,19 @@ async function operate(session: Session, run: Run, op: string, a: Record<string,
       t.reads++;
       const { loc, code } = built(a.chain);
       const what = String(a.what);
-      if (what === 'count') return loc.count();
+      if (what === 'count') return pageAsk(page, () => loc.count());
       if (what === 'allInnerTexts' || what === 'allTextContents') {
-        const all = await (what === 'allInnerTexts' ? loc.allInnerTexts() : loc.allTextContents());
+        const all: string[] = await pageAsk(page, () => (what === 'allInnerTexts' ? loc.allInnerTexts() : loc.allTextContents()));
         return all.slice(0, ITEMS_MAX).map((x) => text(x));
       }
       // one element, as Playwright's strict mode asks of a single read
-      const n = await loc.count();
+      const n: number = await pageAsk(page, () => loc.count());
       if (n > 1) throw new ScriptError(`strict mode: ${code} matches ${n} elements; use .first(), .nth(i), allInnerTexts() or a narrower locator`);
       if (what === 'isVisible') return n === 1 ? loc.isVisible() : false;
       if (n === 0) {
         const end = Date.now() + CHECK_MS;
-        while ((await loc.count()) === 0) { if (Date.now() >= end) throw new ScriptError(`${code} matches no element`); if (session.signal?.aborted) throw new ScriptError('cancelled'); await sleep(50); }
-        if ((await loc.count()) > 1) throw new ScriptError(`strict mode: ${code} matches several elements; use .first(), .nth(i) or a narrower locator`);
+        while ((await pageAsk(page, () => loc.count())) === 0) { if (Date.now() >= end) throw new ScriptError(`${code} matches no element`); if (session.signal?.aborted) throw new ScriptError('cancelled'); await sleep(50); }
+        if ((await pageAsk(page, () => loc.count())) > 1) throw new ScriptError(`strict mode: ${code} matches several elements; use .first(), .nth(i) or a narrower locator`);
       }
       // fail closed: a field whose kind cannot be told is treated as a password (the attribute, not a property the page
       // can redefine, is what is read)
@@ -418,9 +425,9 @@ async function expectStep(session: Session, run: Run, a: Record<string, any>, st
       // only a checkbox, a radio button or a switch is checked or not: anything else fails, whatever it says
       const t = needEl();
       const { loc } = built(chain);
-      const n = await loc.count();
+      const n: number = await pageAsk(page, () => loc.count());
       if (n > 1) throw new ScriptError(`strict mode: ${code} matches ${n} elements; use .first(), .nth(i) or a narrower locator`);
-      if (n === 1 && !(await loc.evaluate((e: Element) => (e instanceof HTMLInputElement && (e.type === 'checkbox' || e.type === 'radio')) || /^(checkbox|radio|switch|menuitemcheckbox|menuitemradio)$/.test(e.getAttribute('role') || '')).catch(() => false))) {
+      if (n === 1 && !(await pageAsk(page, () => loc.evaluate((e: Element) => (e instanceof HTMLInputElement && (e.type === 'checkbox' || e.type === 'radio')) || /^(checkbox|radio|switch|menuitemcheckbox|menuitemradio)$/.test(e.getAttribute('role') || '')).catch(() => false)))) {
         throw new ScriptError(`${what}: ${code} is not a checkbox, a radio button or a switch`);
       }
       return step({ do: 'expect_value', target: t, value: not ? 'unchecked' : 'checked', timeout }, what, true);
@@ -433,7 +440,7 @@ async function expectStep(session: Session, run: Run, a: Record<string, any>, st
       const visible = (kind === 'toBeVisible') !== not;
       const t = needEl();
       // strict as Playwright: several matches are no answer for one element
-      const n = await built(chain).loc.count();
+      const n: number = await pageAsk(page, () => built(chain).loc.count());
       if (n > 1) throw new ScriptError(`strict mode: ${code} matches ${n} elements; use .first(), .nth(i), toHaveCount() or a narrower locator`);
       return step({ do: visible ? 'expect_visible' : 'expect_hidden', target: t, timeout }, what, true);
     }
