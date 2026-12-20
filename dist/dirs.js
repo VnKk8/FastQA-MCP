@@ -134,9 +134,13 @@ export async function pruneScreenshots(max, keep) {
         if (st?.isFile())
             files.push({ n, t: st.mtimeMs });
     }
-    // the bound is shared: the oldest go first, and images the agent asked for (shot-…) go before failure screenshots
+    // the bound is shared: the oldest go first, and images the agent asked for (shot-…) go before failure screenshots.
+    // One kept within the last minute is named by a result that is still being read (another lane may keep its own in
+    // the same moment): it makes room only when nothing else is left, and the one written just now never does.
     files.sort((a, b) => a.t - b.t);
-    const order = [...files.filter((f) => f.n.startsWith('shot-')), ...files.filter((f) => !f.n.startsWith('shot-'))].filter((f) => f.n !== keep);
+    const fresh = Date.now() - 60_000;
+    const asked = files.filter((f) => f.n.startsWith('shot-'));
+    const order = [...asked.filter((f) => f.t < fresh), ...files.filter((f) => !f.n.startsWith('shot-')), ...asked.filter((f) => f.t >= fresh)].filter((f) => f.n !== keep);
     for (const f of order.slice(0, Math.max(0, files.length - max)))
         await fs.rm(path.join(dir, f.n), { force: true }).catch(() => { });
 }
