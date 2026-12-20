@@ -151,9 +151,12 @@ different times: the caller is let go when its call is cancelled, the work goes 
 
 State: the pages ever made (at most 3), each being made, ready, dead (takes no new work) or closed; whether it is the
 one new work goes to; whether its browser context exists; the callers waiting for it to be made; the work whose
-caller waits; the work whose caller was let go. Events: a call, the context made, the page made, the making given up
-(a clock), a waiting caller cancelled, work ended, a caller cancelled while its work runs, work left behind ended, the
-bound of work with a caller and of work left behind (clocks), the idle time (a clock), a crash, shutdown.
+caller waits; the work whose caller was let go. The helper browser: none, starting or up, with the number of its start,
+and the starts given up that are still pending. Events: a call (which starts the helper when there is none), the start
+settling, a given-up start settling, the context made (only once the helper is up), the page made, the making given up
+(a clock, which also gives up a helper start that has not settled), a waiting caller cancelled, work ended, a caller
+cancelled while its work runs, work left behind ended, the bound of work with a caller and of work left behind
+(clocks), the idle time (a clock), a crash of the page, a crash of the helper browser, shutdown.
 
 - **L1** — with nothing else happening, the clocks alone bring everything to rest: no caller waits, no work is left
   running, no context is left open. (A page, a context or a browser that is never made holds nobody; work a cancelled
@@ -163,10 +166,24 @@ bound of work with a caller and of work left behind (clocks), the idle time (a c
 - **I3** — no new work is given to a page that is dead, closed or whose making was given up.
 - **I4** — at most one page is kept, and never one whose making was given up (made late, it is closed).
 - **I5** — a closed page holds no work and no context.
+- **I6** — all open pages together hold at most `leftAllMax` pieces of work left behind (3 in the model, 8 in
+  `compute.ts`): a page retired while a caller still waits on it stays open with what was left in it, and several
+  such pages, one per waiting caller, would otherwise hold many times `leftMax`. One more and the oldest page that
+  holds such work is closed at once; its callers get an error. (A page being closed no longer counts in `compute.ts`:
+  the model closes in one step.)
+- **I7** — at most `givenUpMax` given-up helper starts are pending (1 in the model, 2 in `compute.ts`): starts are
+  never repeated without a cap.
+- **L2** — a helper start that never settles, while fewer than `givenUpMax` given-up starts are pending, is given up
+  by the clocks alone once a page waits for it: the calls after it start another and do not inherit it.
 
-Bounds: 4 calls, 3 pages. 1 136 states, 6 593 transitions, depth 14, under 0.1 s. The self-test injects five defects
-(`no-make-timeout` and `left-unbounded` are what 1.4.3 did) and each is found by the invariant written for it. The
-production counterpart is `bench/image-work.mjs` (R67–R69, with faults injected into the real helper browser: 4 of
-its 13 tests fail on 1.4.3). Not in the model: a helper browser whose start never settles (callers are let go by the
-same clock, but the helper stays in use until it is shut down), and how much memory work left behind holds.
+Bounds: 5 calls, 3 pages, 3 helper starts. 6 907 states, 45 313 transitions, depth 19, about 0.2 s. The self-test
+injects eight defects (`no-make-timeout` and `left-unbounded` are what 1.4.3 did, `left-unbounded-global` and
+`start-inherited` what the 1.4.4 candidate did before the review N144-03) and each is found by the invariant written
+for it. The production counterparts are `bench/image-work.mjs` (R67–R69, with faults injected into the real helper
+browser: 4 of its 13 tests fail on 1.4.3) and `bench/image-budget.mjs` (R83, R84: 1, 4 and 8 lanes at a barrier,
+retired pages kept open by waiting callers, a context close that takes 5 s, creation, cancellation and shutdown, a
+helper start that never settles; 3 of its 13 tests fail on the candidate before the review, 6 on 1.4.3). Not in the model: how
+much memory work left behind holds, a close that takes longer than its bound (closing is one step here), Playwright's
+own launch timeout, which is what ends a given-up start that never settles, and the order among several application
+browsers.
 
