@@ -79,10 +79,16 @@ test('an image the agent asked for is still there after it was kept, also with t
     const names = readdirSync(art).sort();
     assert.equal(names.length, 5, 'the bound holds');
     assert.ok(!names.includes('fail-1700000000000.jpg'), 'the oldest failure screenshot made room');
-    // with room, older images the agent asked for still go before failure screenshots
+    // another lane keeps an image a moment later: the first one, whose result is still being read, is not what makes room
     const second = await saveShot(Buffer.from('image'), 'b', 5);
     assert.ok(second && existsSync(second), 'the second one is there');
-    assert.ok(!existsSync(kept), 'the older asked-for image went first');
-    assert.equal(readdirSync(art).filter((n) => n.startsWith('fail-')).length, 4);
+    assert.ok(existsSync(kept), 'the image kept a moment ago is still there');
+    assert.equal(readdirSync(art).length, 5, 'the bound holds');
+    // once they are older than a minute, images the agent asked for go before failure screenshots, as documented
+    for (const f of [kept, second]) utimesSync(f, new Date(Date.now() - 120_000), new Date(Date.now() - 120_000));
+    const third = await saveShot(Buffer.from('image'), undefined, 5);
+    assert.ok(third && existsSync(third), 'the third one is there');
+    assert.ok(!existsSync(kept) && existsSync(second), 'the oldest asked-for image went first');
+    assert.equal(readdirSync(art).filter((n) => n.startsWith('fail-')).length, 3);
   } finally { if (before === undefined) delete process.env.FASTQA_DIR; else process.env.FASTQA_DIR = before; }
 });
