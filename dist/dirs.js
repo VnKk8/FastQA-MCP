@@ -121,8 +121,9 @@ export async function writeNew(file, data) {
 /**
  * Screenshots are bounded: keeps the newest `max` files that fastqa wrote into artifacts/ (fail-<time>.jpg,
  * shot-<time>.jpg and <flow>-<run id or time>.jpg). Anything else in that directory is never touched.
+ * `keep`: the file that was written just now and that a result is about to name: it is not the one that makes room.
  */
-export async function pruneScreenshots(max) {
+export async function pruneScreenshots(max, keep) {
     const dir = path.join(FLOW_DIR(), 'artifacts');
     const names = (await fs.readdir(dir).catch(() => [])).filter((n) => /^(fail-\d+|.+-(\d{8}T\d{6}Z-[0-9a-f]{8}|\d{13}))\.jpg$/.test(n));
     if (names.length <= max)
@@ -135,7 +136,7 @@ export async function pruneScreenshots(max) {
     }
     // the bound is shared: the oldest go first, and images the agent asked for (shot-…) go before failure screenshots
     files.sort((a, b) => a.t - b.t);
-    const order = [...files.filter((f) => f.n.startsWith('shot-')), ...files.filter((f) => !f.n.startsWith('shot-'))];
+    const order = [...files.filter((f) => f.n.startsWith('shot-')), ...files.filter((f) => !f.n.startsWith('shot-'))].filter((f) => f.n !== keep);
     for (const f of order.slice(0, Math.max(0, files.length - max)))
         await fs.rm(path.join(dir, f.n), { force: true }).catch(() => { });
 }
@@ -156,7 +157,7 @@ export async function saveShot(buf, lane, max) {
                     continue;
                 throw e;
             }
-            await pruneScreenshots(max).catch(() => { });
+            await pruneScreenshots(max, path.basename(file)).catch(() => { });
             return file;
         }
     }
