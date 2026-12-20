@@ -68,20 +68,48 @@ const IMAGE_IDLE_MS = 15_000;
  * after this never will (its page hangs), and neither its caller nor the work that comes after it waits for it.
  */
 const IMAGE_WORK_MS = 15_000;
-async function keep(app) {
-    const ctx = await computeContext(app);
-    try {
-        const k = { ctx, page: await ctx.newPage(), users: 0 };
-        ctx.once('close', () => { k.dead = true; clearTimeout(k.idle); });
-        // a page whose process died is still "open" to the driver: it is not used again
-        k.page.once('crash', () => { k.dead = true; });
-        return k;
-    }
-    catch (e) {
-        await within(ctx.close().catch(() => { }), 3000);
-        releaseCompute(ctx);
-        throw e;
-    }
+/**
+ * How many pieces of work whose caller was let go (its call was cancelled) may still be under way on the kept page.
+ * Such work usually ends a moment later; work that does not would otherwise stay in the page, with its image, for as
+ * long as other work keeps the page in use. One more and the page takes no new work: the work under way on it ends
+ * as it would, and the page is closed when nothing uses it, which ends what was left in it.
+ */
+const LEFT_MAX = 4;
+/**
+ * The kept page, made within makeMs or given up: a browser, a context or a page that is never made does not hold the
+ * callers waiting for it, nor the work after them. One made after it was given up is closed, never kept.
+ */
+function keep(app, makeMs) {
+    let ctx;
+    let late = false;
+    const drop = (c) => { void within(c.close().catch(() => { }), 3000).then(() => releaseCompute(c)); };
+    const making = (async () => {
+        const c = ctx = await computeContext(app);
+        if (late) {
+            drop(c);
+            throw new Error('no page for image work');
+        }
+        try {
+            const k = { ctx: c, page: await c.newPage(), users: 0, left: 0 };
+            if (late)
+                throw new Error('no page for image work');
+            c.once('close', () => { k.dead = true; clearTimeout(k.idle); });
+            // a page whose process died is still "open" to the driver: it is not used again
+            k.page.once('crash', () => { k.dead = true; });
+            return k;
+        }
+        catch (e) {
+            await within(c.close().catch(() => { }), 3000);
+            releaseCompute(c);
+            throw e;
+        }
+    })();
+    return new Promise((ok, no) => {
+        const timer = setTimeout(() => { late = true; if (ctx)
+            drop(ctx); no(new Error(`no page for image work: it was not made in ${makeMs} ms`)); }, makeMs);
+        timer.unref?.();
+        making.then((k) => { clearTimeout(timer); ok(k); }, (e) => { clearTimeout(timer); no(e); });
+    });
 }
 async function letGo(app, k, mine) {
     k.dead = true;
@@ -125,7 +153,7 @@ export async function withImagePage(app, signal, work, bound = IMAGE_WORK_MS) {
         signal?.throwIfAborted();
         let p = kept.get(app);
         if (!p) {
-            p = keep(app);
+            p = keep(app, 2 * bound);
             kept.set(app, p);
             const made = p;
             made.catch(() => { if (kept.get(app) === made)
@@ -146,25 +174,56 @@ export async function withImagePage(app, signal, work, bound = IMAGE_WORK_MS) {
         }
         clearTimeout(k.idle);
         k.users++;
-        let timer;
         let onAbort;
         try {
             signal?.throwIfAborted();
             // The caller is let go when its call is cancelled, and when the work does not end: a page that hangs would
             // otherwise hold this call, and every call after it, for ever. Work that did not end leaves a page that is not
-            // trusted with the next piece; a cancelled call leaves the page to the others that use it.
+            // trusted with the next piece; a cancelled call leaves the page to the others that use it. The work itself is
+            // bounded apart from its caller: work a cancelled call left that has not ended by its bound, or more such work
+            // than LEFT_MAX, retires the page as above, even while other work keeps it in use.
             return await new Promise((ok, no) => {
-                timer = setTimeout(() => { k.dead = true; no(new Error(`image work did not end in ${bound} ms`)); }, bound);
+                let ended = false;
+                let left = false;
+                const retire = () => {
+                    k.dead = true;
+                    if (kept.get(app) === mine)
+                        kept.delete(app);
+                    if (!k.users)
+                        void letGo(app, k, mine);
+                };
+                const timer = setTimeout(() => {
+                    k.dead = true;
+                    no(new Error(`image work did not end in ${bound} ms`));
+                    if (left)
+                        retire();
+                }, bound);
                 timer.unref?.();
+                const end = () => { ended = true; clearTimeout(timer); if (left)
+                    k.left--; };
                 if (signal) {
-                    onAbort = () => no(signal.reason instanceof Error ? signal.reason : new Error('cancelled'));
+                    onAbort = () => {
+                        if (ended)
+                            return;
+                        left = true;
+                        no(signal.reason instanceof Error ? signal.reason : new Error('cancelled'));
+                        if (++k.left > LEFT_MAX)
+                            k.dead = true;
+                    };
                     signal.addEventListener('abort', onAbort, { once: true });
                 }
-                work(k.page).then(ok, no);
+                let job;
+                try {
+                    job = work(k.page);
+                }
+                catch (e) {
+                    end();
+                    return no(e);
+                }
+                job.then((v) => { end(); ok(v); }, (e) => { end(); no(e); });
             });
         }
         finally {
-            clearTimeout(timer);
             if (onAbort)
                 signal.removeEventListener('abort', onAbort);
             // one that died while it worked (its process crashed) is let go of at once: the next piece of work makes another

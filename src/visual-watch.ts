@@ -30,6 +30,12 @@ const RULES_MAX = 20_000;
 const RULES_TEXT_MAX = 3_000_000;
 /** Around a point on a canvas: half the side, in CSS pixels, of the square that must still show what the frame shows. */
 export const PIXEL_BOX = 24;
+/**
+ * Animations and transitions that are there when a frame is captured and are followed to their end. One that ends
+ * changes what it held with no record of the document, no rule and no new animation. Past it, whether one ended is
+ * not known, and a point where two things lie is refused.
+ */
+const ANIMS_MAX = 2_000;
 
 // (a change inside the record container of the thing at the point counts as a change of it: ROWS, the rows, list
 // items, articles and cards that a name is told apart by elsewhere)
@@ -51,11 +57,17 @@ interface InPage {
   rules: string | undefined;
   /** the element that had the focus, and the animations there were, when the frame was captured */
   focus: Element | null; anims: WeakSet<Animation>;
+  /** the animations there were when the frame was captured, each with the state it was in; undefined: more than are followed */
+  ran: Array<[Animation, string]> | undefined;
+  /** what lay at each point when it was last asked about (askInPage): what the pointer is moved onto */
+  at: Array<Element | null>;
+  /** where what an element holds was changed after the point was last asked about (what the pointer itself brought about) */
+  late: WeakSet<Node>; lateAny: boolean;
   shown(el: Element): boolean; sig(el: Element): string; rulesNow(): string | undefined; focused(): Element | null; flush(): void; stop(id?: number): void;
 }
 
 /** In the watch's own world: notes where everything on the screen lies and follows what changes from now on. */
-function startInPage(a: { max: number; rules: number; text: number }): { kept: number; partial: boolean; id: number } {
+function startInPage(a: { max: number; rules: number; text: number; anims: number }): { kept: number; partial: boolean; id: number } {
   const g = globalThis as unknown as { __fqw?: InPage; __fqn?: number };
   g.__fqw?.stop();
   // each watch has a number of its own: an end that arrives late ends only the watch it was meant for
@@ -122,7 +134,9 @@ function startInPage(a: { max: number; rules: number; text: number }): { kept: n
   const focused = (): Element | null => { let f = document.activeElement; for (let d = 0; f && f.shadowRoot?.activeElement && d < 12; d++) f = f.shadowRoot.activeElement; return f; };
   const focus = focused();
   const anims = new WeakSet<Animation>();
-  try { for (const x of document.getAnimations()) anims.add(x); } catch { /* none kept: any animation counts as new */ }
+  // …and each with the state it is in: one that has ended since, or was stopped, no longer holds what it held
+  let ran: Array<[Animation, string]> | undefined = [];
+  try { for (const x of document.getAnimations()) { anims.add(x); if (ran && ran.length < a.anims) ran.push([x, x.playState]); else ran = undefined; } } catch { ran = undefined; /* none kept: any animation counts as new */ }
   // what FastQA and the browser driver put under <html> for a moment (the headed indicator, the covers of a
   // screenshot) and the refs a listing writes are no change of the page
   const ours = (n: Node) => n.nodeName === 'FASTQA-VISUAL' || n.nodeName === 'X-PW-GLASS';
@@ -171,14 +185,15 @@ function startInPage(a: { max: number; rules: number; text: number }): { kept: n
       if (!c) continue;
       if (isSheet(c)) state.style = true;
       content.add(c);
+      if (w.lateAny !== undefined) { w.late.add(c); w.lateAny = true; }
     }
   };
   const mo = new MutationObserver(note);
   for (const r of roots) mo.observe(r, { subtree: true, childList: true, attributes: true, characterData: true });
   const w: InPage = {
-    id, places, states, content, attrs, moved, state, partial, rules, focus, anims, shown, sig, rulesNow, focused,
+    id, places, states, content, attrs, moved, state, partial, rules, focus, anims, ran, at: [], late: new WeakSet<Node>(), lateAny: false, shown, sig, rulesNow, focused,
     flush: () => note(mo.takeRecords()),
-    stop: (of?: number) => { if (of !== undefined && of !== id) return; mo.disconnect(); places.clear(); states.clear(); if (g.__fqw === w) delete g.__fqw; },
+    stop: (of?: number) => { if (of !== undefined && of !== id) return; mo.disconnect(); places.clear(); states.clear(); if (w.ran) w.ran.length = 0; w.at = []; w.lateAny = false; if (g.__fqw === w) delete g.__fqw; },
   };
   g.__fqw = w;
   return { kept: places.size, partial, id };
@@ -239,11 +254,15 @@ function askInPage(a: { id: number; pts: Array<[number, number]>; rows: string; 
     if (since !== undefined) return since;
     const states = () => { for (const [e, s] of w.states) if (w.sig(e) !== s) return true; return false; };
     const newAnim = () => { try { return document.getAnimations().some((x) => !w.anims.has(x)); } catch { return true; } };
+    // an animation or a transition that was there has ended or was stopped: what it held (which of two is on top,
+    // whether a layer takes clicks) is as the rules say again, and nothing of the document recorded it
+    const ended = () => { try { return !w.ran || w.ran.some(([x, s]) => x.playState !== s); } catch { return true; } };
     return (since = w.state.any ? 'something in the document changed'
       : w.focused() !== w.focus ? 'the focus moved'
         : states() ? 'what a field holds, or whether a box is ticked, changed'
           : newAnim() ? 'an animation started'
-            : rulesChanged() ? 'a style sheet changed' : '');
+            : ended() ? (w.ran ? 'an animation ended or was stopped' : 'more animations ran than are followed to their end')
+              : rulesChanged() ? 'a style sheet changed' : '');
   };
   /** an animation runs now on `n` or on what holds it: where it is drawn, and over what, is the animation's to say */
   let running: Element[] | undefined;
@@ -260,7 +279,11 @@ function askInPage(a: { id: number; pts: Array<[number, number]>; rows: string; 
     for (let n: Node | null = q; n && n !== meet; n = shownIn(n)) if (w.moved.has(n)) return true;
     return false;
   };
-  for (const [x, y] of a.pts) {
+  w.at = a.pts.map(() => null);
+  // from here on, what the page rewrites is counted apart: it happened after the point was looked at (see underInPage)
+  w.late = new WeakSet<Node>(); w.lateAny = false;
+  for (let i = 0; i < a.pts.length; i++) {
+    const [x, y] = a.pts[i];
     let el = document.elementFromPoint(x, y);
     for (let depth = 0; el && el.shadowRoot && depth < 12; depth++) {
       const inner = el.shadowRoot.elementFromPoint(x, y);
@@ -268,6 +291,7 @@ function askInPage(a: { id: number; pts: Array<[number, number]>; rows: string; 
       el = inner;
     }
     if (!el) continue; // a point on nothing is refused by the hit check
+    w.at[i] = el;
     const was = w.places.get(el);
     if (!was) {
       return w.partial ? `the page holds more elements than are followed for a frame, and the ${words(el)} at the point is not one of them`
@@ -345,6 +369,58 @@ function askInPage(a: { id: number; pts: Array<[number, number]>; rows: string; 
   return '';
 }
 
+/**
+ * In the watch's own world, with the pointer now resting at the point and no button down: why what lies under it is
+ * no longer what lay there when the point was asked about ('' when it is). A page answers a pointer (a row shows its
+ * actions under it, the one beneath comes on top) before the button goes down, and the press would go to what the image
+ * never showed there. Only the very element that lay there is the same: a part that a control shows inside itself
+ * under a pointer can have a handler of its own (a mark to delete in a link, an icon in a row). And with `inside`,
+ * that element, and the control it is part of, must hold what they held: a page can rename a button or swap its
+ * drawing as the pointer comes (asked before the first press; after a click the page has answered that click).
+ */
+function underInPage(a: { id: number; x: number; y: number; controls: string; inside: boolean; max: number }): string {
+  const w = (globalThis as unknown as { __fqw?: InPage }).__fqw;
+  if (!w || w.id !== a.id) return 'gone';
+  const was = w.at[0];
+  if (!was) return 'gone';
+  w.flush();
+  let el = document.elementFromPoint(a.x, a.y);
+  for (let depth = 0; el && el.shadowRoot && depth < 12; depth++) {
+    const inner = el.shadowRoot.elementFromPoint(a.x, a.y);
+    if (!inner || inner === el) break;
+    el = inner;
+  }
+  const words = (e: Element) => `<${e.tagName.toLowerCase().slice(0, 40)}>`;
+  if (!el) return `nothing of the page lies under the pointer now, where a ${words(was)} lay`;
+  if (el === was) {
+    if (!a.inside || !w.lateAny) return '';
+    const up = (n: Node): Node | null => n.parentNode ?? (n instanceof ShadowRoot ? n.host : null);
+    const closest = (e: Element): Element | null => {
+      for (let n: Element | null = e; n;) { const c = n.closest(a.controls); if (c) return c; const root = n.getRootNode(); n = root instanceof ShadowRoot ? root.host : null; }
+      return null;
+    };
+    const control = closest(was) ?? was;
+    const said = `the ${words(control)} under the pointer was rewritten by the page as the pointer came to it: it no longer holds what the frame showed there`;
+    for (let n: Node | null = was; n; n = up(n)) { if (w.late.has(n)) return said; if (n === control) break; }
+    // (what lies inside it: of a control always, of another element only when it is no large part of the page)
+    const b = control.getBoundingClientRect();
+    if (control === was && !closest(was) && b.width * b.height > (innerWidth * innerHeight) / 4) return '';
+    let seen = 0; const todo: Array<Element | ShadowRoot> = [control];
+    if (control.shadowRoot) todo.push(control.shadowRoot);
+    while (todo.length) {
+      const all = todo.pop()!.querySelectorAll('*');
+      for (let i = 0; i < all.length; i++) {
+        if (++seen > a.max) return `the ${words(control)} under the pointer holds more elements than are looked through, and the page rewrote something as the pointer came to it`;
+        if (w.late.has(all[i])) return said;
+        if (all[i].shadowRoot) todo.push(all[i].shadowRoot!);
+      }
+    }
+    return '';
+  }
+  return el.tagName === was.tagName ? `under the pointer the page shows another ${words(el)} than the one that lay at the point when the frame was captured`
+    : `under the pointer the page shows a ${words(el)}, where a ${words(was)} lay when the frame was captured`;
+}
+
 /** A watch on a page's document, started when a frame was captured. */
 export interface Watch { page: Page; partial: boolean; id: number }
 
@@ -371,7 +447,7 @@ const send = async (page: Page, fn: (a: never) => unknown, arg: unknown, fresh: 
 
 /** Starts the watch of a frame that is about to be captured. undefined: the page cannot be watched, and gets no frame. */
 export async function startWatch(page: Page): Promise<Watch | undefined> {
-  const r = await send(page, startInPage as (a: never) => unknown, { max: WALK_MAX, rules: RULES_MAX, text: RULES_TEXT_MAX }, true);
+  const r = await send(page, startInPage as (a: never) => unknown, { max: WALK_MAX, rules: RULES_MAX, text: RULES_TEXT_MAX, anims: ANIMS_MAX }, true);
   const v = r.value as { kept: number; partial: boolean; id: number } | undefined;
   return v && typeof v.kept === 'number' && typeof v.id === 'number' ? { page, partial: !!v.partial, id: v.id } : undefined;
 }
@@ -393,6 +469,15 @@ export async function framesTouched(w: Watch): Promise<boolean | undefined> {
   const r = await send(w.page, tookInPage as (a: never) => unknown, { id: w.id }, false);
   const v = r.value as { frames?: boolean } | undefined;
   return r.lost || !v || typeof v.frames !== 'boolean' ? undefined : v.frames;
+}
+
+/**
+ * With the pointer resting at a point of the frame and nothing pressed: why what lies under it is not what lay there
+ * when the point was checked ('' when it is). 'gone': the document is no longer there, or the page could not be asked.
+ */
+export async function askUnder(w: Watch, p: { x: number; y: number }, inside = true): Promise<string> {
+  const r = await send(w.page, underInPage as (a: never) => unknown, { id: w.id, x: p.x, y: p.y, controls: CONTROLS, inside, max: SCOPE_MAX }, false);
+  return r.lost || typeof r.value !== 'string' ? 'gone' : r.value;
 }
 
 /** Ends a watch: nothing of the page is followed or kept any longer. Never an error of the caller. */

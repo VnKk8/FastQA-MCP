@@ -6,7 +6,7 @@
 import { randomBytes } from 'node:crypto';
 import { DEFAULT_TIMEOUT } from './session.js';
 import { jpegSize } from './compute.js';
-import { askWatch, closedParts, endWatch, framesTouched, samePixels, startWatch, PIXEL_BOX } from './visual-watch.js';
+import { askUnder, askWatch, closedParts, endWatch, framesTouched, samePixels, startWatch, PIXEL_BOX } from './visual-watch.js';
 /** A frame older than this is not acted on: a hint that the screen may have moved on, never proof that it has not. */
 export const FRAME_TTL_MS = 5 * 60_000;
 /** JPEG quality of a frame: text and small marks stay readable, about a third of the bytes of quality 90. */
@@ -586,32 +586,65 @@ export async function confirm(session, s, a) {
     }
     return again;
 }
-/** Where a page's mouse button may still be held after an input that could not be ended (see sendInput). */
 const heldOn = new WeakMap();
 /**
- * Marks a page whose button may still be down, with the button it is. A release that is answered late after all means
- * the button is up: the mark it belongs to is then taken away, and never one that a later input set.
+ * Marks a page whose button may still be down, with the button it is and the release that was sent for it. A release
+ * that is answered late after all means the button is up: the mark it belongs to is then taken away, and never one
+ * that a later input set. A release that fails is no longer on its way: only then may another be sent (releaseHeld).
  */
-function markHeld(page, button, pending, rec = { button }) {
+function markHeld(page, button, sent, rec = { button }) {
+    rec.onItsWay = sent;
     heldOn.set(page, rec);
-    void pending.then(() => { if (heldOn.get(page) === rec)
-        heldOn.delete(page); }, () => { });
+    void sent.then(() => { if (heldOn.get(page) === rec)
+        heldOn.delete(page); }, () => { if (rec.onItsWay === sent)
+        rec.onItsWay = undefined; });
+}
+/** What releaseHeld throws. `sent`: whether a release left for the page in that call. */
+class StillHeld extends Error {
+    sent;
+    constructor(message, sent) {
+        super(message);
+        this.sent = sent;
+    }
 }
 /**
- * Before any further input on a page whose button may still be held: one more release, bounded. A page that takes it
- * is in order again. One that does not is not acted on: every input there would be read as part of a drag.
+ * Before any further input on a page whose button may still be held. A page that is in order again is acted on. One
+ * that is not, is not: every input there would be read as part of a drag.
+ * - A release that was sent and is not answered yet is still on its way, also after the call that sent it returned.
+ *   It is waited for, bounded, and NO other one is sent: the page would see the button let go twice for one press (a
+ *   page that saves on the release would save twice). Answered, the page is in order; unanswered, it stays kept.
+ * - A release that failed did not happen: one more is sent, of the same button, bounded.
  */
 export async function releaseHeld(page) {
     const rec = heldOn.get(page);
     if (!rec)
         return;
+    const kept = (how, sent) => new StillHeld(`the mouse button of this page may still be held from an input that could not be ended${how}, and it could not be released now: open the page again (open {fresh: true}) before acting on it`, sent);
+    if (rec.onItsWay) {
+        const was = rec.onItsWay;
+        const end = await bounded(was.then(() => 'up', () => 'failed'), 2000);
+        if (end === 'up') {
+            if (heldOn.get(page) === rec)
+                heldOn.delete(page);
+            return;
+        }
+        if (end === undefined) {
+            if (heldOn.get(page) === rec)
+                throw kept(' (its release was sent and the browser has not answered it: no second one is sent)', false);
+            return;
+        }
+        if (rec.onItsWay === was)
+            rec.onItsWay = undefined;
+        if (heldOn.get(page) !== rec)
+            return;
+    }
     // the button that went down, not any button: a right button is not released by letting go of the left
     const up = page.mouse.up({ button: rec.button });
     const ok = await bounded(up.then(() => true), 2000);
     if (!ok && heldOn.get(page) === rec)
         markHeld(page, rec.button, up, rec);
     if (!ok && heldOn.has(page))
-        throw new Error('the mouse button of this page may still be held from an input that could not be ended, and it could not be released now: open the page again (open {fresh: true}) before acting on it');
+        throw kept('', true);
     if (heldOn.get(page) === rec)
         heldOn.delete(page);
 }
@@ -640,15 +673,21 @@ export async function sendInput(session, s, a) {
     // not only the caller's to look at (runner.ts releases before every step): no event leaves for a page whose button
     // may still be down. One release is tried, and the input goes on only when the browser confirmed it.
     if (heldOn.has(page)) {
-        // (a release was sent for it, so this is not "nothing was sent": the step at the point itself did not leave)
+        // (when a release was sent for it, this is not "nothing was sent": the step at the point itself did not leave)
         try {
             await releaseHeld(page);
         }
         catch (e) {
-            throw new VisualRefusal('input_may_have_run', `the step at the point was not sent, and a release of the button was: ${e.message}`, true);
+            const sent = e.sent !== false;
+            throw new VisualRefusal('input_may_have_run', `the step at the point was not sent${sent ? ', and a release of the button was' : ''}: ${e.message}`, sent);
         }
     }
     frameOf(session, a.frame.id);
+    // The frame ends here, and its watch stays for one more look: at what lies under the pointer once it rests at the
+    // point and before a button goes down (a page answers a pointer: see askUnder). Ended below, whatever happens.
+    const watch = s.do === 'hover' ? undefined : a.frame.watch;
+    if (watch)
+        a.frame.watch = undefined;
     endFrame(session, 'it was used by an action (a frame is for one)');
     const at = where(s.point.x, s.point.y);
     const why = (e) => String(e?.message ?? e).split('\n')[0].slice(0, 120);
@@ -658,6 +697,7 @@ export async function sendInput(session, s, a) {
     let failed;
     let cancelled = false;
     let half = false;
+    let under = '';
     // An event the browser never answers must not hold the call for ever: it is waited for as long as an action by name
     // is (FASTQA_TIMEOUT_MS), then counted as failed, which is input that may have run and is ended as such below.
     const answered = (p, what) => new Promise((ok, no) => {
@@ -667,6 +707,22 @@ export async function sendInput(session, s, a) {
     // A release that was sent and not answered in time is still on its way: the wait for it ended, the event did not.
     // It is the release of this press, and no second one is sent after it (a page would see a button let go twice).
     let sentUp;
+    // What the page shows under the pointer, which rests at the point with no button down: '' when it is what the point
+    // was checked on (the same element, named as it was, and before the first press holding what it held), else why not.
+    // A page answers a pointer, and it answers a click: the press that follows must not go to what the image never showed.
+    const sel = selectors(session);
+    let second = '';
+    const look = async (first) => {
+        if (!watch)
+            return '';
+        const [u, seen] = await Promise.all([askUnder(watch, { x, y }, first), page.evaluate(seenInPage, { x, y, sel }).then((r) => r.hit, () => undefined)]);
+        if (u)
+            return u;
+        if (!seen)
+            return 'gone';
+        return sameHit(seen, a.hit) ? '' : `under the pointer the page shows ${hitWords(seen)}, where it showed ${hitWords(a.hit)} when the point was checked`;
+    };
+    const gone = (u) => (u === 'gone' ? 'the document the frame was captured in is no longer there under the pointer, or could not be asked' : u);
     const press = async (clickCount) => {
         stage = 'pressing';
         await answered(page.mouse.down({ button, clickCount }), 'press');
@@ -683,6 +739,7 @@ export async function sendInput(session, s, a) {
             stage = 'done';
         else if (aborted())
             cancelled = true;
+        else if ((under = await look(true))) { /* nothing is pressed: said below */ }
         else if (s.do === 'scroll') {
             stage = 'pressing';
             await answered(page.mouse.wheel(delta[0], delta[1]), 'wheel turn');
@@ -705,11 +762,14 @@ export async function sendInput(session, s, a) {
         else {
             await press(1);
             // a cancel between the two clicks of a double click: the second is not sent, and the first is said as what it was
+            // …and what the first click left at the point: the second is sent only to the same thing
             if (s.do === 'dblclick') {
                 if (aborted()) {
                     cancelled = true;
                     half = true;
                 }
+                else if ((second = await look(false)))
+                    half = true;
                 else
                     await press(2);
             }
@@ -717,6 +777,9 @@ export async function sendInput(session, s, a) {
     }
     catch (e) {
         failed = e;
+    }
+    finally {
+        endWatch(watch);
     }
     // a button that is down, or was asked down without an answer, is released: once, on this page, within a bounded time
     const wasHeld = stage === 'held' || (stage === 'pressing' && s.do !== 'scroll');
@@ -733,17 +796,24 @@ export async function sendInput(session, s, a) {
         return;
     const tail = released ? 'not sent again; check the state of the page before anything is repeated'
         : 'the button could not be released and may still be held on this page: no further input is sent to it until it is; check the state of the page, or open it again (open {fresh: true})';
-    if (half && !failed)
-        throw new VisualRefusal('input_may_have_run', `the call was cancelled between the two clicks of the double click at ${at}: one click reached the page and the second was not sent; ${tail}`, true);
+    if (half && !failed) {
+        throw new VisualRefusal('input_may_have_run', second
+            ? `one click reached the page at ${at} and the second was not sent: after the first click, ${gone(second)}; a double click is not completed on another thing than the image showed; ${tail}`
+            : `the call was cancelled between the two clicks of the double click at ${at}: one click reached the page and the second was not sent; ${tail}`, true);
+    }
     if (stage === 'nothing')
         throw new VisualRefusal('input_may_have_run', `the pointer may have moved to ${at} before the ${s.do} failed (${why(failed)}); nothing was pressed; ${tail}`, true);
     if (stage === 'moved') {
+        if (under && !failed) {
+            throw new VisualRefusal('input_may_have_run', `the pointer moved to ${at} and nothing was pressed: ${gone(under)} (a page can answer a pointer before a button goes down); ${again} with the pointer where it is, or act by name`, true);
+        }
         throw cancelled ? new VisualRefusal('input_may_have_run', `the call was cancelled after the pointer moved to ${at} and before anything was pressed: the page may show what it shows under a pointer, nothing else was sent`, true)
             : new VisualRefusal('input_may_have_run', `the pointer moved to ${at} and the ${s.do} failed before anything was pressed (${why(failed)}); ${tail}`, true);
     }
     if (cancelled)
         throw new VisualRefusal('input_may_have_run', `the call was cancelled while the button was held: the drag stopped where it was and the button was ${released ? 'released there' : 'not confirmed released'}, which the page may have taken as a click or a drop; ${tail}`, true);
-    throw new VisualRefusal('input_may_have_run', `the ${s.do} at ${at} may have reached the page before it failed (${why(failed)}): ${tail}`, true);
+    // (no error at all: every event was answered but the release of the drag, which could not be confirmed)
+    throw new VisualRefusal('input_may_have_run', `the ${s.do} at ${at} may have reached the page ${failed ? `before it failed (${why(failed)})` : 'and its end could not be confirmed'}: ${tail}`, true);
 }
 /** How a visual step's line names what it did: the place, the frame and what lay there (the agent's words are its label). */
 export function doneNote(s, a) {

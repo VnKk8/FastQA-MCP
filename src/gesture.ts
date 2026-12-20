@@ -19,9 +19,9 @@
  *
  * Self-contained on purpose: exported specs carry this function's source verbatim (fq.swipe), so a spec swipes exactly
  * as fastqa replay does. No imports, no outside helpers. `ready` runs once the element is on the screen, just before the
- * finger goes down (fastqa reads what may move then; specs pass nothing).
+ * finger goes down, with the point it goes down on (fastqa asks what lies there and reads what may move; specs pass nothing).
  */
-export async function swipeGesture(page: any, target: any, value: string, ready?: () => Promise<void>): Promise<{
+export async function swipeGesture(page: any, target: any, value: string, ready?: (start: { x: number; y: number }) => Promise<void>): Promise<{
   dir: string; distance: number; asked: number; room: number; half: boolean; touch: boolean; ms: number; wantMs?: number;
   axis: string; from: number; to: number; clamped: boolean; partly: boolean; place?: string; shift: number; span: number; zoom: number;
 }> {
@@ -101,7 +101,7 @@ export async function swipeGesture(page: any, target: any, value: string, ready?
     axis: across ? 'x' : 'y', from: Math.round(from), to: Math.round(to), clamped: distance < Math.round(want), partly, place,
     shift: place === undefined ? Math.round(Math.abs(from - mid)) : 0, span: Math.round(span), zoom,
   });
-  if (ready) await ready();
+  if (ready) await ready(at(0));
   if (seen?.touch) {
     // Chromium only: other browsers have no touch input to drive, and are swiped with the mouse below
     const cdp = await page.context().newCDPSession(page).catch(() => undefined);

@@ -510,7 +510,7 @@ export class QualityEngine {
       // a later occurrence without a clear action lowers the confidence; the action first associated stays visible
       const conf = d.confidence ?? confidenceOf(d.association);
       if (confRank[conf] < confRank[f.confidence]) f.confidence = conf;
-      noteAction(f, d.association);
+      noteAction(f, d.association, rec?.batchId ?? d.ev?.batchId ?? this.ctx.currentBatchId());
     } else {
       if (this.findings.length >= MAX_FINDINGS) {
         this.findingsDropped++;
@@ -533,7 +533,7 @@ export class QualityEngine {
         late: batchId !== undefined && batchId !== this.ctx.currentBatchId() && this.ctx.isReported(batchId) ? true : undefined,
         endpoint: rec ? { method: rec.method, route: rec.route, origin: rec.origin, status: rec.status, path: rec.path } : undefined,
       };
-      noteAction(f, d.association);
+      noteAction(f, d.association, batchId ?? this.ctx.currentBatchId());
       this.findings.push(f); this.byFp.set(fp, f);
       if (rec && rec.path !== rec.route) {
         // the same words with the route in place of the path, for when a later occurrence went to another path
@@ -669,13 +669,32 @@ const confRank = { low: 0, medium: 1, high: 2 } as const;
  * Keeps the action an occurrence came after in the finding's list of actions (Finding.actions): one entry per action,
  * moved to the end when it comes again, at most 8 (the oldest is dropped first; the first one stays in `association`).
  */
-function noteAction(f: Finding, a: Association): void {
+function noteAction(f: Finding, a: Association, batchId?: string): void {
   const key = (x: Pick<Association, 'actionId' | 'candidateActionIds'>) => x.actionId ?? x.candidateActionIds?.join('/') ?? '';
   const list = (f.actions ??= []);
   const i = list.findIndex((x) => key(x) === key(a));
   if (i >= 0) list.splice(i, 1);
   list.push({ ...(a.actionId ? { actionId: a.actionId } : {}), ...(a.candidateActionIds?.length ? { candidateActionIds: a.candidateActionIds } : {}), confidence: a.confidence });
-  if (list.length > 8) list.splice(0, list.length - 8);
+  const r = retainedOf(f);
+  if (list.length > 8) for (const x of list.splice(0, list.length - 8)) if (key(x) !== key(f.association)) r.actionsCut = true;
+  // the batches of its occurrences, kept the same way: the first one stays in `batchId`
+  if (batchId === undefined) return;
+  const j = r.batches.indexOf(batchId);
+  if (j >= 0) r.batches.splice(j, 1);
+  r.batches.push(batchId);
+  if (r.batches.length > 8) for (const b of r.batches.splice(0, r.batches.length - 8)) if (b !== f.batchId) r.batchesCut = true;
+}
+/**
+ * What a finding keeps of its occurrences beyond its record (internal, never serialized): the batches of its latest
+ * occurrences, and whether an action or a batch other than the first one was dropped from the bounded lists. A view that
+ * matches occurrences by action or batch says so when they were (only a sample is kept).
+ */
+export interface Retained { batches: string[]; actionsCut: boolean; batchesCut: boolean }
+const retainedMap = new WeakMap<Finding, Retained>();
+export function retainedOf(f: Finding): Retained {
+  let r = retainedMap.get(f);
+  if (!r) retainedMap.set(f, (r = { batches: [], actionsCut: false, batchesCut: false }));
+  return r;
 }
 const outcome = (r: RequestRecord) => (r.status !== undefined ? `returned ${r.status}` : `failed (${(r.failure ?? 'failed').replace(/^net::/, '')})`);
 /** one finding per distinct endpoint or message: capped so a page that logs unique errors cannot grow the list forever */

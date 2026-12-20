@@ -1,5 +1,5 @@
 import { SEVERITIES } from '../observation/types.js';
-import { byImportance } from '../quality/engine.js';
+import { byImportance, retainedOf } from '../quality/engine.js';
 import { describeConfig } from '../config.js';
 import { alsoAfter, cameAfter, explainFinding } from '../quality/summary.js';
 import { pathMatches } from '../util/paths.js';
@@ -198,15 +198,24 @@ export function queryEvidence(obs, q) {
         }
         case 'findings': {
             const status = q.status ?? (q.finding ? 'all' : 'candidate');
-            const list = eng.findings.filter((f) => (status === 'all' || f.status === status) && (!q.finding || f.id === q.finding) &&
-                (!q.batch || f.batchId === q.batch) &&
-                (!q.action || cameAfter(f, q.action)) &&
-                (!q.path || !!f.endpoint?.route.includes(q.path) || !!f.endpoint?.path?.includes(q.path) || (!!f.endpoint && pathMatches(f.endpoint.route, q.path)))).sort(byImportance);
+            // batch and action match any occurrence the finding keeps (not only its first one); an action of another batch
+            // than the one asked for has no occurrence in it
+            const actionBatch = q.batch && q.action ? obs.actions.get(q.action)?.batchId : undefined;
+            const inBatch = (f) => !q.batch || f.batchId === q.batch || retainedOf(f).batches.includes(q.batch);
+            const afterAction = (f) => !q.action || cameAfter(f, q.action);
+            const base = eng.findings.filter((f) => (status === 'all' || f.status === status) && (!q.finding || f.id === q.finding) && (!actionBatch || actionBatch === q.batch) &&
+                (!q.path || !!f.endpoint?.route.includes(q.path) || !!f.endpoint?.path?.includes(q.path) || (!!f.endpoint && pathMatches(f.endpoint.route, q.path))));
+            const list = base.filter((f) => inBatch(f) && afterAction(f)).sort(byImportance);
+            // only a sample of a finding's actions and batches is kept: one it no longer holds may be the one asked for
+            const unsure = base.filter((f) => !list.includes(f) && (afterAction(f) || retainedOf(f).actionsCut) && (inBatch(f) || retainedOf(f).batchesCut));
+            const sampled = unsure.length
+                ? `${unsure.slice(0, 3).map((f) => `${f.id} (×${f.occurrences})`).join(', ')}${unsure.length > 3 ? ` and ${unsure.length - 3} more` : ''} ${unsure.length === 1 ? 'keeps' : 'keep'} only the actions and batches of ${unsure.length === 1 ? 'its' : 'their'} latest occurrences: an occurrence ${[q.action ? `after ${q.action}` : '', q.batch ? `in ${q.batch}` : ''].filter(Boolean).join(' ')} may be missing from this list`
+                : '';
             if (!list.length)
-                return q.finding ? `No finding ${q.finding} in session ${obs.sessionId}.` : `No ${status === 'all' ? '' : status + ' '}findings in session ${obs.sessionId}.`;
+                return (q.finding ? `No finding ${q.finding} in session ${obs.sessionId}.` : `No ${status === 'all' ? '' : status + ' '}findings in session ${obs.sessionId}.`) + (sampled ? `\n${sampled}` : '');
             const p = page('findings', list, q);
             const body = p.items.flatMap((f) => (q.details || q.finding ? findingDetail(obs, f, !!q.details) : [`${f.id} ${f.severity.toUpperCase()} ${f.ruleId} ${f.status}${f.statusReason ? ` (${f.statusReason})` : ''} ×${f.occurrences} — ${f.title} — ${obs.actions.describe(f.association)}${alsoAfter(obs, f, f.association)} — ${f.evidenceIds.slice(0, 3).join(',')}`]));
-            return `findings ${p.footer} (candidates are leads to verify, not confirmed defects)\n${body.join('\n')}`;
+            return `findings ${p.footer} (candidates are leads to verify, not confirmed defects)\n${body.join('\n')}${sampled ? `\n${sampled}` : ''}`;
         }
         case 'network': {
             const list = [...obs.requests.values()].filter((r) => (r.tracked || (r.status ?? 0) >= 400 || !!r.failure) && (!q.path || r.path.includes(q.path) || r.url.includes(q.path)) &&
