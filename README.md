@@ -22,6 +22,8 @@
 
 ---
 
+> **New in 1.4.3.** A result says only what was observed ("you sent", not "you saved"; a click that timed out while it was being sent says it may have run), a repeated label reads next to its own row, and aiming by a screenshot is verified in OpenCode (standard tool calls and Code Mode) as well as in Claude Code. See the [changelog](CHANGELOG.md).
+>
 > **New in 1.4.0.** Still eight tools. **Visual targeting**: when a name cannot say what is meant (a node on a canvas, look-alike controls), `screenshot {visual: true}` returns the screen as a frame and one `act` step aims at a pixel of it (`point`, and the new `drag` step); the action is observed like any click and the checks after it are ordinary steps · every stale, covered, disabled or out-of-bounds point is refused before any input · never part of a replayed flow · numbered windows and the `window` step for applications that open another window · `RAW-DOCUMENT`: a click or a form that ends on raw JSON is said and becomes a lead. See the [changelog](CHANGELOG.md).
 >
 > **New in 1.3.0.** Still eight tools. **Agent Skills**: eight short skills (adaptive investigation, business understanding, execution, QA intelligence, verification, parallelism, interactive runs, reproducibility) that hosts with MCP skills support load only when the agent needs one. Nothing to configure in Claude Code; OpenCode needs `experimental.mcp_skills`. [What they are](#agent-skills-130).
@@ -110,7 +112,7 @@ url: http://127.0.0.1:4321/orders?notify=500
 + status "Thank you for your order"
 QA: 1 new candidate finding (highest HIGH) · 2 requests observed · 1/1 assertion passed · session time 0s
   F-001 HIGH NET-5XX POST /api/notifications returned 500 — A-2 click "Place order" (inferred) — E-10
-  → leads, not confirmed defects. F-001: the server failed POST /api/notifications; what it should have saved or sent may be missing (not verified); other calls of the same action succeeded (POST /api/orders 201): a partial success. Next: check the resulting state (the record, message or email it should create) without submitting it again
+  → leads, not confirmed defects. F-001: the server failed POST /api/notifications; what it should have saved or sent may be missing (not verified); other calls of the same action were answered without an error (POST /api/orders 201): possibly a partial success (not verified). Next: check the resulting state (the record, message or email it should create) without submitting it again
 ```
 
 The steps still pass: a finding never changes them unless you run in strict mode. `inferred` means the link to the click is by timing, not proof. The failed call is an observation; a missing notification is a hypothesis, not a confirmed defect. The last line is written by FastQA itself, so the agent can check the resulting state without repeating the submission. To make such a failure fail the test, assert it (`expect_no_errors`, `expect_request`) or use strict mode.

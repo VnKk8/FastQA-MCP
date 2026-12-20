@@ -11,6 +11,11 @@
 <meta property="og:description" content="Whole browser tests in one call, the failures a passing page hides with evidence, and replay in CI without a model. Open source, MIT.">
 <meta property="og:url" content="https://fastqa-mcp.com/">
 <meta property="og:type" content="website">
+<meta property="og:image" content="https://fastqa-mcp.com/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="FastQA: give your AI agent a QA mindset, not just browser control.">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="logo.svg" type="image/svg+xml">
 <script>
 // A Copy button on each command, and each part played once when it comes into view. Nothing is fetched and nothing is kept.
@@ -291,6 +296,57 @@ h3 { font-size: 1.1rem; line-height: 1.3; margin: 0 0 0.4rem; font-weight: 800; 
 .more-rules > p { color: var(--muted); max-width: 64ch; margin: 0; }
 .hides.more { margin: 1.4rem 0 0; }
 
+/* vision: the picture an agent aims by. A drawn diagram in white brush lines, the glow and the cursor of a watched window */
+.sight { margin: 2.4rem 0 1.8rem; display: grid; gap: 2.4rem; }
+.sight > * { min-width: 0; }
+.view { position: relative; background: var(--paper); border-bottom: 1.5px solid var(--ink); }
+.view::after { content: ""; position: absolute; inset: 0; pointer-events: none; box-shadow: inset 0 0 54px 10px rgba(25, 168, 143, .34), inset 0 0 20px 2px rgba(25, 168, 143, .28), inset 0 0 6px 0 rgba(25, 168, 143, .3); }
+.view > svg { display: block; width: 100%; height: auto; }
+.view text { fill: var(--ink); font-size: 10px; }
+.view .bar, .view .field, .view .plan { fill: var(--sheet); }
+.view .field, .view .plan, .view .me { stroke: var(--rule); }
+.view .logo, .view .btn { fill: var(--accent); }
+.view .brand, .view .title { font-size: 12.5px; font-weight: 800; }
+.view .nav { font-size: 10.5px; fill: var(--muted); }
+.view .nav.on { fill: var(--ink); font-weight: 650; }
+.view .me { fill: var(--sunk); }
+.view .me-t { font-size: 7.5px; font-weight: 700; text-anchor: middle; }
+.view .line, .view .chev { stroke: var(--rule); fill: none; }
+.view .chev { stroke: var(--muted); stroke-width: 1.3; }
+.view .cap { font-size: 7.5px; font-weight: 700; letter-spacing: 0.08em; fill: var(--muted); }
+.view .status { font-size: 10.5px; font-weight: 650; fill: var(--accent-text); text-anchor: end; }
+.view .btn-t { font-size: 10.5px; font-weight: 750; fill: var(--on-accent); text-anchor: middle; }
+.view .wall { fill: none; stroke: var(--brush-ink); stroke-width: 2; stroke-linejoin: round; }
+.view .room { font-size: 9px; fill: var(--muted); text-anchor: middle; }
+.view .desk { fill: var(--paper); stroke: var(--ink); stroke-width: 1.3; }
+.view .desk.off { fill: var(--sunk); stroke: var(--rule); }
+.view .desk.aim { fill: none; stroke: var(--on-accent); stroke-width: 1.6; }
+.view .num { font-weight: 650; text-anchor: middle; }
+.view .num.off { fill: var(--muted); }
+.view .num.aim { fill: var(--on-accent); font-weight: 800; }
+.view .pill { fill: rgba(255, 255, 255, .94); }
+.view .pill-t { font-size: 8.5px; font-weight: 650; fill: #0b3d36; }
+.result.still { border-top: 0; }
+.refuse { list-style: none; margin: 1.3rem 0 0; padding: 0; display: grid; border-top: 1.5px solid var(--ink); }
+.refuse li { display: grid; justify-items: start; gap: 0.2rem; padding-block: 0.85rem; border-bottom: 1px solid var(--rule); }
+.refuse code { font-size: 0.78rem; color: var(--accent-text); font-weight: 700; white-space: nowrap; }
+.refuse span code { font-size: 0.9em; color: inherit; font-weight: 600; }
+.skill-list { list-style: none; margin: 0; padding: 0.35rem 1.25rem 0.5rem; }
+.skill-list li { display: grid; gap: 0.15rem; padding-block: 0.72rem; border-bottom: 1px solid var(--rule); }
+.skill-list li:last-child { border-bottom: 0; }
+.skill-list code { font-size: 0.8rem; color: var(--accent-text); font-weight: 700; overflow-wrap: anywhere; }
+.skill-list span { font-size: 0.95rem; line-height: 1.45; }
+.sight h3 { font-size: 1.25rem; margin-bottom: 0.6rem; }
+.sight .say { color: var(--muted); }
+@media (min-width: 62rem) {
+  .sight { grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 3rem; align-items: start; }
+  .sight > :last-child { padding-top: 3.4rem; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .js .sight .cursor { transform: translate(-150px, 96px); opacity: 0; transition: transform 1.1s var(--ease) .55s, opacity .35s ease .55s; }
+  .js .sight .card.in .cursor { transform: none; opacity: 1; }
+}
+
 .chart { display: block; margin-top: 2rem; border-radius: 6px; }
 .chart:hover { background: none; }
 .chart img { display: block; width: 100%; height: auto; border-radius: 6px; border: 1.5px solid var(--ink); transition: transform .35s var(--spring); }
@@ -414,6 +470,8 @@ footer ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: w
   <a class="brand" href="./"><img src="logo.svg" alt="" width="32" height="32">FastQA</a>
   <nav aria-label="Main">
     <a href="#finds">What it finds</a>
+    <a href="#sight">Vision</a>
+    <a href="#skills">Skills</a>
     <a href="#benchmark">Benchmark</a>
     <a href="#install">Install</a>
     <a href="https://github.com/VnKk8/FastQA-MCP">GitHub</a>
@@ -427,7 +485,7 @@ footer ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: w
   <p class="lede rv" style="--d:1">FastQA is a QA layer for your AI agent's browser tests, built on Playwright. While your agent's steps run, it watches the network, the console and the page, and tells the agent what passed, what looks wrong and what is safe to check next.</p>
   <div class="get rv" style="--d:2">
     <h2>Add it to Claude Code</h2>
-    <pre class="cmd" data-copy="the Claude Code plugin command"><code>/plugin install fastqa <span class="nb">--marketplace</span> <span class="nb">VnKk8/FastQA-MCP</span></code></pre>
+    <pre class="cmd" data-copy="the Claude Code command"><code>claude mcp add fastqa <span class="nb">-- npx</span> -y <span class="nb">fastqa-mcp@latest</span></code></pre>
     <p>Needs Node.js 20+ and Chrome or Edge. <a href="#install">Other clients</a></p>
   </div>
 </div>
@@ -458,7 +516,7 @@ footer ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: w
 <span class="ln">+ status "Thank you for your order"</span>
 <span class="ln">QA: 1 new candidate finding (highest HIGH) · 2 requests observed · 1/1 assertion passed · session time 0s</span>
 <span class="ln sub" data-beat="3" data-wait="3">  <span class="bug">F-001 HIGH <b class="stamp">NET-5XX</b> POST /api/notifications returned 500 — A-2 click "Place order" (inferred) — E-10</span></span>
-<span class="ln sub" data-beat="4" data-wait="3">  → leads, not confirmed defects. F-001: the server failed POST /api/notifications; what it should have saved or sent may be missing (not verified); other calls of the same action succeeded (POST /api/orders 201): a partial success. Next: check the resulting state (the record, message or email it should create) without submitting it again</span></code></pre>
+<span class="ln sub" data-beat="4" data-wait="3">  → leads, not confirmed defects. F-001: the server failed POST /api/notifications; what it should have saved or sent may be missing (not verified); other calls of the same action were answered without an error (POST /api/orders 201): possibly a partial success (not verified). Next: check the resulting state (the record, message or email it should create) without submitting it again</span></code></pre>
         </div>
         <figcaption class="after">One call on FastQA's demo shop: click "Place order", then check the thank-you message. Real output.</figcaption>
       </figure>
@@ -517,6 +575,104 @@ footer ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: w
   </div>
 </section>
 
+<section class="part" id="sight">
+  <svg class="paint rule paint-in reveal" viewBox="0 0 1200 24" preserveAspectRatio="none" aria-hidden="true" focusable="false"><use href="#rule-g" transform="matrix(-1 0 0 1 1200 0)"/></svg>
+  <div class="wrap">
+    <div class="reveal">
+      <h2 class="rv">Vision, for what has <span class="hl"><svg class="paint swipe paint-in" viewBox="0 0 300 60" preserveAspectRatio="none" aria-hidden="true" focusable="false"><use href="#swipe-g"/></svg>no name</span></h2>
+      <p class="rv" style="--d:1">A desk on a drawn floor plan, a point on a chart, two controls that look the same: some things cannot be clicked by name. Your agent then asks for the screen as a picture and aims one step at a point of it. FastQA looks at what lies there before any input is sent, and watches the click like any other.</p>
+    </div>
+
+    <div class="sight">
+      <div class="card reveal">
+      <svg class="paint swash paint-in" viewBox="0 0 600 120" preserveAspectRatio="none" aria-hidden="true" focusable="false"><use href="#swipe-g" transform="scale(2)"/></svg>
+      <figure class="run">
+        <div class="bar-top"><span class="call">screenshot {visual: true} · act {point}</span></div>
+        <div class="view" role="img" aria-label="An illustration of a desk booking app: a header with a menu, a date and a floor choice at the side, and a floor plan with numbered desks, some taken. A soft green glow frames the screen, a label reads FastQA · Visual, and a cursor rests on desk 14, which is now selected.">
+          <svg viewBox="0 0 560 320" aria-hidden="true" focusable="false">
+            <defs><linearGradient id="cur-g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4fd6bd"/><stop offset="1" stop-color="#0f8e7a"/></linearGradient></defs>
+            <rect class="bar" x="0" y="0" width="560" height="38"/><rect class="logo" x="14" y="11" width="16" height="16" rx="4"/><text class="brand" x="38" y="24">Linden Desks</text>
+            <text class="nav on" x="170" y="23">Floor plan</text><use href="#rule-g" transform="translate(167 27) scale(.05 .24)"/><text class="nav" x="250" y="23">My bookings</text><text class="nav" x="340" y="23">Team</text>
+            <circle class="me" cx="536" cy="19" r="10"/><text class="me-t" x="536" y="22">AM</text><path class="line" d="M0 38H560M128 38V320"/>
+            <text class="cap" x="14" y="62">DATE</text><rect class="field" x="14" y="68" width="100" height="24" rx="4"/><text class="val" x="23" y="84">Thu 14 May</text>
+            <text class="cap" x="14" y="114">FLOOR</text><rect class="field" x="14" y="120" width="100" height="24" rx="4"/><text class="val" x="23" y="136">Floor 2</text><path class="chev" d="M97 130l4 4l4-4"/>
+            <rect class="desk" x="14" y="166" width="20" height="12" rx="2"/><text class="val" x="42" y="176">Free</text><rect class="desk off" x="14" y="188" width="20" height="12" rx="2"/><text class="val" x="42" y="198">Taken</text>
+            <text class="title" x="144" y="63">Floor 2 · East wing</text><text class="status" x="436" y="63">Desk 14 selected</text><rect class="btn" x="446" y="48" width="100" height="22" rx="5"/><text class="btn-t" x="496" y="63">Book desk</text>
+            <rect class="plan" x="144" y="76" width="402" height="230" rx="5"/><path class="wall" d="M156 88H534V294H156ZM156 160H246V88M444 294V226H534"/><text class="room" x="201" y="128">Meeting A</text><text class="room" x="489" y="264">Kitchen</text>
+            <use href="#swipe-g" transform="translate(407 91) scale(.235 .73)"/>
+            <g><rect class="desk" x="270" y="100" width="44" height="26" rx="3"/><text class="num" x="292" y="117">11</text><rect class="desk off" x="320" y="100" width="44" height="26" rx="3"/><text class="num off" x="342" y="117">12</text><rect class="desk" x="370" y="100" width="44" height="26" rx="3"/><text class="num" x="392" y="117">13</text><rect class="desk aim" x="420" y="100" width="44" height="26" rx="3"/><text class="num aim" x="442" y="117">14</text><rect class="desk off" x="270" y="132" width="44" height="26" rx="3"/><text class="num off" x="292" y="149">15</text><rect class="desk" x="320" y="132" width="44" height="26" rx="3"/><text class="num" x="342" y="149">16</text><rect class="desk off" x="370" y="132" width="44" height="26" rx="3"/><text class="num off" x="392" y="149">17</text><rect class="desk" x="420" y="132" width="44" height="26" rx="3"/><text class="num" x="442" y="149">18</text><rect class="desk" x="170" y="200" width="44" height="26" rx="3"/><text class="num" x="192" y="217">19</text><rect class="desk off" x="220" y="200" width="44" height="26" rx="3"/><text class="num off" x="242" y="217">20</text><rect class="desk" x="270" y="200" width="44" height="26" rx="3"/><text class="num" x="292" y="217">21</text><rect class="desk" x="320" y="200" width="44" height="26" rx="3"/><text class="num" x="342" y="217">22</text><rect class="desk off" x="170" y="232" width="44" height="26" rx="3"/><text class="num off" x="192" y="249">23</text><rect class="desk" x="220" y="232" width="44" height="26" rx="3"/><text class="num" x="242" y="249">24</text><rect class="desk" x="270" y="232" width="44" height="26" rx="3"/><text class="num" x="292" y="249">25</text><rect class="desk off" x="320" y="232" width="44" height="26" rx="3"/><text class="num off" x="342" y="249">26</text></g>
+            <rect class="pill" x="12" y="288" width="96" height="21" rx="10.5"/><path d="M6.6 0.4 L0.8 8 H4.6 L3.6 13.6 L10.2 5.4 H6 Z" fill="#19A88F" transform="translate(20 293) scale(.82)"/><text class="pill-t" x="33" y="302">FastQA · Visual</text>
+            <g transform="translate(450 115) scale(1.2)"><g class="cursor"><path d="M3 2.5 L3 19.2 Q3 20.3 3.9 19.6 L7.6 16.4 L10.3 22.6 Q10.7 23.5 11.6 23.1 L13.2 22.4 Q14.1 22 13.7 21.1 L11 15 L15.9 14.7 Q17.1 14.6 16.2 13.8 L4.3 2 Q3 0.9 3 2.5 Z" fill="url(#cur-g)" stroke="#fff" stroke-width="1.1" stroke-linejoin="round"/></g></g>
+          </svg>
+        </div>
+        <pre class="result still"><code><span class="ln dim">screenshot {visual: true}</span>
+<span class="ln">Visual frame V-f0bfef70 · 1280×800 px · x,y are pixels of this image, 0,0 at its top left</span>
+<span class="ln dim">act: click the point 1010,258 of it, then check the page</span>
+<span class="ln">PASSED 3/3 steps in 130ms</span>
+<span class="ln">✓ click [visual] "desk 14 on the floor plan" — <span class="hid">input sent to a canvas at 1010,258 of V-f0bfef70</span> · what it drew is not observed: the outcome is not established by this step · the frame is used: screenshot {visual: true} for the next point (26ms)</span>
+<span class="ln">✓ expect_text "Desk 14 selected" (2ms)</span>
+<span class="ln">✓ expect_enabled "Book desk" (6ms)</span>
+<span class="ln dim">act: a second point of the same picture</span>
+<span class="ln">✗ click [visual] "desk 19" — refused before input (stale_frame): V-f0bfef70 ended: it was used by an action (a frame is for one); screenshot {visual: true} gives a frame of the screen as it is now; nothing was sent</span></code></pre>
+        <figcaption class="after">A floor plan drawn on a canvas has no desk to name. The picture above is an illustration of the page; the result lines are real output.</figcaption>
+      </figure>
+      </div>
+      <div class="reveal">
+        <h3 class="rv">A point is refused, never moved</h3>
+        <p class="say rv" style="--d:1">A picture grows old. When the point no longer shows what the picture showed, nothing is sent, and the result says why.</p>
+        <ul class="refuse">
+          <li class="rv" style="--d:1"><span>The page changed there after the picture was taken</span><code>stale_frame</code></li>
+          <li class="rv" style="--d:2"><span>A password field, or a part you chose to cover</span><code>masked_target</code></li>
+          <li class="rv" style="--d:2"><span>A disabled control</span><code>disabled_target</code></li>
+          <li class="rv" style="--d:3"><span>A point outside the picture</span><code>out_of_bounds</code></li>
+          <li class="rv" style="--d:3"><span>Nothing certain lies at the point</span><code>target_uncertain</code></li>
+        </ul>
+      </div>
+    </div>
+    <p class="small">The click itself only says that input was sent: the checks after it prove the outcome. Tested with Claude Code (Sonnet 5.5 and Opus 5.5) and OpenCode 2.5.1, with its standard tool calls and its Code Mode. In a window you watch, a green glow and a cursor show where the agent acts; they are never in a screenshot.</p>
+  </div>
+</section>
+
+<section class="part" id="skills">
+  <svg class="paint rule paint-in reveal" viewBox="0 0 1200 24" preserveAspectRatio="none" aria-hidden="true" focusable="false"><use href="#rule-g"/></svg>
+  <div class="wrap">
+    <div class="reveal">
+      <h2 class="rv">Skills, served <span class="hl"><svg class="paint swipe paint-in" viewBox="0 0 300 60" preserveAspectRatio="none" aria-hidden="true" focusable="false"><use href="#swipe-g"/></svg>by the server</span></h2>
+      <p class="rv" style="--d:1">FastQA's MCP server serves eight short skills along with its eight tools, so there is nothing more to install. A host that supports MCP skills shows your agent their names and descriptions, and loads a skill's text only when the agent decides it helps. A simple test usually needs none.</p>
+    </div>
+
+    <div class="sight">
+      <div class="card reveal">
+      <svg class="paint swash paint-in" viewBox="0 0 600 120" preserveAspectRatio="none" aria-hidden="true" focusable="false"><use href="#swipe-g" transform="scale(2)"/></svg>
+      <figure class="run">
+        <div class="bar-top"><span class="call">fastqa-mcp · eight skills over MCP</span></div>
+        <ul class="skill-list">
+          <li class="rv" style="--d:0"><code>fastqa-adaptive-investigation</code><span>a prerequisite, test data or a reliable path is missing, or a failure is unexplained</span></li>
+          <li class="rv" style="--d:0"><code>fastqa-business-understanding</code><span>a business rule, relationship, lifecycle or calculation changes what to test or expect</span></li>
+          <li class="rv" style="--d:1"><code>fastqa-execution</code><span>browser work is repetitive or costly in round trips: batches, reads, scripts</span></li>
+          <li class="rv" style="--d:1"><code>fastqa-qa-intelligence</code><span>a finding, lead or late observation needs interpreting</span></li>
+          <li class="rv" style="--d:2"><code>fastqa-verification</code><span>the evidence does not yet prove the intended outcome</span></li>
+          <li class="rv" style="--d:2"><code>fastqa-parallelism</code><span>independent work could run in lanes or subagents</span></li>
+          <li class="rv" style="--d:3"><code>fastqa-interactive</code><span>work depends on a decision, a checkpoint or a resume</span></li>
+          <li class="rv" style="--d:3"><code>fastqa-reproducibility</code><span>a result needs handoff evidence, a flow or a replay</span></li>
+        </ul>
+        <figcaption class="after">Each skill, and when it helps. Their names and descriptions take about 2,500 characters of the agent's context; a skill's text, about 2,600, only when it is loaded.</figcaption>
+      </figure>
+      </div>
+      <div class="reveal">
+        <h3 class="rv">Advice, never permission</h3>
+        <p class="say rv" style="--d:1">A skill explains choices and trade-offs, not a fixed procedure, and it grants nothing: what you authorized, your host's approvals and FastQA's own safeguards stay as they are.</p>
+        <ul class="refuse">
+          <li class="rv" style="--d:1"><span>Claude Code 2.1.332 or later, in an interactive session: nothing to set up</span><code>/skills</code></li>
+          <li class="rv" style="--d:2"><span>OpenCode 2.5.1: one setting in <code>opencode.json</code></span><code>experimental.mcp_skills</code></li>
+          <li class="rv" style="--d:3"><span>Any other MCP client: the eight tools and the guide work as before</span></li>
+        </ul>
+      </div>
+    </div>
+    <p class="small"><a href="https://github.com/VnKk8/FastQA-MCP/blob/main/docs/REFERENCE.md#agent-skills-130">The skills, in the reference</a></p>
+  </div>
+</section>
+
 <section class="part" id="benchmark">
   <svg class="paint rule paint-in reveal" viewBox="0 0 1200 24" preserveAspectRatio="none" aria-hidden="true" focusable="false"><use href="#rule-g" transform="matrix(-1 0 0 1 1200 0)"/></svg>
   <div class="wrap">
@@ -561,17 +717,12 @@ footer ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: w
     <p class="rv" style="--d:1">FastQA runs on your computer, so it can test apps on localhost and staging sites. It needs Node.js 20+ and a browser: Chrome or Edge is enough, otherwise run <code>npx playwright install chromium</code> once.</p>
     <div class="ways">
       <div class="rv" style="--d:2">
-        <h3>Claude Code, as a plugin</h3>
-        <p>Adds the server and <code>/fastqa:qa</code>, a command that starts a QA session.</p>
-        <pre class="cmd" data-copy="the Claude Code plugin command"><code>/plugin install fastqa <span class="nb">--marketplace</span> <span class="nb">VnKk8/FastQA-MCP</span></code></pre>
-      </div>
-      <div class="rv" style="--d:3">
-        <h3>Claude Code, the server only</h3>
+        <h3>Claude Code</h3>
         <pre class="cmd" data-copy="the Claude Code server command"><code>claude mcp add fastqa <span class="nb">-- npx</span> -y <span class="nb">fastqa-mcp@latest</span></code></pre>
       </div>
-      <div class="rv" style="--d:4">
+      <div class="rv" style="--d:3">
         <h3>Claude Desktop, Cursor and other MCP clients</h3>
-        <p>Add this entry to the client's MCP settings: <code>claude_desktop_config.json</code> for Claude Desktop, <code>.cursor/mcp.json</code> for Cursor.</p>
+        <p>Add this entry to the client's MCP settings: <code>claude_desktop_config.json</code> for Claude Desktop, <code>.cursor/mcp.json</code> for Cursor. OpenCode has a layout of its own, <a href="https://github.com/VnKk8/FastQA-MCP/blob/main/docs/REFERENCE.md#opencode-opencodejson">shown in the reference</a>.</p>
         <pre class="cmd" data-copy="the MCP settings entry"><code>{
   "mcpServers": {
     "fastqa": {
@@ -600,7 +751,7 @@ footer ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: w
 </main>
 
 <footer>
-  <svg class="paint rule paint-in reveal" viewBox="0 0 1200 24" preserveAspectRatio="none" aria-hidden="true" focusable="false"><use href="#rule-g" transform="matrix(-1 0 0 1 1200 0)"/></svg>
+  <svg class="paint rule paint-in reveal" viewBox="0 0 1200 24" preserveAspectRatio="none" aria-hidden="true" focusable="false"><use href="#rule-g"/></svg>
   <div class="wrap">
     <p>FastQA is made by Ivan Velkov Velev, an independent developer, and is open source under the MIT license. This page sets no cookies and loads nothing from other sites; its one short script, written into the page, plays the animations and copies a command when you ask.</p>
     <ul>
