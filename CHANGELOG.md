@@ -2,6 +2,55 @@
 
 All notable changes to `fastqa-mcp`. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.4.4 (2026-12-20)
+
+A qualification release: no new capability. Still eight tools, eight skills and six runtime dependencies, and no new setting; the tool list an agent receives is byte for byte the one of 1.4.3. The risks that 1.4.3 named as open were each reproduced first, with a test that fails on 1.4.3, and then fixed or decided; an independent review of the change found more, and those are fixed too. The rest is evidence: the released package checked against its tag, a sustained run with faults, and bounded models of the two lifecycles.
+
+### Fixed
+
+**By a point of a screenshot**
+
+- **A page that answers the pointer itself.** Every check of a point was made before the first event, and the first event is the move. A row that shows its actions under a pointer put `Delete` where the image showed a date, and the click went to it while the result named a `<span>`. Now, with the pointer resting at the point and before any button goes down, the page is looked at once more: the very same element must lie there, named as it was and holding what it held. A mark that a link shows inside itself, a button renamed or redrawn as the pointer comes, a part brought under the pointer over the empty page: nothing is pressed, the result says that the pointer moved (`input_may_have_run`), and a new frame, taken with the pointer in place, shows the page as it is and is acted on. A change of look by a style rule is no change.
+- **The second click of a double click** went to whatever the first click left at the point: another button put there, the same one renamed to ask "Sure?", a new document. It is now sent only to the same element, named as it was; else the result says that one click reached the page and the second was not sent.
+- **An animation or a transition that ended.** One that was there when the image was taken and has ended or was stopped since can change which of two things is on top, with no node, attribute, rule or new animation to see. Such a point is refused, as it is for the other changes of that kind.
+- **A release of the button that the browser had not answered** could be sent a second time by the next call. It is the release of that press: the next call waits for it, no second one is sent, and while it stays unanswered the page takes no input until it is opened again.
+- A drag whose release was never answered said "before it failed (undefined)".
+
+**By name**
+
+- **Input that may have arrived is said so for every kind of step.** 1.4.3 said it for a click. A fill, typing, a key press, a selection, an upload, a tick, a hover, a swipe or a scroll whose time ran out in a handler that holds the page, or whose window closed while it was sent, failed as a bare `Timeout … exceeded` although the page had received it. The line now says that it may have reached the page and is not sent again, unless the browser's own log shows that it was refused before anything left. Nothing is inferred from a log line that is missing.
+- **A key "pressed" on a disabled field** went to the page instead and the step passed. It fails before the key is sent.
+- **A swipe on a control that something covers** went to the cover and passed. What lies at its start point is asked first, and a cover refuses it with nothing sent.
+- A tick whose window closed said that the page had loaded another document.
+
+**Evidence and image work**
+
+- **Repeated findings.** `evidence {batch}` found a finding only in the batch of its first occurrence; it now matches any occurrence that is still kept. "and 5 more actions" could undercount: it reads "at least" when older ones were dropped. `late` stood next to an action it was not measured from.
+- **Work left behind by a cancelled call** in the page kept for image work had no bound while other work kept that page in use, and a page that could not be made held its caller for ever. Both are bounded (15 s of work, at most four pieces under way, 30 s to make the page), and a page that appears late is closed, never kept.
+
+### What it costs
+
+- **A page that answers the pointer costs one more frame** for a click by a point there: the first is refused with nothing pressed. On twelve public pages, 144 of 144 links, buttons and fields passed the new look with the pointer on them.
+- **A double click by a point is stopped half-way** where its first click renames or replaces what it is on (a button that asks "Sure?", an editor that opens on the first click). By name it works as before.
+- A point where two things lie is refused on a page with more than 2,000 animations.
+- **Speed against 1.4.3** (paired, 120 rounds, this machine): steps by name are within +0.4 % at p95, a click by a point with its check is unchanged at one lane, and a frame costs the same also with 2,000 running animations. With eight lanes at once, half of them clicking by a point, a round is 1 % slower at the median and 3.5 to 6 % at p95 (two runs): the look under the pointer is two more questions to the browser for each point. Cold start is unchanged.
+
+### Verified
+
+- **Every fix has a test that fails on 1.4.3.** `bench/uncertain-input.mjs` (a receipt of every event the page got, against what the step said): 45 of 430 checks fail on 1.4.3, all 433 pass. `bench/visual-residual.mjs`: its checks of the pointer, of the double click, of an ended animation and of the release fail on 1.4.3. `bench/evidence-contracts.mjs`: 11 of 106 fail on 1.4.3. `bench/image-work.mjs`: 4 of 13.
+- **An independent review of the change**, by a reviewer that had not written it, reproduced five ways a press still reached something the image did not show (three through the new look under the pointer, as first built). All five are fixed, each with a test that failed first.
+- **The released 1.4.3 package against its tag:** the npm tarball's checksums, its 82 files against the tag's, the built files against a build of the tag, and the tool list. Installed clean, it was run through every browser suite on MCP SDK 2.6.0.
+- **Bounded models** (`verification/`): the lifecycle of a point has two more rules (no second release while one is on its way; a look before the first press), and the page kept for image work has a model of its own. Every defect injected into either is found.
+
+### Known limits
+
+- Not seen by the look under the pointer: what a page shows there only after a while (a timer), what a canvas draws there, what no image shows (where a link leads), and what a page puts at the end of a drag while it is under way.
+- `scroll` by name over a covered control passes although the cover took the wheel. A key press without a target, a swipe and a wheel turn have no time limit of their own, and `act` returns only when a page that holds its handler lets go.
+- A fill or a selection whose time runs out inside the browser's own check of the field can read "may have reached the page" although nothing left: the browser's log is the same in both cases.
+- A helper browser for image work whose start never ends holds its callers for 30 seconds each.
+- A clean install resolves the MCP SDK to its newest 2.x (2.6.0 at the time of writing), while the repository's tests run the locked 2.5.0. The published 1.4.3 was run through every browser suite on 2.6.0 with no failure from it.
+- The models in `verification/` are bounded and of the design, not of the TypeScript: the lifecycle model proves that a look happens before the first press, not that the look is right. That is tested with a real browser.
+
 ## 1.4.3 (2026-12-20)
 
 Still eight tools, eight skills and six runtime dependencies, and no new setting; the tool list an agent receives is byte for byte the one of 1.4.2. Three things: the risks that 1.4.2 named as open in visual targeting are closed or decided, each with a test that fails on 1.4.2; a result says only what was observed (four evidence contracts, written down and tested); and aiming by a screenshot is now verified in OpenCode as well as in Claude Code. An independent review of the finished change found one more way to a wrong click and one misleading fold of repeated text; both are fixed here, each with a test that failed first.

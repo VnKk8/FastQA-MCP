@@ -22,6 +22,8 @@
 
 ---
 
+> **New in 1.4.4.** No new capability: a qualification release. A step by name whose input may have reached the page says so for every kind of input (a fill, a key, a selection, not only a click), a click by a point is not pressed where the page put something else under the pointer as it came, and the second click of a double click goes only to what the first one left unchanged. See the [changelog](CHANGELOG.md).
+>
 > **New in 1.4.3.** A result says only what was observed ("you sent", not "you saved"; a click that timed out while it was being sent says it may have run), a repeated label reads next to its own row, and aiming by a screenshot is verified in OpenCode (standard tool calls and Code Mode) as well as in Claude Code. See the [changelog](CHANGELOG.md).
 >
 > **New in 1.4.0.** Still eight tools. **Visual targeting**: when a name cannot say what is meant (a node on a canvas, look-alike controls), `screenshot {visual: true}` returns the screen as a frame and one `act` step aims at a pixel of it (`point`, and the new `drag` step); the action is observed like any click and the checks after it are ordinary steps · every stale, covered, disabled or out-of-bounds point is refused before any input · never part of a replayed flow · numbered windows and the `window` step for applications that open another window · `RAW-DOCUMENT`: a click or a form that ends on raw JSON is said and becomes a lead. See the [changelog](CHANGELOG.md).
