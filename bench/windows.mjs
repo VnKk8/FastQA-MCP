@@ -83,7 +83,12 @@ lacks('…one window is left', out, 'windows:');
 
 // ---------------------------------------------------------------- pickers
 out = await s.call('act', { steps: [{ do: 'click', target: 'Pick customer' }, { do: 'click', target: 'Acme' }, { do: 'expect_text', value: 'Customer: Acme' }] });
-has('a picker that answers and closes: the batch goes on in the first window', out, 'PASSED 3/3', 'window 5 /picker', '↳ the window closed: window 1 /app is acted on again', '✓ expect_text "Customer: Acme"');
+// (the window can close before the browser answered the last event of the click: about one run in forty on a loaded
+// machine. The step then says so and the rest is run by resume; bench/windows-race.mjs makes that moment certain.)
+if (/the window closed while the click was being sent/.test(out)) {
+  const rest = await s.call('act', { resume: /resume: "(B-\d+)"/.exec(out)?.[1] });
+  has('a picker that closes while its click is sent: the step says so, and the rest runs in the first window', `${out}\n${rest}`, 'window 5 /picker', 'may have reached', '✓ expect_text "Customer: Acme"');
+} else has('a picker that answers and closes: the batch goes on in the first window', out, 'PASSED 3/3', 'window 5 /picker', '↳ the window closed: window 1 /app is acted on again', '✓ expect_text "Customer: Acme"');
 out = await s.call('act', { steps: [{ do: 'click', target: 'Pick project' }, { do: 'click', target: 'Alpha' }, { do: 'expect_text', value: 'picked' }, { do: 'window', target: '1' }, { do: 'expect_text', value: 'Project: Alpha' }, { do: 'window', target: 'Pick a project', value: 'close' }] });
 has('a picker that stays open: the window step goes back, then closes it', out, 'PASSED 6/6', 'window 6 /keeper', '✓ window "1" — window 1 /app is acted on now (2 open)', '✓ expect_text "Project: Alpha"', '✓ window "Pick a project" "close" — closed window 6 /keeper; window 1 /app is acted on');
 out = await s.call('evidence', {});

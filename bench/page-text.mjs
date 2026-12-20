@@ -268,8 +268,9 @@ await s.close();
     /\n↳ text on this page: [^\n]*"Desk organiser"[^\n]*"£18\.75"[^\n]*"Desk lamp"[^\n]*"£24\.99"/);
 
   out = await o.call('act', { steps: [{ do: 'goto', value: `${vb}/goods?sort=price` }], snapshot: 'none' });
+  // (a category some cards share stands in each of its cards, handback-truth.mjs: fewer cards fit in the 24 texts)
   has('cards: a long view says its first cards whole, title and lines', out,
-    /\n↳ text on this page: [^\n]*"Luggage tag"[^\n]*"£3\.25"[^\n]*"Notebook A5"[^\n]*"£4\.50"[^\n]*"Travel adapter"[^\n]*"£15\.00"[^\n]*"Desk organiser"[^\n]*"£18\.75"/);
+    /\n↳ text on this page: [^\n]*"Luggage tag"[^\n]*"£3\.25"[^\n]*"Notebook A5"[^\n]*"£4\.50"[^\n]*"Travel adapter"[^\n]*"Travel"[^\n]*"£15\.00"/);
   check('cards: …24 texts on another view of a page, so that the titles do not push out what was said before them', parts(out) === 24, `${parts(out)} texts: ${textOf(out)}`);
   has('cards: …and the rest is counted, never left out in silence', out, /\(\+\d+ more: snapshot \{mode:"full"\} lists all\)/);
   check('cards: …within the bound of 1000 characters that a new page had', textOf(out).length < 1100, String(textOf(out).length));

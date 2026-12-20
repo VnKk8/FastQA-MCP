@@ -40,7 +40,7 @@ let out = await click('Add item');
 has('a count that changed is said although an alert of the listing carries the same words', out, '+ alert "Item added to the list"', '↳ text now on the page: "Item added to the list" (×3, was ×1)');
 
 out = await s.call('open', { url: `${base}/move`, fresh: true });
-has('control: the first listing says how often a row stands', out, '"Dee Vane lent a level" (×2)');
+has('control: the first listing gives a row where it stands, each time', out, '"Dee Vane lent a level" · "Eli Marsh lent a rasp" · "Dee Vane lent a level"');
 out = await click('Sort by name');
 has('rows that change places among equal rows are given in their new order', out, '↳ text in another order now: "Dee Vane lent a level" · "Eli Marsh lent a rasp"');
 lacks('…and no count is said to have changed', out, 'was ×');

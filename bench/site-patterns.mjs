@@ -725,7 +725,7 @@ let out; let r;
   out = await act([{ do: 'fill', target: 'From', value: 'Leeds' }, { do: 'expect_text', value: 'from Leeds' }]);
   has('several: …and so does a fill', out, /^PASSED 2\/2/, /✓ fill "From" "Leeds" \(the first of 2 matches, enabled; e\d+ is disabled\)/);
   out = await act([{ do: 'click', target: 'Home' }, { do: 'expect_text', value: 'home top' }]);
-  has('several: a click on the first of two links of one name says so', out, /^PASSED 2\/2/, /✓ click "Home" \(the first of 2 matches\)/);
+  has('several: a click on the first of two links of one name says so', out, /^PASSED 2\/2/, /✓ click "Home" \(the first of 2 matches; the other: e\d+\)/);
   out = await act([{ do: 'click', target: 'Save' }, { do: 'expect_visible', target: 'css=#a' }]);
   has('several: a target that is there once says nothing', out, /^PASSED 2\/2/);
   lacks('several: …of matches', out, 'matches');

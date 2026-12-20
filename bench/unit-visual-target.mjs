@@ -113,7 +113,7 @@ test('drag is an action like a click: correlated, probed, and it ends a frame', 
 test('the run view: a step aimed by a point is told as that, and its words are not shown as a name of the page', () => {
   const v = humanResult([
     'PASSED 2/2 steps in 120ms',
-    '✓ click [visual] "Alpha node" — input sent to a canvas at 137,142 of V-0123abcd · what it drew is not observed: the outcome is not established by this step (2ms)',
+    '✓ click [visual] "Alpha node" — input sent to a canvas at 137,142 of V-0123abcd · what it drew is not observed: the outcome is not established by this step · the frame is used: screenshot {visual: true} for the next point (2ms)',
     '✓ expect_text "Selected: Alpha" (3ms)',
     'QA: clean · 0 requests observed · 1/1 assertion passed · session time 4s',
   ].join('\n'), new Map());

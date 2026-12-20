@@ -79,3 +79,19 @@ What 1.4.1 did:
 - **C09c (T4, defence in depth)** `sendInput` itself does not refuse a page `mayBeHeld`; only its caller
   (`runner.ts`, `releaseHeld` before each non-read step) keeps such a page from input. Not reachable through the runner
   as it stands.
+
+## 1.4.3: a wait that ends is not an event taken back
+
+The wait for an answer can end for any event of an action (a move, a press, a release), not only for a release. The
+event itself may still reach the page, in the order it was sent, so:
+
+- T6 holds for every event: one that may have run is never sent again.
+- **T10** — while the release of a press is still on its way (its wait ended without an answer), no second release is
+  sent for it. The same release is waited for once more, bounded; unanswered, the page is quarantined with the button
+  it is, and the late answer confirms the release (T8, S1, S2 as before). A release that *failed* (was refused by the
+  browser) is different: it did not happen, and one more is sent, as before.
+
+The model's `timeout` event is enabled for every pending event; the self-test injects
+`second-release-while-first-on-its-way` and finds it by T10. The production counterpart is
+`bench/unit-verified-core.mjs` (C07, a release that never answers) and, with a real browser and a page that holds
+its answer, `bench/visual-residual.mjs` (R60).
