@@ -184,17 +184,21 @@ export function queryEvidence(obs: Observer, q: EvidenceQuery): string {
     }
     case 'findings': {
       const status = q.status ?? (q.finding ? 'all' : 'candidate');
-      // batch and action match any occurrence the finding keeps (not only its first one); an action of another batch
-      // than the one asked for has no occurrence in it
-      const actionBatch = q.batch && q.action ? obs.actions.get(q.action)?.batchId : undefined;
+      // batch and action match any occurrence the finding keeps (not only its first one). Asked together they are one
+      // occurrence's: the finding keeps which action met which batch, so the answer does not depend on the session still
+      // holding the action (it keeps its last thousand)
+      const both = !!q.batch && !!q.action;
+      const after = (a: Pick<Finding['association'], 'actionId' | 'candidateActionIds'>) => a.actionId === q.action || !!a.candidateActionIds?.includes(q.action!);
+      const together = (f: Finding) => (f.batchId === q.batch && after(f.association)) || retainedOf(f).pairs.some((p) => p.batch === q.batch && p.ids.includes(q.action!));
       const inBatch = (f: Finding) => !q.batch || f.batchId === q.batch || retainedOf(f).batches.includes(q.batch);
       const afterAction = (f: Finding) => !q.action || cameAfter(f, q.action);
       const base = eng.findings.filter((f) =>
-        (status === 'all' || f.status === status) && (!q.finding || f.id === q.finding) && (!actionBatch || actionBatch === q.batch) &&
+        (status === 'all' || f.status === status) && (!q.finding || f.id === q.finding) &&
         (!q.path || !!f.endpoint?.route.includes(q.path) || !!f.endpoint?.path?.includes(q.path) || (!!f.endpoint && pathMatches(f.endpoint.route, q.path))));
-      const list = base.filter((f) => inBatch(f) && afterAction(f)).sort(byImportance);
+      const list = base.filter((f) => (both ? together(f) : inBatch(f) && afterAction(f))).sort(byImportance);
       // only a sample of a finding's actions and batches is kept: one it no longer holds may be the one asked for
-      const unsure = base.filter((f) => !list.includes(f) && (afterAction(f) || retainedOf(f).actionsCut) && (inBatch(f) || retainedOf(f).batchesCut));
+      // (asked together: only when a pair was dropped; a finding that holds all its occurrences whole has none to miss)
+      const unsure = base.filter((f) => !list.includes(f) && (!both || retainedOf(f).pairsCut) && (afterAction(f) || retainedOf(f).actionsCut) && (inBatch(f) || retainedOf(f).batchesCut));
       const sampled = unsure.length
         ? `${unsure.slice(0, 3).map((f) => `${f.id} (×${f.occurrences})`).join(', ')}${unsure.length > 3 ? ` and ${unsure.length - 3} more` : ''} ${unsure.length === 1 ? 'keeps' : 'keep'} only the actions and batches of ${unsure.length === 1 ? 'its' : 'their'} latest occurrences: an occurrence ${[q.action ? `after ${q.action}` : '', q.batch ? `in ${q.batch}` : ''].filter(Boolean).join(' ')} may be missing from this list`
         : '';

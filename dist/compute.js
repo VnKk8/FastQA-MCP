@@ -12,14 +12,36 @@ export function releaseCompute(ctx) {
 }
 const IDLE_MS = 15_000;
 function start() {
-    const h = { starting: launch(true, true), users: 0 };
-    h.starting.then(b => b.once('disconnected', () => {
-        if (helper === h)
-            helper = undefined;
-        clearTimeout(h.idle);
-    }), () => { if (helper === h)
+    const h = { starting: launch(true, true), users: 0, since: Date.now() };
+    h.starting.then(b => {
+        h.settled = true;
+        b.once('disconnected', () => {
+            if (helper === h)
+                helper = undefined;
+            clearTimeout(h.idle);
+        });
+    }, () => { h.settled = true; if (helper === h)
         helper = undefined; });
     return h;
+}
+/**
+ * How many starts of the helper browser that were given up may still be pending at once. A start that never settles
+ * would otherwise be inherited by every later call, each refused after its bound, for as long as the start is pending
+ * (Playwright's own launch timeout ends it, after minutes). One that has not settled after the time the kept page may
+ * take to be made is given up: the next call starts another, and the one given up is closed if it arrives after all.
+ * Past this many pending, the start in use is kept and each call fails within its bound until one of them settles, so
+ * starts are never repeated without a cap.
+ */
+const GIVEN_UP_MAX = 2;
+let givenUp = 0;
+function giveUpStart(ms) {
+    const h = helper;
+    if (!h || h.settled || Date.now() - h.since < ms || givenUp >= GIVEN_UP_MAX)
+        return;
+    helper = undefined;
+    clearTimeout(h.idle);
+    givenUp++;
+    void h.starting.then(b => closeBrowser(b, { maxMs: 3000 }), () => { }).finally(() => { givenUp--; });
 }
 export async function stopCompute(maxMs) {
     const h = helper;
@@ -76,6 +98,18 @@ const IMAGE_WORK_MS = 15_000;
  */
 const LEFT_MAX = 4;
 /**
+ * How many pieces of work left behind by cancelled calls may still be under way on all pages made for image work
+ * together: LEFT_MAX bounds one page, and a page retired while another caller still waits on it stays open, with what
+ * was left in it, until that caller is let go. Several such pages, one for each waiting caller, could together hold
+ * many times LEFT_MAX. One more than this and the oldest page that holds such work is closed at once, even while a
+ * caller still uses it: that caller gets an error, never another's result, and the work in the page ends with it. A page
+ * that is being closed no longer counts: its close ends what was left in it.
+ */
+const LEFT_ALL_MAX = 2 * LEFT_MAX;
+let leftAll = 0;
+/** the open pages that hold work left behind (counted in held), in the order such work was first left in them */
+const holding = new Set();
+/**
  * The kept page, made within makeMs or given up: a browser, a context or a page that is never made does not hold the
  * callers waiting for it, nor the work after them. One made after it was given up is closed, never kept.
  */
@@ -105,8 +139,11 @@ function keep(app, makeMs) {
         }
     })();
     return new Promise((ok, no) => {
+        // (no context yet: the helper browser may be what never came, and its start is given up as above)
         const timer = setTimeout(() => { late = true; if (ctx)
-            drop(ctx); no(new Error(`no page for image work: it was not made in ${makeMs} ms`)); }, makeMs);
+            drop(ctx);
+        else if (!knownHeadless(app))
+            giveUpStart(makeMs); no(new Error(`no page for image work: it was not made in ${makeMs} ms`)); }, makeMs);
         timer.unref?.();
         making.then((k) => { clearTimeout(timer); ok(k); }, (e) => { clearTimeout(timer); no(e); });
     });
@@ -119,6 +156,10 @@ async function letGo(app, k, mine) {
     if (k.gone)
         return;
     k.gone = true;
+    // what was left in it ends with its close, and no longer counts against LEFT_ALL_MAX
+    leftAll -= k.held ?? 0;
+    k.held = 0;
+    holding.delete(k);
     await within(k.ctx.close().catch(() => { }), 3000);
     releaseCompute(k.ctx);
 }
@@ -174,6 +215,8 @@ export async function withImagePage(app, signal, work, bound = IMAGE_WORK_MS) {
         }
         clearTimeout(k.idle);
         k.users++;
+        k.stop ??= () => { k.dead = true; if (kept.get(app) === mine)
+            kept.delete(app); void letGo(app, k, mine); };
         let onAbort;
         try {
             signal?.throwIfAborted();
@@ -185,6 +228,7 @@ export async function withImagePage(app, signal, work, bound = IMAGE_WORK_MS) {
             return await new Promise((ok, no) => {
                 let ended = false;
                 let left = false;
+                let counted = false;
                 const retire = () => {
                     k.dead = true;
                     if (kept.get(app) === mine)
@@ -199,8 +243,19 @@ export async function withImagePage(app, signal, work, bound = IMAGE_WORK_MS) {
                         retire();
                 }, bound);
                 timer.unref?.();
-                const end = () => { ended = true; clearTimeout(timer); if (left)
-                    k.left--; };
+                const end = () => {
+                    ended = true;
+                    clearTimeout(timer);
+                    if (left)
+                        k.left--;
+                    // (a page being closed has already counted what was left in it as ended)
+                    if (counted && k.held) {
+                        k.held--;
+                        leftAll--;
+                        if (!k.held)
+                            holding.delete(k);
+                    }
+                };
                 if (signal) {
                     onAbort = () => {
                         if (ended)
@@ -209,6 +264,18 @@ export async function withImagePage(app, signal, work, bound = IMAGE_WORK_MS) {
                         no(signal.reason instanceof Error ? signal.reason : new Error('cancelled'));
                         if (++k.left > LEFT_MAX)
                             k.dead = true;
+                        if (!k.gone) {
+                            counted = true;
+                            k.held = (k.held ?? 0) + 1;
+                            leftAll++;
+                            holding.add(k);
+                        }
+                        if (leftAll > LEFT_ALL_MAX)
+                            for (const o of holding)
+                                if (!o.gone) {
+                                    o.stop?.();
+                                    break;
+                                }
                     };
                     signal.addEventListener('abort', onAbort, { once: true });
                 }

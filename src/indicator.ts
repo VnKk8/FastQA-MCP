@@ -1,6 +1,6 @@
 // The headed indicator: what a person who watches the browser window is shown of visual targeting. While the agent
 // aims by sight, a soft teal glow around the page and a small "FastQA · Visual" label; where an action aimed by a
-// point landed, a cursor with a halo, which stays there and glides to the place of the next one. A session that asks for no frame, a headless browser and an attached one do
+// point landed, a painted cursor in an open brush ring, which stays there and glides to the place of the next one. A session that asks for no frame, a headless browser and an attached one do
 // none of this work.
 //
 // The glow is steady for the whole stretch of visual work: from the first frame until a call ends that neither holds
@@ -78,11 +78,8 @@ export function layerInPage(o: { ttl: number; mark: string; at?: { x: number; y:
       background: rgba(255,255,255,.94); border-radius: 13px; box-shadow: 0 0 0 1px rgba(25,168,143,.28), 0 2px 10px rgba(0,60,52,.16); ${life(quick ? 0 : 160)} }
     .tag svg { flex: none }
     .at { position: fixed; left: 0; top: 0; width: 0; height: 0; ${life(o.pop ? 140 : 0)} }
-    .halo { position: absolute; left: -19px; top: -19px; width: 38px; height: 38px; border-radius: 50%;
-      background: radial-gradient(circle, rgba(25,168,143,.30) 0, rgba(25,168,143,.20) 34%, rgba(25,168,143,.07) 58%, rgba(25,168,143,0) 72%) }
-    .ring { position: absolute; left: -11px; top: -11px; width: 22px; height: 22px; border-radius: 50%;
-      border: 1px solid rgba(25,168,143,.55); box-shadow: 0 0 0 .75px rgba(255,255,255,.55), inset 0 0 0 .75px rgba(255,255,255,.35) }
-    .arrow { position: absolute; left: -2.2px; top: -1.8px; overflow: visible; filter: drop-shadow(0 1.5px 2.5px rgba(0,50,44,.35)) }
+    .ring { position: absolute; left: -16px; top: -16px; overflow: visible; transform-origin: 16px 16px }
+    .arrow { position: absolute; left: -2px; top: -2px; overflow: visible }
     @keyframes in { from { opacity: 0 } to { opacity: 1 } }
     @keyframes out { to { opacity: 0 } }
     @media (prefers-reduced-motion: reduce) { .glow, .tag, .at { animation: none } }
@@ -107,7 +104,15 @@ export function layerInPage(o: { ttl: number; mark: string; at?: { x: number; y:
   if (o.at) {
     const T = (p: { x: number; y: number }) => `translate(${p.x}px, ${p.y}px)`;
     const at = box('at'); at.style.transform = T(o.at);
-    box('halo', at); const ring = box('ring', at);
+    // painted, as a brush would: an open ring around the point and an arrow whose tip is the point. Each lies on a
+    // white copy of itself that is a little wider, so that it reads on a light page, a dark one and a teal one
+    const RING = 'M-9.6 -3.6L-9.2 -4.5L-9 -5.5L-8.4 -6.3L-8.1 -7.1L-7.4 -7.8L-6.7 -8.5L-5.9 -8.9L-5 -9.5L-4.1 -9.5L-3.1 -10L-2.2 -9.9L-1.2 -10.1L-0.2 -9.8L0.8 -9.9L1.7 -9.7L2.6 -9.6L3.6 -9.5L4.6 -9.2L5.4 -8.7L6.3 -8.3L7.3 -7.8L8 -7.3L8.6 -6.6L9.3 -5.8L10 -5L10.5 -4L10.7 -3.1L10.5 -2.1L10.9 -1.1L10.9 -0.1L10.7 0.9L10.2 1.8L9.8 2.8L9.5 3.7L9.1 4.5L8.5 5.4L8 6.2L7.5 7.2L6.8 8L6.4 8.7L5.7 9.4L4.7 9.8L3.8 10.4L2.9 10.9L2 11.3L0.9 11.1L-0.1 11.1L-1.1 11.4L-2.1 10.9L-3 10.5L-4 10.3L-4.8 9.6L-5.7 9.1L-6.6 8.4L-7.1 7.8L-7.8 7L-8.6 6.1L-9.1 5.3L-9.7 4.5L-10.4 3.7L-12.6 0.4L-10.5 4.3L-11.8 2.5L-10.9 4.5L-11.3 4.2L-10.6 5.1L-10 6L-9.5 6.9L-8.6 7.7L-7.8 8.3L-7.1 9.2L-6.5 10L-5.5 10.4L-4.5 11.2L-3.6 11.8L-2.4 12L-1.3 12.4L-0.2 12.6L1 12.6L2.2 12.4L3.3 12.1L4.5 11.6L5.6 11.1L6.4 10.4L7.2 9.7L8.2 9L8.8 7.9L9.5 7L10.1 6.3L10.7 5.3L11.1 4.4L11.3 3.4L12 2.4L12.1 1.2L12.5 0.1L12.6 -1.1L12.6 -2.3L12.4 -3.5L12 -4.6L11.4 -5.8L11 -6.8L10.1 -7.7L9.4 -8.6L8.4 -9.4L7.3 -10L6.2 -10.6L5.2 -11.1L4.2 -11.3L3.2 -11.8L2.1 -11.7L1.1 -12L0 -12.4L-1.2 -12.3L-2.3 -12.4L-3.5 -12.1L-4.7 -11.9L-5.8 -11.6L-7.1 -11L-8 -10.3L-9.2 -9.7L-10.1 -8.7L-10.7 -7.7L-11.4 -6.5L-11.7 -5.3L-12.1 -4.3Z';
+    const ARROW = 'M0 0L0 1.4L0.1 2.2L0.2 3.5L-0.3 4.6L-0.2 5.2L0.3 6.2L-0.1 7.3L-0.3 8.7L0.3 9.9L0.1 10.5L0.1 11.8L-0.2 13.2L-0.3 14.2L-0.2 14.8L0.1 16.3L1.1 15.6L1.9 14.8L2.3 13.8L3.3 13.2L4.3 12.2L5 13.3L5.5 14.5L5.6 15.5L6.3 16.5L6.6 17.8L7.3 18.5L8.6 18.1L9.6 17.5L9.1 16.2L8.8 15.5L8.3 14.3L7.8 13.2L7.6 12.2L6.7 11.6L8.1 11.5L9.4 11.2L10.2 11.3L11.3 11.5L12.2 11.2L11.6 10.3L10.6 10L10 9.1L9 8.4L8.1 7.5L7.6 6.7L6.6 5.8L6 5.4L4.9 4.4L4.3 3.7L3.1 3L2.6 2.2L1.3 1.5L0.6 1.1Z';
+    const painted = (s: Element, d: string, edge: string) => {
+      part(s, 'path', { d, fill: '#fff', stroke: '#fff', 'stroke-width': edge, 'stroke-linejoin': 'round', opacity: '.92' });
+      part(s, 'path', { d, fill: '#19A88F' });
+    };
+    const ring = svg(32, 32); ring.setAttribute('class', 'ring'); ring.setAttribute('viewBox', '-16 -16 32 32'); painted(ring, RING, '1.2'); at.appendChild(ring);
     // the cursor comes from where it was (through the start of a drag), and the ring pulses once when it has arrived
     const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
     const dur = o.prev ? o.dur ?? 300 : 0, past = o.elapsed ?? 0, pulse = o.pulse ?? 0;
@@ -120,14 +125,8 @@ export function layerInPage(o: { ttl: number; mark: string; at?: { x: number; y:
       const beat = ring.animate([{ transform: 'scale(1)', opacity: 1 }, { transform: 'scale(1.75)', opacity: 0.3 }, { transform: 'scale(1)', opacity: 1 }], { duration: pulse, delay: dur, easing: 'ease-out' });
       if (past) beat.currentTime = past;
     }
-    // drawn on 22×26 and shown at 16×19: a pointer the size of the system's, not larger
-    const a = svg(22, 26); a.setAttribute('class', 'arrow'); a.setAttribute('width', '16'); a.setAttribute('height', '18.9');
-    const lg = part(part(a, 'defs', {}), 'linearGradient', { id: 'f', x1: '0', y1: '0', x2: '0.9', y2: '1' });
-    part(lg, 'stop', { offset: '0', 'stop-color': '#22BFA3' }); part(lg, 'stop', { offset: '1', 'stop-color': '#00796D' });
-    // the tip of the arrow (3,2.5 of the drawing, 2.2,1.8 as shown) is the point the input went to
-    part(a, 'path', { d: 'M3 2.5 L3 19.2 Q3 20.3 3.9 19.6 L7.6 16.4 L10.3 22.6 Q10.7 23.5 11.6 23.1 L13.2 22.4 Q14.1 22 13.7 21.1 L11 15 L15.9 14.7 Q17.1 14.6 16.2 13.8 L4.3 2 Q3 0.9 3 2.5 Z',
-      fill: 'url(#f)', stroke: '#fff', 'stroke-width': '1.6', 'stroke-linejoin': 'round', 'paint-order': 'stroke' });
-    part(a, 'path', { d: 'M4.3 4.6 L4.3 16.4', stroke: 'rgba(255,255,255,.38)', 'stroke-width': '1', 'stroke-linecap': 'round', fill: 'none' });
+    // 12 by 19: a pointer the size of the system's, not larger. Its tip (0,0 of the drawing) is the point the input went to
+    const a = svg(18, 23); a.setAttribute('class', 'arrow'); a.setAttribute('viewBox', '-2 -2 18 23'); painted(a, ARROW, '1.6');
     at.appendChild(a);
   }
   document.documentElement.appendChild(host);

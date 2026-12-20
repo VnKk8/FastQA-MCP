@@ -768,12 +768,24 @@ function noteAction(f, a, batchId) {
         for (const b of r.batches.splice(0, r.batches.length - 8))
             if (b !== f.batchId)
                 r.batchesCut = true;
+    // which action met which batch in one occurrence: the two lists above cannot say it, each keeps its own latest
+    const ids = a.actionId ? [a.actionId] : a.candidateActionIds ?? [];
+    if (!ids.length)
+        return;
+    const k = r.pairs.findIndex((p) => p.batch === batchId && p.ids.join('/') === ids.join('/'));
+    if (k >= 0)
+        r.pairs.splice(k, 1);
+    r.pairs.push({ batch: batchId, ids });
+    if (r.pairs.length > 8) {
+        r.pairs.splice(0, r.pairs.length - 8);
+        r.pairsCut = true;
+    }
 }
 const retainedMap = new WeakMap();
 export function retainedOf(f) {
     let r = retainedMap.get(f);
     if (!r)
-        retainedMap.set(f, (r = { batches: [], actionsCut: false, batchesCut: false }));
+        retainedMap.set(f, (r = { batches: [], actionsCut: false, batchesCut: false, pairs: [], pairsCut: false }));
     return r;
 }
 const outcome = (r) => (r.status !== undefined ? `returned ${r.status}` : `failed (${(r.failure ?? 'failed').replace(/^net::/, '')})`);

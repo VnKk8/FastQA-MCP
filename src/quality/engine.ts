@@ -683,17 +683,26 @@ function noteAction(f: Finding, a: Association, batchId?: string): void {
   if (j >= 0) r.batches.splice(j, 1);
   r.batches.push(batchId);
   if (r.batches.length > 8) for (const b of r.batches.splice(0, r.batches.length - 8)) if (b !== f.batchId) r.batchesCut = true;
+  // which action met which batch in one occurrence: the two lists above cannot say it, each keeps its own latest
+  const ids = a.actionId ? [a.actionId] : a.candidateActionIds ?? [];
+  if (!ids.length) return;
+  const k = r.pairs.findIndex((p) => p.batch === batchId && p.ids.join('/') === ids.join('/'));
+  if (k >= 0) r.pairs.splice(k, 1);
+  r.pairs.push({ batch: batchId, ids });
+  if (r.pairs.length > 8) { r.pairs.splice(0, r.pairs.length - 8); r.pairsCut = true; }
 }
 /**
  * What a finding keeps of its occurrences beyond its record (internal, never serialized): the batches of its latest
  * occurrences, and whether an action or a batch other than the first one was dropped from the bounded lists. A view that
- * matches occurrences by action or batch says so when they were (only a sample is kept).
+ * matches occurrences by action or batch says so when they were (only a sample is kept). `pairs` holds, for the latest
+ * occurrences, the batch one was in with the action (or the candidate actions) it came after: a view asked for a batch
+ * and an action together matches one occurrence, not a batch of one and an action of another.
  */
-export interface Retained { batches: string[]; actionsCut: boolean; batchesCut: boolean }
+export interface Retained { batches: string[]; actionsCut: boolean; batchesCut: boolean; pairs: Array<{ batch: string; ids: string[] }>; pairsCut: boolean }
 const retainedMap = new WeakMap<Finding, Retained>();
 export function retainedOf(f: Finding): Retained {
   let r = retainedMap.get(f);
-  if (!r) retainedMap.set(f, (r = { batches: [], actionsCut: false, batchesCut: false }));
+  if (!r) retainedMap.set(f, (r = { batches: [], actionsCut: false, batchesCut: false, pairs: [], pairsCut: false }));
   return r;
 }
 const outcome = (r: RequestRecord) => (r.status !== undefined ? `returned ${r.status}` : `failed (${(r.failure ?? 'failed').replace(/^net::/, '')})`);
