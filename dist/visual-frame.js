@@ -6,7 +6,7 @@
 import { randomBytes } from 'node:crypto';
 import { DEFAULT_TIMEOUT } from './session.js';
 import { jpegSize } from './compute.js';
-import { askUnder, askWatch, closedParts, endWatch, framesTouched, samePixels, startWatch, PIXEL_BOX } from './visual-watch.js';
+import { askUnder, askWatch, closedParts, endWatch, framesTouched, samePixels, startWatch, watchAlive, PIXEL_BOX } from './visual-watch.js';
 /** A frame older than this is not acted on: a hint that the screen may have moved on, never proof that it has not. */
 export const FRAME_TTL_MS = 5 * 60_000;
 /** JPEG quality of a frame: text and small marks stay readable, about a third of the bytes of quality 90. */
@@ -715,7 +715,21 @@ export async function sendInput(session, s, a) {
     // (another page is acted on, the document navigated, a newer frame was captured: the lane went on without this call)
     let stop = '';
     const halt = () => (aborted() ? 'cancelled'
-        : session.page !== page || page.isClosed() || session.docGen !== a.frame.docGen || session.inputGen !== a.frame.inputGen || session.visual ? 'stale' : '');
+        : session.page !== page || page.isClosed() || session.docGen !== gen || session.inputGen !== a.frame.inputGen || session.visual ? 'stale' : '');
+    // The session counts every navigation of the page, also one inside its document (history.pushState, replaceState, a
+    // fragment: a single-page app does so on a click). The document, and all the point was checked on, is still there
+    // then, and the rest of the step is sent. So before each look at the call (halt), a count that moved is asked about
+    // once: the frame's watch lives in its document and is gone with it. Asked only when the count moved; bounded as the
+    // look under the pointer is; no answer, or no watch, leaves the count as it was and the step stops as stale.
+    let gen = a.frame.docGen;
+    const sameDoc = async () => {
+        while (watch && session.docGen !== gen && !aborted() && session.page === page && !page.isClosed()) {
+            const seen = session.docGen;
+            if (!(await bounded(watchAlive(watch), DEFAULT_TIMEOUT)))
+                return;
+            gen = seen;
+        }
+    };
     const STALE = 'the page changed while the step was sent (it navigated, another page is acted on, or a newer frame was captured)';
     // An event the browser never answers must not hold the call for ever: it is waited for as long as an action by name
     // is (FASTQA_TIMEOUT_MS), then counted as failed, which is input that may have run and is ended as such below.
@@ -802,7 +816,7 @@ export async function sendInput(session, s, a) {
         if (s.do === 'hover')
             stage = 'done';
         // (each `stop = halt()` is followed by its input with nothing awaited in between)
-        else if ((stop = halt()) || (under = await look(true)) || (stop = halt())) { /* nothing is pressed: said below */ }
+        else if ((await sameDoc(), stop = halt()) || (under = await look(true)) || (await sameDoc(), stop = halt())) { /* nothing is pressed: said below */ }
         else if (s.do === 'scroll') {
             stage = 'pressing';
             await answered(page.mouse.wheel(delta[0], delta[1]), 'wheel turn');
@@ -815,6 +829,7 @@ export async function sendInput(session, s, a) {
             stage = 'held';
             for (let i = 1; i <= DRAG_MOVES; i++) {
                 // a cancel while the button is held: no further move, the button is released where it is
+                await sameDoc();
                 if ((stop = halt()))
                     break;
                 await answered(page.mouse.move(x + ((end.x - x) * i) / DRAG_MOVES, y + ((end.y - y) * i) / DRAG_MOVES), 'move');
@@ -825,7 +840,7 @@ export async function sendInput(session, s, a) {
             // a cancel between the two clicks of a double click: the second is not sent, and the first is said as what it was
             // …and what the first click left at the point: the second is sent only to the same thing
             if (s.do === 'dblclick') {
-                if ((stop = halt()) || (second = await look(false)) || (stop = halt()))
+                if ((await sameDoc(), stop = halt()) || (second = await look(false)) || (await sameDoc(), stop = halt()))
                     half = true;
                 else
                     await press(2);

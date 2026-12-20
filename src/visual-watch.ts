@@ -199,6 +199,12 @@ function startInPage(a: { max: number; rules: number; text: number; anims: numbe
   return { kept: places.size, partial, id };
 }
 
+/** In the watch's own world: is this still the watch that was started for the frame? (Its world goes with its document.) */
+function aliveInPage(a: { id: number }): boolean {
+  const w = (globalThis as unknown as { __fqw?: InPage }).__fqw;
+  return !!w && w.id === a.id;
+}
+
 /** In the watch's own world, right after the image was taken: did an embedded document come, go or change meanwhile? */
 function tookInPage(a: { id: number }): { frames: boolean } | 'gone' {
   const w = (globalThis as unknown as { __fqw?: InPage }).__fqw;
@@ -478,6 +484,16 @@ export async function framesTouched(w: Watch): Promise<boolean | undefined> {
 export async function askUnder(w: Watch, p: { x: number; y: number }, inside = true): Promise<string> {
   const r = await send(w.page, underInPage as (a: never) => unknown, { id: w.id, x: p.x, y: p.y, controls: CONTROLS, inside, max: SCOPE_MAX }, false);
   return r.lost || typeof r.value !== 'string' ? 'gone' : r.value;
+}
+
+/**
+ * Is the document the watch was started in still the page's document? A navigation inside a document
+ * (history.pushState, replaceState, a fragment) leaves it there; another document in its place does not. false also
+ * when the page could not be asked.
+ */
+export async function watchAlive(w: Watch): Promise<boolean> {
+  const r = await send(w.page, aliveInPage as (a: never) => unknown, { id: w.id }, false);
+  return !r.lost && r.value === true;
 }
 
 /** Ends a watch: nothing of the page is followed or kept any longer. Never an error of the caller. */

@@ -505,7 +505,7 @@ async function failureShot(session, lane) {
     const buf = await pageRead(page, 'a screenshot', () => page.screenshot({ type: 'jpeg', quality: 60, mask, maskColor }));
     await fs.writeFile(f, buf);
     failShots.set(session, buf.toString('base64'));
-    await pruneScreenshots(session.cfg.artifacts.maxScreenshots).catch(() => { });
+    await pruneScreenshots(session.cfg.artifacts.maxScreenshots, path.basename(f)).catch(() => { });
     return f;
 }
 /** What a script run's operations get from this call: its checks registered, and a screenshot at its first failed check. */
