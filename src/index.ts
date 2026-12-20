@@ -6,7 +6,7 @@ import { pwFirstLine } from './pw-message.js';
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { Browser } from 'playwright';
-import { Session, DEFAULT_TIMEOUT, CLOSE_MAX_MS, launch, closeBrowser, within, playwright, shellReason, browserKind, fallbackReason, wantsFull, SeekError, identityOf, type Diff, type Outside, type Identity, type Step } from './session.js';
+import { Session, DEFAULT_TIMEOUT, CLOSE_MAX_MS, launch, closeBrowser, within, playwright, shellReason, browserKind, fallbackReason, wantsFull, SeekError, identityOf, type Diff, type Outside, type Identity, type Step, type TextFacts } from './session.js';
 import { install, fallbackLine, exePath } from './browsers.js';
 import type { SnapItem } from './snapshot.js';
 import { inArrivalOrder, laneKey, LANE_NAME, DEFAULT_LANE, type Gate } from './ordering.js';
@@ -832,20 +832,22 @@ function noteRawDocument(session: Session, by: { actionId: string; do: string; l
  * so after its quotes (`"Next" (a link before, text now)`, Session.textFacts): at most four in a line. The note is
  * fastqa's own words and the role it listed; nothing of the page is in it.
  */
-function textLine(f: { same: boolean; first?: boolean; view?: boolean; lines: string[]; was?: Map<string, string>; times?: Map<string, string>; order?: true } | undefined, tail: string): string {
+function textLine(f: TextFacts | undefined, tail: string): string {
   if (!f) return '';
   // one character in quotes is in many listings (a field's ="5"): such a value is said all the same. So is a text
   // that stands more or less often than before: the listing may carry its words (an alert that says what a row says),
-  // and never how often they stand
-  const lines = f.lines.filter((x) => x.length < 2 || f.times?.get(x)?.includes(', was ') || !tail.includes(JSON.stringify(x)));
+  // and never how often they stand. A repeat that some rows hold stands where it stands, each time (`runs`)
+  const all = f.runs ?? f.lines.map((t) => ({ t, times: f.times?.get(t) }));
+  const lines = all.filter(({ t: x }) => x.length < 2 || f.times?.get(x)?.includes(', was ') || !tail.includes(JSON.stringify(x)));
   const parts: string[] = []; let used = 0; let noted = 0;
   const [maxLines, maxChars] = f.same ? [8, 600] : f.view ? [24, 1000] : [16, 1000];
-  for (const x of lines) {
+  for (const { t: x, times } of lines) {
     const role = noted < 4 ? f.was?.get(x) : undefined;
     if (role) noted++;
-    // how often the text stands, when more than once or when that changed (Session.textFacts): fastqa's own count
-    const times = f.times?.get(x);
-    const quoted = JSON.stringify(x) + (times ? ` (${times})` : '') + (role ? ` (a ${role} before, text now)` : '');
+    // how often the text stands, when more than once or when that changed (Session.textFacts): fastqa's own count;
+    // where the new one stands, when a text stands more often now
+    const at = f.where?.get(x);
+    const quoted = JSON.stringify(x) + (times ? ` (${times})` : '') + (at ? ` (${at})` : '') + (role ? ` (a ${role} before, text now)` : '');
     if (parts.length >= maxLines || used + quoted.length > maxChars) break;
     parts.push(quoted); used += quoted.length;
   }

@@ -163,6 +163,11 @@ export interface Finding {
   expected?: string;
   actual: string;
   association: Association;
+  /**
+   * The distinct actions its occurrences came after, in the order of their latest occurrence (at most 8, the latest
+   * always kept): `association` stays the first one, this says when the same failure came after other actions too.
+   */
+  actions?: Array<Pick<Association, 'actionId' | 'candidateActionIds' | 'confidence'>>;
   batchId?: string;
   scope?: string;
   evidenceIds: string[];

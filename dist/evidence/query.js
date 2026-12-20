@@ -1,7 +1,7 @@
 import { SEVERITIES } from '../observation/types.js';
 import { byImportance } from '../quality/engine.js';
 import { describeConfig } from '../config.js';
-import { explainFinding } from '../quality/summary.js';
+import { alsoAfter, cameAfter, explainFinding } from '../quality/summary.js';
 import { pathMatches } from '../util/paths.js';
 const enc = (view, offset) => Buffer.from(JSON.stringify({ v: view, o: offset })).toString('base64url');
 function offsetOf(view, cursor) {
@@ -124,6 +124,8 @@ export function requestRow(obs, r) {
     const dur = r.endedMs !== undefined ? ms(r.endedMs - r.startedMs) : r.responseMs !== undefined ? `ttfb ${ms(r.responseMs - r.startedMs)}` : 'in flight';
     return `${r.id} ${short(r)} → ${status} · ${r.resourceType}${r.firstParty ? '' : ' · third-party'} · ${dur} · ${r.pageId ?? '-'} · ${obs.actions.describe(r.association)} — ${r.association.reason}${r.traceId ? ` · trace ${r.traceId}` : ''}`;
 }
+/** " [A-3 inferred]": the action an event is associated with, as the timeline and a finding's events show it */
+const actionTag = (e) => (e.action.actionId ? ` [${e.action.actionId} ${e.action.confidence}]` : e.action.confidence === 'ambiguous' ? ` [ambiguous ${e.action.candidateActionIds?.join('/')}]` : '');
 function eventLine(e) {
     const d = e.data;
     switch (e.kind) {
@@ -142,7 +144,7 @@ export function findingDetail(obs, f, withPayload) {
         `${f.id} ${f.severity.toUpperCase()} ${f.ruleId} · ${f.status}${f.statusReason ? ` (${f.statusReason})` : ''} · confidence ${f.confidence} · ×${f.occurrences}${f.late ? ' · late' : ''}`,
         `  ${f.title}`,
         `  expected: ${f.expected ?? 'unknown'} · actual: ${f.actual}`,
-        `  association: ${obs.actions.describe(f.association)} — ${f.association.reason}`,
+        `  association: ${obs.actions.describe(f.association)} — ${f.association.reason}${alsoAfter(obs, f, f.association).replace(/^,/, ';')}`,
         `  first seen ${f.firstAt}${f.batchId ? ` in ${f.batchId}` : ''}${f.scope ? ` (scope ${f.scope})` : ''}`,
     ];
     const why = explainFinding(obs, f);
@@ -151,7 +153,7 @@ export function findingDetail(obs, f, withPayload) {
         out.push('  events:');
         for (const id of f.evidenceIds.slice(0, 8)) {
             const e = obs.store.get(id);
-            out.push('    ' + (e ? eventLine(e) : `${id} (${obs.store.availability(id) === 'evicted' ? 'evicted: over the retention budget' : 'unavailable'})`));
+            out.push('    ' + (e ? eventLine(e) + actionTag(e) : `${id} (${obs.store.availability(id) === 'evicted' ? 'evicted: over the retention budget' : 'unavailable'})`));
         }
     }
     for (const rid of f.requestIds.slice(0, 3)) {
@@ -198,12 +200,12 @@ export function queryEvidence(obs, q) {
             const status = q.status ?? (q.finding ? 'all' : 'candidate');
             const list = eng.findings.filter((f) => (status === 'all' || f.status === status) && (!q.finding || f.id === q.finding) &&
                 (!q.batch || f.batchId === q.batch) &&
-                (!q.action || f.association.actionId === q.action || !!f.association.candidateActionIds?.includes(q.action)) &&
+                (!q.action || cameAfter(f, q.action)) &&
                 (!q.path || !!f.endpoint?.route.includes(q.path) || !!f.endpoint?.path?.includes(q.path) || (!!f.endpoint && pathMatches(f.endpoint.route, q.path)))).sort(byImportance);
             if (!list.length)
                 return q.finding ? `No finding ${q.finding} in session ${obs.sessionId}.` : `No ${status === 'all' ? '' : status + ' '}findings in session ${obs.sessionId}.`;
             const p = page('findings', list, q);
-            const body = p.items.flatMap((f) => (q.details || q.finding ? findingDetail(obs, f, !!q.details) : [`${f.id} ${f.severity.toUpperCase()} ${f.ruleId} ${f.status}${f.statusReason ? ` (${f.statusReason})` : ''} ×${f.occurrences} — ${f.title} — ${obs.actions.describe(f.association)} — ${f.evidenceIds.slice(0, 3).join(',')}`]));
+            const body = p.items.flatMap((f) => (q.details || q.finding ? findingDetail(obs, f, !!q.details) : [`${f.id} ${f.severity.toUpperCase()} ${f.ruleId} ${f.status}${f.statusReason ? ` (${f.statusReason})` : ''} ×${f.occurrences} — ${f.title} — ${obs.actions.describe(f.association)}${alsoAfter(obs, f, f.association)} — ${f.evidenceIds.slice(0, 3).join(',')}`]));
             return `findings ${p.footer} (candidates are leads to verify, not confirmed defects)\n${body.join('\n')}`;
         }
         case 'network': {
@@ -220,7 +222,7 @@ export function queryEvidence(obs, q) {
             for (const a of obs.actions.actions)
                 rows.push({ t: a.startedMs, action: a.actionId, batch: a.batchId, line: `${a.actionId} ${a.label} ${a.ok === false ? '✗' : '✓'}${a.visual ? ` [aimed by point ${a.visual.x},${a.visual.y}${a.visual.to ? ` to ${a.visual.to.x},${a.visual.to.y}` : ''} of ${a.visual.frame}${a.visual.hit ? `: ${a.visual.hit}` : ''}; ${a.visual.refused ? `${a.visual.sent === 'uncertain' ? 'input may have run' : 'refused before input'} (${a.visual.refused})` : 'input sent'}]` : ''}${a.endedMs !== undefined ? ` (${ms(a.endedMs - a.startedMs)}, ${a.requests} requests)` : ''}` });
             for (const e of obs.store.all())
-                rows.push({ t: e.elapsedMs, action: e.action.actionId, batch: e.batchId, line: `  ${eventLine(e)}${e.action.actionId ? ` [${e.action.actionId} ${e.action.confidence}]` : e.action.confidence === 'ambiguous' ? ` [ambiguous ${e.action.candidateActionIds?.join('/')}]` : ''}` });
+                rows.push({ t: e.elapsedMs, action: e.action.actionId, batch: e.batchId, line: `  ${eventLine(e)}${actionTag(e)}` });
             const list = rows.filter((r) => (!q.batch || r.batch === q.batch) && (!q.action || r.action === q.action)).sort((a, b) => a.t - b.t);
             const p = page('timeline', list, q);
             return `timeline ${p.footer}${obs.store.dropped ? ` · ${obs.store.dropped} older events dropped` : ''}\n${p.items.map((r) => `+${String(Math.round(r.t)).padStart(6)}ms ${r.line}`).join('\n')}`;

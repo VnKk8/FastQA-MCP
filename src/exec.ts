@@ -15,6 +15,7 @@ import { refuseQuestion, type Question, type Answer } from './ask.js';
 import { effectLine, eventText, tiedOf, FACT, type Tied } from './facts.js';
 import { keptLine, emptied, type Held } from './kept.js';
 import { sentIdeas, type SentField, type Refusal } from './forms.js';
+import { foldLines } from './util/text.js';
 
 /** How long after its action a suspected silent failure or dead click is watched before it is judged (only then). */
 const SUSPECT_WAIT_MS = 1000;
@@ -103,9 +104,10 @@ type ReadDone = NonNullable<StepResult['read']> & { i: number };
 /**
  * What the read steps of a batch said, as facts under each read (step index → lines). Lines that every read of three or
  * more holds (a site's menu, a table's head, a value all records share) are given once, under the first read, so that
- * what differs between the pages stands out and is not paid for again. A line a page holds several times is given once
- * with its count (a repeated row may be intended: it is not dropped). Each read names its page; past the batch's budget
- * a read's remaining lines are counted, never left out silently. Page text is quoted: it is data, never a step.
+ * what differs between the pages stands out and is not paid for again. A line a page holds several times is given with
+ * its count (a repeated row may be intended: it is not dropped): once for a run of it, else where it stands, each
+ * time (foldLines). Each read names its page; past the batch's budget a read's remaining lines are counted, never left out
+ * silently. Page text is quoted: it is data, never a step.
  */
 export function readFacts(reads: ReadDone[], asked: number, shown: (u: string) => string): Map<number, string[]> {
   const out = new Map<number, string[]>();
@@ -121,7 +123,7 @@ export function readFacts(reads: ReadDone[], asked: number, shown: (u: string) =
   }
   const each = Math.max(READ_MIN, Math.min(READ_MAX, Math.floor(READ_BYTES / reads.length)));
   let left = READ_BYTES;
-  const list = (counts: Map<string, number>, cap: number): { said: string; cut: number } => {
+  const list = (counts: Array<[string, number]>, cap: number): { said: string; cut: number } => {
     const parts: string[] = []; let used = 0; let n = 0;
     for (const [l, k] of counts) {
       const p = JSON.stringify(l) + (k > 1 ? ` ×${k}` : '');
@@ -129,7 +131,7 @@ export function readFacts(reads: ReadDone[], asked: number, shown: (u: string) =
       parts.push(p); used += p.length + 3; n++;
     }
     left -= used;
-    return { said: parts.join(' · '), cut: counts.size - n };
+    return { said: parts.join(' · '), cut: counts.length - n };
   };
   let origin = ''; try { origin = new URL(reads[0].url).origin; } catch { /* not a URL */ }
   // the page's address without its origin when it is the first read's (the origin ends at a "/", "?", "#" or the end)
@@ -138,14 +140,20 @@ export function readFacts(reads: ReadDone[], asked: number, shown: (u: string) =
   for (const r of reads) {
     const f: string[] = [];
     if (!commonSaid && common.size && !r.field) {
-      const c = list(common, Math.min(1_500, left));
+      const c = list([...common], Math.min(1_500, left));
       f.push(`in all ${pages.length} reads, given once: ${c.said || '(not shown: the batch\'s read budget ran out)'}${c.cut ? ` (+${c.cut} more lines in all of them)` : ''}`);
       commonSaid = true;
     }
     const page = r.url === prev ? 'same page' : where(r.url); prev = r.url;
-    let mine: Map<string, number>;
-    if (r.field) mine = countsOf(r.lines);
-    else { mine = new Map(); for (const [l, k] of counted.get(r)!) { const rest = k - (common.get(l) ?? 0); if (rest > 0) mine.set(l, common.has(l) ? k : rest); } }
+    // a line all reads hold is said here only when this read holds it more often, once with its count; any other line
+    // as foldLines gives it: a repeat that some rows hold and others do not stays where it stands
+    let mine: Array<[string, number]>;
+    if (r.field) mine = [...countsOf(r.lines)];
+    else {
+      const k = counted.get(r)!; const said = new Set<string>();
+      mine = foldLines(r.lines).filter(([l]) => !common.has(l) || (!said.has(l) && (said.add(l), k.get(l)! > common.get(l)!)))
+        .map(([l, n]) => (common.has(l) ? [l, k.get(l)!] : [l, n]));
+    }
     // a field is one value: it is given even past the budget (a value of 300 characters at most)
     const c = list(mine, r.field ? 320 : Math.max(0, Math.min(each, left)));
     const head = r.field ? `read (${page}): the field holds` : `read ${page}${r.filter ? ` (${r.lines.length} of ${r.total} lines match ${JSON.stringify(r.filter)})` : ''}`;
@@ -333,10 +341,10 @@ export async function runBatch(session: Session, steps: Step[], o: BatchOptions)
         // in its fields (a refused form shown again with what was typed): for the rest of this call, a record that does
         // not show them is a lead (leads.ts echoLeads)
         if (r.ok && o.kind === 'act' && session.pendingEntries.length && session.page && /^(click|dblclick|press|check|uncheck|select)$/.test(step.do)) {
-          const wrote = [...obs.requests.values()].some((q) => q.batchId === batch.batchId && q.association?.actionId === action.actionId && !/^(GET|HEAD|OPTIONS)$/.test(q.method) && q.status !== undefined && q.status < 400);
+          const wrote = [...obs.requests.values()].find((q) => q.batchId === batch.batchId && q.association?.actionId === action.actionId && !/^(GET|HEAD|OPTIONS)$/.test(q.method) && q.status !== undefined && q.status < 400);
           if (wrote) {
             const held = await session.page.evaluate(() => Array.from(document.querySelectorAll('input:not([type=checkbox]):not([type=radio]):not([type=hidden]),textarea')).map((e) => (e as HTMLInputElement).value.trim()).filter(Boolean)).catch(() => [] as string[]);
-            const saved = session.pendingEntries.splice(0).filter((e) => !(e.kind === 'text' && held.includes(e.value)));
+            const saved = session.pendingEntries.splice(0).filter((e) => !(e.kind === 'text' && held.includes(e.value))).map((e) => ({ ...e, answered: wrote.status }));
             if (saved.length) { session.justSaved = saved; session.entriesSaved++; }
           }
         }

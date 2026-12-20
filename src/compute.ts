@@ -67,9 +67,14 @@ export async function computeContext(app: Browser, signal?: AbortSignal): Promis
  * captures are given to it, each piece of work keeps its values to itself, and no script of a tested page runs in it.
  * Where the browser is not known to be headless it lives in the helper browser, as every such context does.
  */
-interface Kept { ctx: BrowserContext; page: Page; users: number; idle?: NodeJS.Timeout; dead?: boolean }
+interface Kept { ctx: BrowserContext; page: Page; users: number; idle?: NodeJS.Timeout; dead?: boolean; gone?: boolean }
 const kept = new WeakMap<Browser, Promise<Kept>>();
 const IMAGE_IDLE_MS = 15_000;
+/**
+ * How long one piece of image work may take. Work on a capture takes tens of milliseconds; one that has not ended
+ * after this never will (its page hangs), and neither its caller nor the work that comes after it waits for it.
+ */
+const IMAGE_WORK_MS = 15_000;
 async function keep(app: Browser): Promise<Kept> {
   const ctx = await computeContext(app);
   try {
@@ -83,23 +88,62 @@ async function keep(app: Browser): Promise<Kept> {
 async function letGo(app: Browser, k: Kept, mine: Promise<Kept>): Promise<void> {
   k.dead = true; clearTimeout(k.idle);
   if (kept.get(app) === mine) kept.delete(app);
+  if (k.gone) return;
+  k.gone = true;
   await within(k.ctx.close().catch(() => {}), 3000);
   releaseCompute(k.ctx);
 }
-export async function withImagePage<T>(app: Browser, signal: AbortSignal | undefined, work: (page: Page) => Promise<T>): Promise<T> {
+/**
+ * The kept page once it is made, or the cancellation of the call while it is still being made (its browser may take a
+ * while to start): the caller is let go then, and the page, once made, serves the next piece of work or is closed when
+ * nothing used it for IMAGE_IDLE_MS.
+ */
+function madeFor(app: Browser, mine: Promise<Kept>, signal: AbortSignal | undefined): Promise<Kept> {
+  if (!signal) return mine;
+  return new Promise<Kept>((ok, no) => {
+    const onAbort = () => {
+      no(signal.reason instanceof Error ? signal.reason : new Error('cancelled'));
+      void mine.then((k) => {
+        if (k.users || k.dead) return;
+        clearTimeout(k.idle); k.idle = setTimeout(() => { if (!k.users) void letGo(app, k, mine); }, IMAGE_IDLE_MS); k.idle.unref?.();
+      }, () => {});
+    };
+    if (signal.aborted) return onAbort();
+    signal.addEventListener('abort', onAbort, { once: true });
+    mine.then((k) => { signal.removeEventListener('abort', onAbort); ok(k); }, (e) => { signal.removeEventListener('abort', onAbort); no(e); });
+  });
+}
+export async function withImagePage<T>(app: Browser, signal: AbortSignal | undefined, work: (page: Page) => Promise<T>, bound = IMAGE_WORK_MS): Promise<T> {
   for (let tries = 0; ; tries++) {
     signal?.throwIfAborted();
     let p = kept.get(app);
     if (!p) { p = keep(app); kept.set(app, p); const made = p; made.catch(() => { if (kept.get(app) === made) kept.delete(app); }); }
     const mine = p;
-    const k = await mine;
+    const k = await madeFor(app, mine, signal);
     // one that closed meanwhile (its idle time ran out, or its browser went) is not used: another is made, once
-    if (k.dead || k.page.isClosed()) { if (kept.get(app) === mine) kept.delete(app); if (tries) throw new Error('no page for image work'); continue; }
+    if (k.dead || k.page.isClosed()) {
+      if (kept.get(app) === mine) kept.delete(app);
+      // (one that died while nothing used it, its process crashed, is closed now and not when its idle time runs out)
+      if (!k.users) void letGo(app, k, mine);
+      if (tries) throw new Error('no page for image work');
+      continue;
+    }
     clearTimeout(k.idle); k.users++;
+    let timer: NodeJS.Timeout | undefined; let onAbort: (() => void) | undefined;
     try {
       signal?.throwIfAborted();
-      return await work(k.page);
+      // The caller is let go when its call is cancelled, and when the work does not end: a page that hangs would
+      // otherwise hold this call, and every call after it, for ever. Work that did not end leaves a page that is not
+      // trusted with the next piece; a cancelled call leaves the page to the others that use it.
+      return await new Promise<T>((ok, no) => {
+        timer = setTimeout(() => { k.dead = true; no(new Error(`image work did not end in ${bound} ms`)); }, bound);
+        timer.unref?.();
+        if (signal) { onAbort = () => no(signal.reason instanceof Error ? signal.reason : new Error('cancelled')); signal.addEventListener('abort', onAbort, { once: true }); }
+        work(k.page).then(ok, no);
+      });
     } finally {
+      clearTimeout(timer);
+      if (onAbort) signal!.removeEventListener('abort', onAbort);
       // one that died while it worked (its process crashed) is let go of at once: the next piece of work makes another
       if (k.dead && kept.get(app) === mine) kept.delete(app);
       if (!--k.users && k.dead) void letGo(app, k, mine);

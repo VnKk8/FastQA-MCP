@@ -328,12 +328,27 @@ async function severalNote(many: Locator): Promise<string> {
   const got = await many.evaluateAll((els) => {
     const off = (el: Element) => el.matches(':disabled') || !!el.closest('[aria-disabled="true"]');
     const first = off(els[0]);
+    // A ref that reaches this element alone: a row the page copied (cloneNode) keeps the ref written on the original,
+    // and a step on it would reach the first one. Not given then.
+    const mine = els[0].getAttribute('data-fq') || '';
+    const ref = (el: Element) => {
+      const r = el.getAttribute('data-fq') || '';
+      if (!r || r === mine) return '';
+      try { return (el.getRootNode() as Document | ShadowRoot).querySelectorAll(`[data-fq="${CSS.escape(r)}"]`).length === 1 ? r : ''; } catch { return ''; }
+    };
     const other = els.slice(1, 20).find((el) => off(el) !== first);
-    return { n: els.length, first, other: other ? { ref: other.getAttribute('data-fq') || '', off: off(other) } : null };
+    return { n: els.length, first, other: other ? { ref: ref(other), off: off(other) } : null, refs: els.slice(1, 4).map(ref) };
   }).catch(() => undefined);
   if (!got || got.n < 2) return '';
   const state = (x: boolean) => (x ? 'disabled' : 'enabled');
-  return ` (the first of ${got.n} matches${got.other ? `, ${state(got.first)}; ${got.other.ref || 'another'} is ${state(got.other.off)}` : ''})`;
+  // how to reach another than the first: its ref when every other has one (a listing gave it), else what a step can
+  // name in place of the name (a ref a snapshot gives it, or `within` its row). Not said again when the note names the
+  // one other already.
+  const named = got.other?.ref && got.n === 2;
+  const pick = named ? '' : got.refs.every(Boolean)
+    ? `; the other${got.n > 2 ? 's' : ''}: ${got.refs.join(', ')}${got.n > 4 ? ', …' : ''}`
+    : '; another is picked by within, or by the ref a snapshot gives it';
+  return ` (the first of ${got.n} matches${got.other ? `, ${state(got.first)}; ${got.other.ref || 'another'} is ${state(got.other.off)}` : ''}${pick})`;
 }
 
 /** In the page: true for a choice that shows it is chosen now: a checked radio button (or the label of one), a selected option, tab or row. */
@@ -698,7 +713,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
         const held = s.do === 'check' || s.do === 'uncheck' ? await checkHeld(r.loc, s.do, timeout, session.signal) : undefined;
         const replaced = !!held && 'replaced' in held;
         if (replaced) facts.push('the page took the control out after the click (drawn again or removed): its state was not read back');
-        const { moving, over } = held ? held : await pointerAct(r.loc, s.do, timeout);
+        const { moving, over } = held ? held : await pointerAct(r.loc, s.do, timeout).catch((e) => { throw closedWhileSent(e, s.do) ?? timedOutWhileSent(e, s.do) ?? e; });
         // its own control, label or an element around it lay over it: the act went to that element, as a person's does
         if (over) {
           facts.push(over.how === 'control' ? `${ACTED[s.do]} the ${over.what} that lies over its label`
@@ -1479,7 +1494,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
     if (e instanceof VisualRefusal) {
       const v = { ...(visual ?? { frame: String(s.point?.frame ?? '').slice(0, 20), x: Number(s.point?.x), y: Number(s.point?.y) }), sent: e.sent ? 'uncertain' as const : 'no' as const, refused: e.code };
       if (!e.sent && visual?.sent === 'uncertain') session.omissions.visual--; // counted before the input, which never left
-      return { ok: false, ms: Date.now() - t0, line: `✗ ${label} — ${e.sent ? 'input may have run' : 'refused before input'} (${e.code}): ${e.message}${e.sent ? '' : '; nothing was sent'}`, facts, visual: v };
+      return { ok: false, ms: Date.now() - t0, line: `✗ ${label} — ${e.sent ? 'input may have run' : 'refused before input'} (${e.code}): ${e.message}${e.sent || e.message.includes('nothing was sent') ? '' : '; nothing was sent'}`, facts, visual: v };
     }
     const full = String(e?.message || e);
     const msg = pwFirstLine(full);
@@ -1549,6 +1564,40 @@ async function explain(full: string, s: Step, target?: Locator): Promise<string[
  * act ends at the click: the box got the click and left the document ({ replaced }, with the label that lay over it
  * when the act went through it). A box that left before its click is looked up again, as a locator would be.
  */
+/**
+ * A window that closed while the events of a click on it were being sent: a picker that answers the window it came
+ * from and closes does that. The browser driver reports the click as failed, and its log says how far it was: the
+ * events of the click were leaving. Then the click may have reached the page, and the step says that, never that the
+ * browser or the target failed, and never that nothing was sent. It is not a passed step either: that the press
+ * arrived is not known from here. undefined: any other failure (the window closed before an event left as well).
+ */
+function closedWhileSent(e: unknown, kind: string): Error | undefined {
+  if (kind !== 'click' && kind !== 'dblclick' && kind !== 'rightclick') return undefined;
+  const m = String((e as Error)?.message ?? '');
+  if (!/Target page, context or browser has been closed/.test(m)) return undefined;
+  const at = m.lastIndexOf('performing ');
+  if (at < 0 || /retrying /.test(m.slice(at))) return undefined;
+  const what = kind === 'dblclick' ? 'double click' : kind === 'rightclick' ? 'right-click' : 'click';
+  return new Error(`the window closed while the ${what} was being sent: the ${what} may have reached it (a window that answers and closes does this) and is not sent again; check what it did before anything is repeated`);
+}
+
+/**
+ * The step's time ran out while the events of a click were being sent: the driver's log ends in "performing click
+ * action" with no retry after it (a handler that holds the page past the step's wait does this). Then the click may
+ * have reached the page: the step still fails and is not sent again, and its line says so. undefined: any other
+ * failure, a timeout while the element was still awaited (the log ends in a retry or a wait) as well.
+ */
+function timedOutWhileSent(e: unknown, kind: string): Error | undefined {
+  if (kind !== 'click' && kind !== 'dblclick' && kind !== 'rightclick') return undefined;
+  const m = String((e as Error)?.message ?? '');
+  const t = /Timeout \d+ms exceeded/.exec(m.split('\n')[0]);
+  if (!t) return undefined;
+  const at = m.lastIndexOf('performing ');
+  if (at < 0 || /retrying |waiting for element/.test(m.slice(at))) return undefined;
+  const what = kind === 'dblclick' ? 'double click' : kind === 'rightclick' ? 'right-click' : 'click';
+  return new Error(`${t[0]} while the ${what} was being sent: the ${what} may have reached the page (a handler that holds the page does this) and is not sent again; check what it did before anything is repeated`);
+}
+
 async function checkHeld(loc: Locator, kind: 'check' | 'uncheck', timeout: number, signal?: AbortSignal): Promise<Awaited<ReturnType<typeof pointerAct>> | { replaced: true; over?: { how: string; what: string; label?: string; by?: string }; moving?: undefined }> {
   const until = Date.now() + timeout;
   for (;;) {

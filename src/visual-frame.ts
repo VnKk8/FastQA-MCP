@@ -614,12 +614,17 @@ export async function sendInput(session: Session, s: Step, a: Aim): Promise<void
   // An event the browser never answers must not hold the call for ever: it is waited for as long as an action by name
   // is (FASTQA_TIMEOUT_MS), then counted as failed, which is input that may have run and is ended as such below.
   const answered = <T>(p: Promise<T>, what: string): Promise<T> => new Promise<T>((ok, no) => {
-    const t = setTimeout(() => no(new Error(`the browser did not answer the ${what} in ${DEFAULT_TIMEOUT} ms`)), DEFAULT_TIMEOUT);
+    const t = setTimeout(() => no(Object.assign(new Error(`the browser did not answer the ${what} in ${DEFAULT_TIMEOUT} ms`), { late: true })), DEFAULT_TIMEOUT);
     p.then((v) => { clearTimeout(t); ok(v); }, (e) => { clearTimeout(t); no(e); });
   });
+  // A release that was sent and not answered in time is still on its way: the wait for it ended, the event did not.
+  // It is the release of this press, and no second one is sent after it (a page would see a button let go twice).
+  let sentUp: Promise<unknown> | undefined;
   const press = async (clickCount: number) => {
     stage = 'pressing'; await answered(page.mouse.down({ button, clickCount }), 'press');
-    stage = 'held'; await answered(page.mouse.up({ button, clickCount }), 'release');
+    stage = 'held';
+    const up = page.mouse.up({ button, clickCount });
+    await answered(up, 'release').catch((e) => { if ((e as { late?: boolean })?.late) sentUp = up; throw e; });
     stage = 'done';
   };
   try {
@@ -645,7 +650,7 @@ export async function sendInput(session: Session, s: Step, a: Aim): Promise<void
   const wasHeld = stage === 'held' || (stage === 'pressing' && s.do !== 'scroll');
   let released = true;
   if (wasHeld) {
-    const up = page.mouse.up({ button });
+    const up = sentUp ?? page.mouse.up({ button });
     released = (await bounded(up.then(() => true), 2000)) === true;
     if (!released) markHeld(page, button, up);
     else if (s.do === 'drag' && stage === 'held' && !failed && !cancelled) stage = 'done';
@@ -669,8 +674,10 @@ export function doneNote(s: Step, a: Aim): string {
   const place = s.to ? `from ${where(p.x, p.y)} to ${where(s.to.x, s.to.y)}` : `at ${where(p.x, p.y)}`;
   const h = a.hit;
   const sent = s.do === 'hover' ? 'pointer moved' : s.do === 'scroll' ? 'wheel turned' : s.do === 'drag' ? 'dragged' : 'input sent';
-  if (h.kind === 'canvas' || h.kind === 'svg') return `${sent} to ${hitWords(h)} ${place} of ${p.frame} · what it drew is not observed: the outcome is not established by this step`;
-  return `${sent} to ${hitWords(h)} ${place} of ${p.frame}${h.ref ? `, listed as ${h.ref}` : ''}`;
+  // the input ended the frame (sendInput): said here, so that the next point is not aimed at it and refused
+  const used = ' · the frame is used: screenshot {visual: true} for the next point';
+  if (h.kind === 'canvas' || h.kind === 'svg') return `${sent} to ${hitWords(h)} ${place} of ${p.frame} · what it drew is not observed: the outcome is not established by this step${used}`;
+  return `${sent} to ${hitWords(h)} ${place} of ${p.frame}${h.ref ? `, listed as ${h.ref}` : ''}${used}`;
 }
 
 export { hitWords };

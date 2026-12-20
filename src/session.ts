@@ -8,7 +8,7 @@ import { madeDir, removeMadeDirs } from './upload.js';
 import { probeInit, mergeProbes, type ProbeData } from './probe.js';
 import type { Plan } from './plan.js';
 import { watchMotion } from './motion.js';
-import { oneLine } from './util/text.js';
+import { oneLine, quoted, foldLines } from './util/text.js';
 import { looksLikeSelector } from './util/selector.js';
 import type { PermissionCheck } from './permissions.js';
 import { install, launchHint, exePath, HEADLESS, INSTALL_WAIT_MS } from './browsers.js';
@@ -294,6 +294,12 @@ export interface Outside { outside: number; frames: number; under: string[]; mor
  * past the cut of the previous one, not said to be new; they count as having stood.
  */
 export interface Diff { added: string[]; removed: string[]; stood: boolean[]; order?: { from: number; to: number }; past?: number; pastOn?: number; back?: number }
+/**
+ * What the page says that it did not say before (Session.textFacts). `times`: how often a text stands, or how often now
+ * and before; `where`: where the new places of a text that stands more often now are; `runs`: the texts in the order
+ * they stand when some repeat stands where it stands (util/text.ts, foldLines), each with its own count.
+ */
+export interface TextFacts { same: boolean; first?: boolean; view?: boolean; lines: string[]; was?: Map<string, string>; times?: Map<string, string>; order?: true; where?: Map<string, string>; runs?: Array<{ t: string; times?: string }> }
 /** A snapshot line without its ref and indentation: what stays the same when a page repeats an element. */
 const lineKey = (l: string) => l.replace(/^\s*(e\d+ )?/, '');
 /** The colour of the boxes that cover masked elements in screenshots. Neutral on purpose: Playwright's default (#FF00FF) reads as a styling bug of the page. */
@@ -1242,6 +1248,8 @@ export class Session {
   // ---- what the agent was shown and what the page said: per session, so every lane has its own history ----
   /** Lines given to the agent in this session, without their refs. A new page folds them (renderFolded). */
   private shownLines = new Set<string>();
+  /** the same lines with their refs: what a listing of the same page leaves out must have been given as it is (renderFolded) */
+  private shownExact = new Set<string>();
   /** What the page said at the end of the previous result. */
   private lastTexts?: { url: string; lines: Set<string>; order: string[]; counts?: Map<string, number>; seq?: number[]; framesCut?: true };
   /**
@@ -1268,8 +1276,9 @@ export class Session {
 
   /** Remembers lines the agent was given. Bounded: a very long session starts over instead of growing without end. */
   noteShown(lines: string[]) {
-    if (this.shownLines.size > 20_000) this.shownLines.clear();
-    for (const l of lines) this.shownLines.add(lineKey(l));
+    // (a page that draws its rows anew gives them new refs each time: the lines with refs grow where those without do not)
+    if (this.shownLines.size > 20_000 || this.shownExact.size > 40_000) { this.shownLines.clear(); this.shownExact.clear(); }
+    for (const l of lines) { this.shownLines.add(lineKey(l)); this.shownExact.add(l.trim()); }
   }
 
   /**
@@ -1283,7 +1292,13 @@ export class Session {
     // On the same page (`same`: the diff against its previous listing) a line counts as listed before only when it was
     // in that listing too: after a sort or a filter, items shown some calls ago come back, and the agent cannot know
     // they are on the page now. A new page folds every line shown before in the session (its header and footer).
-    const known = lines.map((l, i) => this.shownLines.has(lineKey(l)) && (!same || same.stood[i]));
+    // On the same page refs stay with their elements, so a line under a ref the agent was not given is listed before only
+    // when its name finds it alone: a field the page added beside one of the same name and value (a second "Part" of an
+    // order) has a new ref and must be shown. A page loaded again (all refs new) still folds the names that are unique.
+    const named = new Map<string, number>();
+    if (same) for (const l of lines) { const id = identityOf(l); if (id) named.set(`${id.role} ${id.name}`, (named.get(`${id.role} ${id.name}`) ?? 0) + 1); }
+    const asGiven = (l: string) => { if (this.shownExact.has(l.trim())) return true; const id = identityOf(l); return !!id && named.get(`${id.role} ${id.name}`) === 1; };
+    const known = lines.map((l, i) => this.shownLines.has(lineKey(l)) && (!same || (same.stood[i] && asGiven(l))));
     const order = same ? Session.orderLines(lines, same) : [];
     const moved = (i: number) => !!same?.order && i >= same.order.from && i <= same.order.to;
     const n = known.filter((k, i) => k && !moved(i)).length;
@@ -1295,6 +1310,24 @@ export class Session {
     this.foldExplained = true;
     return `url: ${r.pageUrl(res.url)}\ntitle: ${res.title}\n${fresh.length ? fresh.join('\n') + '\n' : ''}… ${n} lines as listed before${how}`
       + Session.cutLine(res);
+  }
+
+  /**
+   * The places of `t` in `now` that it did not hold in `before`, each by the texts on either side of it ("between "4. …"
+   * and "5. …""): a place is its two neighbours, and a pair of neighbours `before` gave `t` as often is not new.
+   * Undefined when a new place stands beside `t` itself (a run of equal rows grew: no place to tell).
+   */
+  static newPlaces(before: readonly string[], now: readonly string[], t: string): string[] | undefined {
+    const pairs = (ls: readonly string[]) => { const m = new Map<string, Array<[string | undefined, string | undefined]>>(); ls.forEach((l, i) => { if (l !== t) return; const p: [string | undefined, string | undefined] = [ls[i - 1], ls[i + 1]]; const k = JSON.stringify(p); const g = m.get(k); if (g) g.push(p); else m.set(k, [p]); }); return m; };
+    const was = pairs(before); const out: string[] = [];
+    for (const [k, g] of pairs(now)) {
+      for (const [a, b] of g.slice(was.get(k)?.length ?? 0)) {
+        if (a === t || b === t) return undefined;
+        const c = (s: string) => quoted(s, 50);
+        out.push(a !== undefined && b !== undefined ? `between ${c(a)} and ${c(b)}` : a !== undefined ? `after ${c(a)}` : b !== undefined ? `before ${c(b)}` : 'alone');
+      }
+    }
+    return out;
   }
 
   /**
@@ -1341,7 +1374,7 @@ export class Session {
    * or the next page of a list makes it) is asked for to read what it lists now: its rows were mostly said before, in
    * another order or on another page of the list, so there only what other pages of the site say as well is left out.
    */
-  textFacts(url: string, texts: string[], listed?: { items: SnapItem[]; truncated: boolean; repeats?: Array<[string, number]>; order?: number[]; framesCut?: boolean }): { same: boolean; first?: boolean; view?: boolean; lines: string[]; was?: Map<string, string>; times?: Map<string, string>; order?: true } | undefined {
+  textFacts(url: string, texts: string[], listed?: { items: SnapItem[]; truncated: boolean; repeats?: Array<[string, number]>; order?: number[]; framesCut?: boolean }): TextFacts | undefined {
     const page = url.split('#')[0];
     const path = page.split('?')[0];
     const prev = this.lastTexts;
@@ -1366,11 +1399,36 @@ export class Session {
     // the places of the page's own texts in the order they stand, repeats included (snapshot.ts): only with repeats
     const seq = listed && Array.isArray(listed.order) && listed.order.every((k) => Number.isInteger(k) && k >= 0 && k < texts.length) ? listed.order : undefined;
     let lines = fresh; let times: Map<string, string> | undefined; let moved = false;
+    let where: Map<string, string> | undefined; let runs: Array<{ t: string; times?: string }> | undefined;
     if (counts) {
       for (const t of fresh) { const n = counts.get(t); if (n) (times ??= new Map()).set(t, `×${n}`); }
+      // The text of a page given as a whole (not a change in place): in the order it stands, with a repeat that some
+      // rows hold and others do not given where it stands, each time (util/text.ts, foldLines), so that a state reads
+      // next to its own row and an entry listed again under another heading stands under it. Only a run of one line next to
+      // itself is said once with how often (a line at equal steps is not known to stand in every row). The texts of
+      // frames, which have no places, follow in their order.
+      if (!same && seq) {
+        const placed = new Set(seq);
+        const plan = foldLines([...seq.map((k) => texts[k]), ...texts.filter((_, k) => !placed.has(k))]);
+        const many = new Set<string>(); const one = new Set<string>();
+        for (const [t] of plan) (one.has(t) ? many : one).add(t);
+        if (many.size) {
+          const isNew = new Set(fresh);
+          runs = plan.filter(([t]) => isNew.has(t)).map(([t, n]) => (many.has(t) ? { t, ...(n > 1 ? { times: `×${n}` } : {}) } : { t, ...(times?.get(t) ? { times: times.get(t) } : {}) }));
+        }
+      }
       if (same && prev?.counts) {
         const changed = listed?.framesCut || prev.framesCut ? [] : texts.filter((t) => prev.lines.has(t) && (counts.get(t) ?? 1) !== (prev.counts!.get(t) ?? 1));
         for (const t of changed) (times ??= new Map()).set(t, `×${counts.get(t) ?? 1}, was ×${prev.counts.get(t) ?? 1}`);
+        // a text that stands more often now, as a state one more row holds ("Done"): where the new one stands, by the
+        // texts on either side of it, when that is plain (as many new places as the count rose by, at most two)
+        const before = prev.seq ? prev.seq.map((k) => prev.order[k]) : prev.counts.size === 0 ? prev.order : undefined;
+        const now = seq ? seq.map((k) => texts[k]) : undefined;
+        if (before && now) for (const t of changed) {
+          const rose = (counts.get(t) ?? 1) - (prev.counts.get(t) ?? 1);
+          const at = Session.newPlaces(before, now, t);
+          if (rose > 0 && rose <= 2 && at?.length === rose) (where ??= new Map()).set(t, `${rose === 1 ? 'the new one' : 'the new ones'} ${at.join(', ')}`);
+        }
         if (changed.length) lines = [...fresh, ...changed];
         else if (!fresh.length && texts.length === prev.order.length) {
           let i = 0; while (i < texts.length && texts[i] === prev.order[i]) i++;
@@ -1410,12 +1468,12 @@ export class Session {
       if (this.ctlOf.size > 2_000) this.ctlOf.clear();
       if (listed.truncated) this.ctlOf.delete(path); else this.ctlOf.set(path, now);
     }
-    return lines.length ? { same, ...(prev ? {} : { first: true }), ...(view ? { view } : {}), lines, ...(once ? { was: once } : {}), ...(times ? { times } : {}), ...(moved ? { order: true as const } : {}) } : undefined;
+    return lines.length ? { same, ...(prev ? {} : { first: true }), ...(view ? { view } : {}), lines, ...(once ? { was: once } : {}), ...(times ? { times } : {}), ...(moved ? { order: true as const } : {}), ...(where ? { where } : {}), ...(runs ? { runs } : {}) } : undefined;
   }
 
   /** A closed session forgets what it showed: the next open starts a new history. */
   private forgetShown() {
-    this.shownLines.clear(); this.textSeen.clear(); this.viewOf.clear(); this.ctlOf.clear(); this.lastTexts = undefined;
+    this.shownLines.clear(); this.shownExact.clear(); this.textSeen.clear(); this.viewOf.clear(); this.ctlOf.clear(); this.lastTexts = undefined;
     this.hintDoc = undefined; this.hintKeys = undefined; this.hintCame.clear();
     this.foldExplained = false; this.saidOnce.clear();
     if (this.obs) { this.obs.quality.cleanExplained = false; this.obs.quality.earlierSaid = undefined; }
