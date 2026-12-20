@@ -19,8 +19,8 @@
 //   c3  the whole browser is closed from outside while the handler is held (own browser, a few kinds)
 //   d   the control never becomes actionable (disabled, or covered by another element): nothing is dispatched
 // Kinds named v-* are aimed by a point of a screenshot frame (the visual path), kept as controls: it has its own wording.
-// Known limit (decided, printed as "# limit:", not a failing check): a scroll by name turns the wheel over the middle of
-// its element without asking what lies on top there, so a panel under a cover passes with nothing received.
+// A scroll by name asks what lies over its element where the wheel turns (N144-04): under a cover it fails before the
+// wheel, as any other control the page never received (moment d).
 // Cells are independent (each has its own server, case id and ledger entry), so a few run at once (UNCERTAIN_JOBS, 4),
 // each worker with its own outside browser for the moments that close a window or page from outside.
 // Run: npm run build && node bench/uncertain-input.mjs     (UNCERTAIN_ONLY=click:a,fill:d narrows it while building;
@@ -137,13 +137,13 @@ const KINDS = {
   fill: { steps: [{ do: 'fill', target: 'Name', value: 'Ana' }], key: ['input'], offs: ['disabled'], browser: true },
   type: { steps: [{ do: 'type', target: 'Name', value: 'ab' }], key: ['keydown'], offs: ['disabled'] },
   press: { steps: [{ do: 'press', target: 'Name', value: 'Enter' }], key: ['keydown'], offs: ['disabled'], browser: true },
-  'press-focused': { steps: [{ do: 'click', target: 'Name' }, { do: 'press', value: 'Enter' }], key: ['keydown'], offs: [] },
+  'press-focused': { steps: [{ do: 'click', target: 'Name' }, { do: 'press', value: 'Enter' }], key: ['keydown'], offs: [], browser: true },
   'press-submit': { steps: [{ do: 'press', target: 'Name', value: 'Enter' }], key: ['submit'], hold: 'server', offs: ['disabled'], browser: true },
   'click-submit': { steps: [{ do: 'click', target: 'Go' }], key: ['submit'], hold: 'server', offs: ['disabled'] },
   select: { steps: [{ do: 'select', target: 'City', value: 'Rome' }], key: ['change'], offs: ['disabled'], browser: true },
   upload: { steps: [{ do: 'upload', target: 'Photo', value: 'photo.png' }], key: ['change'], offs: ['disabled'] },
-  swipe: { steps: [{ do: 'swipe', target: 'Pad', value: 'right 100' }], key: ['mouseup'], offs: ['covered'] },
-  scroll: { steps: [{ do: 'scroll', target: 'Panel', value: 'down 100' }], key: ['wheel'], offs: ['covered'] },
+  swipe: { steps: [{ do: 'swipe', target: 'Pad', value: 'right 100' }], key: ['mouseup'], offs: ['covered'], browser: true },
+  scroll: { steps: [{ do: 'scroll', target: 'Panel', value: 'down 100' }], key: ['wheel'], offs: ['covered'], browser: true },
   // by a point of a frame (the visual path): a button at (400,130), a drop zone at (400,330)
   'v-click': { visual: true, steps: (f) => [{ do: 'click', point: FRAME(f), intent: 'Send button' }], key: ['click'], offs: ['disabled'] },
   'v-dblclick': { visual: true, steps: (f) => [{ do: 'dblclick', point: FRAME(f), intent: 'Send button' }], key: ['dblclick'], offs: ['disabled'] },
@@ -244,11 +244,7 @@ async function cell(kind, moment, variant, worker) {
     }
 
     // ---- the truthful contract, against the ledger
-    if (moment === 'd' && kind === 'scroll' && variant === 'covered') {
-      // the decided limit: no hit test for a scroll by name. Still a check that no false word is said about it
-      check(`${tag}: a scroll the page never received does not say its input may have run`, !(failed && saysMay), `${rec.line}\nreceived ${JSON.stringify(got)}`);
-      limits.push(`# limit: ${tag}: a scroll by name does not ask what lies over its element; ${failed ? 'it failed' : 'it passed'} with ${any ? `receipts ${JSON.stringify(got)}` : 'nothing received'} (${verdict})`);
-    } else if (moment === 'd') {
+    if (moment === 'd') {
       check(`${tag}: nothing reached the page (control: the element was never actionable)`, !any, JSON.stringify(got));
       check(`${tag}: a step the page never received does not report success`, failed, `${rec.line}\nreceived ${JSON.stringify(got)}`);
       check(`${tag}: …and does not say its input may have run`, !saysMay, `${rec.line}\nreceived ${JSON.stringify(got)}`);
