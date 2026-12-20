@@ -94,6 +94,53 @@ export function warnLegacyTls() {
     console.error('fastqa: invalid HTTPS certificates are accepted (0.3 default). Add .fastqa/config.json to be secure by default, or set FASTQA_IGNORE_HTTPS_ERRORS.');
 }
 export const DEFAULT_TIMEOUT = Number(env.FASTQA_TIMEOUT_MS || 5000);
+const notAnswering = new WeakMap();
+/** Thrown by pageRead: the page did not answer, said in plain words. */
+export class PageNotAnswering extends Error {
+    what;
+    ms;
+    constructor(what, ms) {
+        super(`the page did not answer for ${ms}ms (a script on it holds it, it is busy, or it is still loading): ${what} could not be read`);
+        this.what = what;
+        this.ms = ms;
+    }
+}
+/** The read of `page` that it has not answered, while it is still unanswered (see notAnswering). */
+export const unansweredRead = (page) => (page ? notAnswering.get(page) : undefined);
+/**
+ * One read of a page, bounded: given up `ms` after it started, and not started at all while an earlier read of that
+ * page is still unanswered. Then it throws PageNotAnswering; its late answer or failure is caught here. On a page that
+ * answers this costs one timer, and no round trip to the browser.
+ */
+export async function pageRead(page, what, read, ms = DEFAULT_TIMEOUT) {
+    const was = notAnswering.get(page);
+    if (was)
+        throw new PageNotAnswering(what, was.ms);
+    const p = read();
+    p.catch(() => { });
+    let timer;
+    const late = new Promise((r) => { timer = setTimeout(() => r('late'), ms); });
+    try {
+        const got = await Promise.race([p, late]);
+        if (got !== 'late')
+            return got;
+    }
+    finally {
+        clearTimeout(timer);
+    }
+    // not answered: kept until it settles (a page closed meanwhile rejects it, which ends it too)
+    noteNotAnswering(page, what, ms, p);
+    throw new PageNotAnswering(what, ms);
+}
+/** Keeps `p` as what `page` has not answered (a read, or with `input` an input of a step whose wait ran out: runner.ts), until it settles. */
+export function noteNotAnswering(page, what, ms, p, input) {
+    // since: when the page was first asked and gave no answer
+    const rec = { what, ms, p, since: Date.now() - ms, ...(input ? { input } : {}) };
+    notAnswering.set(page, rec);
+    const gone = () => { if (notAnswering.get(page) === rec)
+        notAnswering.delete(page); };
+    void p.then(gone, gone);
+}
 /** The page size of a session that asks for none, and of one that asks for a maximized window where there is no window. */
 export const DEFAULT_VIEWPORT = { width: 1280, height: 800 };
 /**
@@ -547,7 +594,12 @@ export class Session {
     }
     /** What the page probes saw since their previous drain (and starts a new window); undefined when none could be read. */
     async probeDrain() {
-        const parts = await Promise.all(this.probeFrames().map((f) => f.evaluate(() => window.__fqProbe?.drain()).catch(() => undefined)));
+        // a page that does not answer (it holds its main thread) gives none: what its probes saw meanwhile is not known
+        const page = this.page;
+        const all = () => Promise.all(this.probeFrames().map((f) => f.evaluate(() => window.__fqProbe?.drain()).catch(() => undefined)));
+        const parts = page ? await pageRead(page, 'what the page reported', all).catch(() => undefined) : await all();
+        if (!parts)
+            return undefined;
         const data = mergeProbes(parts);
         // the document of the page itself (the main frame comes first): which page a window was read on
         const doc = parts[0]?.doc;
@@ -1048,6 +1100,9 @@ export class Session {
      */
     async settle(maxMs = 2000, since) {
         const page = this.page;
+        // a page that has not answered an earlier read or input is not waited for again: it would only use up the wait
+        if (unansweredRead(page))
+            return;
         const start = Date.now();
         await page.waitForLoadState('domcontentloaded', { timeout: maxMs }).catch(() => { });
         const busy = () => (since === undefined ? this.inflight > 0 : this.inflightSince(since));
@@ -1062,11 +1117,15 @@ export class Session {
             // ago: how long since the action started. On a page with known steady movers the wait leaves their changes out
             // and ends early only after another change since then (see domSettleInPage)
             // keep: with reduced motion asked for, the page remembers the steady elements of this wait for one later look (motion.ts)
-            const dom = await page.evaluate(domSettleInPage, { quietMs: 80, maxMs: left, ago: since === undefined ? 0 : Date.now() - since, keep: this.motion === 'reduce' }).catch(() => undefined);
+            // a page that holds its main thread answers this only when it is free again: given up the step's wait after its
+            // own bound, and then the settle ends (the caller sees the page as not answering: unansweredRead)
+            let held = false;
+            const dom = await pageRead(page, 'the page after the step', () => page.evaluate(domSettleInPage, { quietMs: 80, maxMs: left, ago: since === undefined ? 0 : Date.now() - since, keep: this.motion === 'reduce' }), left + DEFAULT_TIMEOUT)
+                .catch((e) => { held = e instanceof PageNotAnswering; return undefined; });
             this.settled = dom && { url: page.url(), dom, page, gen: this.docGen };
             if (dom)
                 this.noteBusy(page.url(), dom);
-            if (this.starts === before || !busy() || Date.now() - start >= maxMs)
+            if (held || this.starts === before || !busy() || Date.now() - start >= maxMs)
                 break;
         }
     }
@@ -1144,8 +1203,14 @@ export class Session {
      * `o.over`: the screen part is read for a page of more lines than this, and holds at most this many (`items` is still
      * the page up to `max`, which a diff is made from).
      */
-    async snapshot(mode = 'interactive', root, max = Number(env.FASTQA_MAX_LINES || 250), o = {}) {
+    snapshot(mode = 'interactive', root, max = Number(env.FASTQA_MAX_LINES || 250), o = {}) {
+        // bounded by the wait of a step: a page that holds its main thread answers no part of the listing until it is
+        // free, and the listing is then given up (PageNotAnswering). Its late answer changes nothing of this session
         const page = this.page;
+        const live = { on: true };
+        return pageRead(page, 'the page', () => this.snapshotRead(page, live, mode, root, max, o)).catch((e) => { live.on = false; throw e; });
+    }
+    async snapshotRead(page, live, mode, root, max, o) {
         // what lies on top of a long page (an open dialog, a frame over the middle of the screen) is listed after the cut too
         let extra = root ? 0 : ON_TOP_LINES;
         let res;
@@ -1166,6 +1231,8 @@ export class Session {
         // a raw document (the answer of a data address shown as text): remembered, so that steps on it do not wait for
         // controls that a document without scripts will never get
         const rawType = res.page.raw?.type;
+        if (!live.on)
+            throw new Error('given up');
         if (!root)
             this.rawAt = rawType ? { page, gen: this.docGen, type: rawType } : undefined;
         this.refBase = Math.max(this.refBase, res.maxRef);
@@ -1349,6 +1416,8 @@ export class Session {
             }
         }
         // a control without a role of its own has no role a replay could check it by: its identity is not recorded
+        if (!live.on)
+            throw new Error('given up');
         for (const it of [...items, ...(screen?.items ?? [])])
             if (it.ref && it.hint)
                 this.hints.set(it.ref, { hint: it.hint, code: it.code, frame: it.frame, gen: this.docGen, id: it.plain ? undefined : identityOf(it.line), ...(it.dup ? { dup: it.dup } : {}) });
@@ -1378,9 +1447,14 @@ export class Session {
      * snapshot {seek}: only the lines whose text matches, over the whole page and its frames (or within root), as full
      * mode would list them: at most `max` lines, every line counted. Lines are given refs and hints as a listing gives them.
      */
-    async seek(seek, root, max = SEEK_LINES) {
+    seek(seek, root, max = SEEK_LINES) {
+        // bounded as a listing is (see snapshot)
         const pattern = seekPattern(seek);
         const page = this.page;
+        const live = { on: true };
+        return pageRead(page, 'the page', () => this.seekRead(page, live, pattern, root, max)).catch((e) => { live.on = false; throw e; });
+    }
+    async seekRead(page, live, pattern, root, max) {
         let res;
         for (let i = 0; i < 3 && !res; i++) {
             try {
@@ -1418,6 +1492,8 @@ export class Session {
                 catch { /* frame navigated or detached mid-snapshot */ }
             }
         }
+        if (!live.on)
+            throw new Error('given up');
         for (const it of items)
             if (it.ref && it.hint)
                 this.hints.set(it.ref, { hint: it.hint, code: it.code, frame: it.frame, gen: this.docGen, id: it.plain ? undefined : identityOf(it.line) });
@@ -1994,10 +2070,13 @@ export class Session {
         const page = this.page;
         // lines (a pattern with ^ or $): the text as the lines a person reads, a line break between blocks
         const arg = lines ? { lines: true } : undefined;
-        const out = [{ chain: [], text: String(await page.evaluate(deepTextInPage, arg).catch(() => '')) }];
-        for (const fr of await this.listFrames())
-            out.push({ chain: fr.chain, text: String(await fr.frame.evaluate(deepTextInPage, arg).catch(() => '')) });
-        return out;
+        // bounded by the wait of a step: a page that does not answer throws PageNotAnswering, never an empty text
+        return pageRead(page, 'the text of the page', async () => {
+            const out = [{ chain: [], text: String(await page.evaluate(deepTextInPage, arg).catch(() => '')) }];
+            for (const fr of await this.listFrames())
+                out.push({ chain: fr.chain, text: String(await fr.frame.evaluate(deepTextInPage, arg).catch(() => '')) });
+            return out;
+        });
     }
     /** Compact text: header + lines */
     static render(res, r = sharedRedactor) {
@@ -2757,17 +2836,21 @@ export class Session {
         // every capture asks here first: what the headed indicator shows is gone before any image is taken, and is back
         // when the call has ended (index.ts indicate)
         // (a session that never drew one answers at once). Not confirmed: the image is not called free of it
-        const layer = (await this.indicator.clear(page)) ? 'absent' : 'unknown';
+        // a page that holds its main thread can be neither asked nor captured: the capture is given up (PageNotAnswering)
+        // after the wait of a step, and never taken without its covers
+        const layer = (await pageRead(page, 'the page for a screenshot', () => this.indicator.clear(page))) ? 'absent' : 'unknown';
         const own = layer === 'unknown' ? "FastQA's own indicator of visual targeting (a teal glow at the edges, a cursor, a small label) could not be confirmed gone before this capture and may be in the image: it is not part of the page" : '';
         const shown = (l) => l.evaluateAll((els) => els.filter((e) => e.getClientRects().length).length).catch(() => 0);
         const pw = page.locator('input[type=password]');
         // only the positions leave the page, never a value; when the page cannot be asked, every password field is covered
         // `every` (a visual frame): every password field, found at the moment of the capture and not by a place in a list
         // that was read before it, so one that appears or is filled in between is covered as well
-        const filled = o.every ? undefined : await pw.evaluateAll((els) => els.flatMap((e, i) => (e.value && e.getClientRects().length ? [i] : []))).catch(() => undefined);
         const custom = (this.cfg?.privacy.maskSelectors ?? []).map((s) => page.locator(s));
-        const customShown = (await Promise.all(custom.map(shown))).reduce((a, b) => a + b, 0);
-        const pwCount = filled ? filled.length : await shown(pw);
+        const { filled, customShown, pwCount } = await pageRead(page, 'the page for a screenshot', async () => {
+            const filled = o.every ? undefined : await pw.evaluateAll((els) => els.flatMap((e, i) => (e.value && e.getClientRects().length ? [i] : []))).catch(() => undefined);
+            const customShown = (await Promise.all(custom.map(shown))).reduce((a, b) => a + b, 0);
+            return { filled, customShown, pwCount: filled ? filled.length : await shown(pw) };
+        });
         const parts = [
             pwCount ? `${pwCount} ${filled ? 'filled ' : ''}password field${pwCount === 1 ? '' : 's'}` : '',
             customShown ? `${customShown} element${customShown === 1 ? '' : 's'} from privacy.maskSelectors` : '',

@@ -1,6 +1,6 @@
 // The one place where steps are executed. MCP `open` / `act`, MCP `flow run` and the CLI all go through runBatch,
 // so action scopes, observation, detection and policy behave identically with and without a model.
-import { sleep } from './session.js';
+import { sleep, DEFAULT_TIMEOUT, pageRead, PageNotAnswering, unansweredRead } from './session.js';
 import { runStep, bind, labelOf, markedInPage } from './runner.js';
 import { summarize } from './quality/summary.js';
 import { INTERACTIVE, NAVIGATES } from './correlation/actions.js';
@@ -140,6 +140,12 @@ export async function runBatch(session, steps, o) {
         brokenImages(session, owner >= 0 ? watched[owner]?.action : undefined, data);
         return data;
     };
+    // a read of the page after a step: bounded by the wait of a step, and none once the page has not answered one (a
+    // script on it holds it). What it would have told is then not said: `none` stands for it
+    const ask = async (what, read, none) => {
+        const page = session.page;
+        return page ? pageRead(page, what, () => read(page)).catch(() => none) : none;
+    };
     // what the batch set, by control: the last entry of a control is the one a later step is expected to leave in it
     const entered = new Map();
     // the forms a click of this batch submitted: what each was sent with, and the listing its fields are named in
@@ -160,6 +166,7 @@ export async function runBatch(session, steps, o) {
     /** what was observed, as a key: when it is unchanged, judging the effects again would give the same result */
     const generation = () => `${windows.length}|${obs.stats.requests}|${obs.store.sequence}|${events.reduce((n, e) => n + (e?.length ?? 0), 0)}`;
     let judged;
+    let blind = false;
     try {
         for (let i = 0; i < steps.length; i++) {
             const step = steps[i];
@@ -235,7 +242,7 @@ export async function runBatch(session, steps, o) {
             // on a slowed-down CPU, the frames the page draws from now until a second after the step (see frames.ts)
             const framedPage = o.facts && session.cpu && FRAMED.test(step.do) ? session.page : undefined;
             if (framedPage)
-                await framedPage.evaluate(framesStart).catch(() => { });
+                await pageRead(framedPage, 'the frames of the page', () => framedPage.evaluate(framesStart)).catch(() => { });
             try {
                 // a value is tracked only where it can be said: facts are shown and a step that may change it follows
                 const track = !!o.facts && steps.slice(i + 1).some((x) => READ_AFTER.test(x.do));
@@ -283,13 +290,15 @@ export async function runBatch(session, steps, o) {
                 else if (r.ok && INTERACTIVE.test(step.do))
                     unsettled = true; // fill, type, hover…: the page may still react (a debounced save)
                 if (r.after) {
-                    const m = await r.after(!!o.facts);
+                    const after = r.after;
+                    const m = await ask('what the step moved', () => after(!!o.facts), undefined);
                     if (m)
                         facts[i].push(FACT + m);
                 } // swipe, scroll: what it moved
                 if (framedPage && r.ok && framedPage === session.page && session.cpu) {
                     const left = executedAt + FRAMES_MIN_MS - Date.now();
-                    const f = await framedPage.evaluate(framesRead, { minMs: left, capMs: Math.max(left, FRAMES_CAP_MS - (Date.now() - executedAt)) }).catch(() => undefined);
+                    const capMs = Math.max(left, FRAMES_CAP_MS - (Date.now() - executedAt));
+                    const f = await pageRead(framedPage, 'the frames of the page', () => framedPage.evaluate(framesRead, { minMs: left, capMs }), capMs + DEFAULT_TIMEOUT).catch(() => undefined);
                     const short = (u) => { try {
                         const x = new URL(u);
                         return session.redactor.pageUrl(x.origin + x.pathname);
@@ -350,8 +359,9 @@ export async function runBatch(session, steps, o) {
                 if (r.ok && o.kind === 'act' && session.pendingEntries.length && session.page && /^(click|dblclick|press|check|uncheck|select)$/.test(step.do)) {
                     const wrote = [...obs.requests.values()].find((q) => q.batchId === batch.batchId && q.association?.actionId === action.actionId && !/^(GET|HEAD|OPTIONS)$/.test(q.method) && q.status !== undefined && q.status < 400);
                     if (wrote) {
-                        const held = await session.page.evaluate(() => Array.from(document.querySelectorAll('input:not([type=checkbox]):not([type=radio]):not([type=hidden]),textarea')).map((e) => e.value.trim()).filter(Boolean)).catch(() => []);
-                        const saved = session.pendingEntries.splice(0).filter((e) => !(e.kind === 'text' && held.includes(e.value))).map((e) => ({ ...e, answered: wrote.status }));
+                        // a page that does not answer: what its fields hold is not known, so nothing is taken as saved
+                        const held = await ask('the fields of the page', (page) => page.evaluate(() => Array.from(document.querySelectorAll('input:not([type=checkbox]):not([type=radio]):not([type=hidden]),textarea')).map((e) => e.value.trim()).filter(Boolean)).catch(() => []), undefined);
+                        const saved = held ? session.pendingEntries.splice(0).filter((e) => !(e.kind === 'text' && held.includes(e.value))).map((e) => ({ ...e, answered: wrote.status })) : [];
                         if (saved.length) {
                             session.justSaved = saved;
                             session.entriesSaved++;
@@ -404,7 +414,7 @@ export async function runBatch(session, steps, o) {
                 // at its start, even when the address is the same. Only what the save itself made of the page is read.
                 if (steps.some((x, j) => j > i && j < lines.length && NAVIGATES.test(x.do)))
                     return undefined;
-                const now = await e.read().catch(() => undefined);
+                const now = await ask('a value the batch set', () => e.read(), undefined).catch(() => undefined);
                 if (!now)
                     return undefined;
                 // the step is named by its control, not by a bare ref: click "Update" says more than click "e12"
@@ -428,7 +438,7 @@ export async function runBatch(session, steps, o) {
         // bounded settle first: a debounced request or a late message is not a false alarm. The normal path never waits.
         let all = judge(session, watched, windows, events);
         judged = { all, gen: generation() };
-        if (!cancelled && all.some((e) => suspicious(e, obs))) {
+        if (!cancelled && !unansweredRead(session.page) && all.some((e) => suspicious(e, obs))) {
             // a page that is quiet may still have a timer pending (a debounced save, a delayed message): give the latest
             // action one second in all, then let the page settle
             const latest = Math.max(...watched.map((w) => w?.executedAt ?? 0));
@@ -449,7 +459,12 @@ export async function runBatch(session, steps, o) {
                 if (r.startedMs >= ms && r.firstParty && failed(r))
                     return true; return false; },
         };
+        // a page that did not answer after the steps: what its probes saw is not known, so no rule judges its effects (a
+        // click would read as one that did nothing) and no effect is said
+        blind = !!unansweredRead(session.page);
         for (const e of all) {
+            if (blind)
+                break;
             // for behaviour signatures: from what was already judged, no page access. Probe data comes from the page: a page
             // that tampers with it must never break a run.
             try {
@@ -484,7 +499,7 @@ export async function runBatch(session, steps, o) {
         // the fields of a submitted form that the page marks as wrong now: what a refusal without words is about (forms.ts)
         const marks = new Map();
         for (const [i, sub] of submits)
-            marks.set(i, new Set(await session.page?.evaluate(markedInPage, sub.fields.map((f) => f.ref)).catch(() => []) ?? []));
+            marks.set(i, new Set(await ask('the marked fields of the page', (page) => page.evaluate(markedInPage, sub.fields.map((f) => f.ref)).catch(() => []), [])));
         const refusalOf = (e, marked) => {
             const ps = [e.probe, e.gap].filter((p) => !!p);
             // a field an error message stands beside is named by it, in whatever language it is said
@@ -498,7 +513,7 @@ export async function runBatch(session, steps, o) {
             ...lines.flatMap((l, i) => {
                 const w = watched[i];
                 const e = w ? byStep.get(w.action.actionId) : undefined;
-                const said = e && !NAVIGATES.test(e.action.do) ? effectLine(e, events[i] ?? [], goneAfter(windows, i)) : undefined;
+                const said = e && !blind && !NAVIGATES.test(e.action.do) ? effectLine(e, events[i] ?? [], goneAfter(windows, i)) : undefined;
                 // a click that submitted a form: what its fields still wait for, once the form went out (forms.ts)
                 const sub = submits.get(i);
                 let more = [];
@@ -749,7 +764,8 @@ function brokenImages(session, action, data) {
 /** Configured UI expectations that follow a matching response (opt-in). Bounded: each check polls for at most its withinMs. */
 async function runStateChecks(session) {
     const q = session.obs.quality;
-    if (!q.stateChecks.length || !session.page || session.page.isClosed())
+    // a page that does not answer cannot be checked: the checks wait for a batch on a page that answers
+    if (!q.stateChecks.length || !session.page || session.page.isClosed() || unansweredRead(session.page))
         return;
     for (const c of q.stateChecks.splice(0)) {
         const want = c.expectText !== undefined;
@@ -760,7 +776,9 @@ async function runStateChecks(session) {
             try {
                 seen = (await session.deepTexts()).some((x) => x.text.includes(text));
             }
-            catch {
+            catch (e) {
+                if (e instanceof PageNotAnswering)
+                    return;
                 seen = false;
             }
             if (seen === want)

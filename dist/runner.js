@@ -1,5 +1,5 @@
 import { auditA11y } from './a11y.js';
-import { Session, DEFAULT_TIMEOUT, sleep, AmbiguousTargetError, TargetResolutionError, invalidSelector, seqOf, warnLegacyTls, offPageInPage, browserKind } from './session.js';
+import { Session, DEFAULT_TIMEOUT, sleep, noteNotAnswering, unansweredRead, pageRead, PageNotAnswering, AmbiguousTargetError, TargetResolutionError, invalidSelector, seqOf, warnLegacyTls, offPageInPage, browserKind } from './session.js';
 import { redactor as sharedRedactor } from './privacy/redact.js';
 import { dismissCookies, describeOutcome, COOKIE_CHOICES, COOKIE_WAIT_MS, COOKIE_RECHECK_MS } from './cookies.js';
 import { prepareUpload, accepts, sendAsBytes, asBytes } from './upload.js';
@@ -58,13 +58,14 @@ async function poll(signal, check, timeout, interval = 50) {
     do {
         if (signal?.aborted)
             throw new CancelledError();
-        // a target that can never be looked up (an invalid selector) is final: waiting would only end in a false answer
+        // a target that can never be looked up (an invalid selector) is final: waiting would only end in a false answer.
+        // So is a page that did not answer: no answer is not the answer that was checked for
         try {
             if (await check())
                 return true;
         }
         catch (e) {
-            if (e instanceof AmbiguousTargetError || (e instanceof TargetResolutionError && !e.retry))
+            if (e instanceof AmbiguousTargetError || (e instanceof TargetResolutionError && !e.retry) || e instanceof PageNotAnswering)
                 throw e; /* otherwise retry */
         }
         await sleep(interval);
@@ -634,6 +635,10 @@ export async function runStep(session, s, tmpl, o = {}) {
         // nor any before the page answered the raw input of an earlier step that it has not answered yet (unanswered)
         if (INPUT_STEPS.test(s.do))
             await unansweredBefore(page, timeout, session.signal);
+        // and no read of a page that has not answered an earlier read or input: it would wait as long, and its answer could
+        // not be told from the earlier one's
+        else if (PAGE_READ_STEPS.test(s.do) || (s.do === 'wait' && s.target))
+            await unansweredBefore(page, timeout, session.signal, true);
         if (s.point !== undefined || s.to !== undefined || s.do === 'drag') {
             // Aimed by a point of a visual frame (visual-frame.ts). Never recorded: a replay has no image and no one to look
             // at it. Every check runs here, at the moment of the input and inside the action the batch began, so what the
@@ -1850,6 +1855,12 @@ export async function runStep(session, s, tmpl, o = {}) {
         // an input that may have left before the step failed: said so, once, and never sent again (sentLine)
         const sent = e instanceof SentError ? e.message : sending ? sentLine(full, sending, page.isClosed()) : undefined;
         const msg = sent ?? pwFirstLine(full);
+        // a step whose wait ran out: whether the page still answers at all is asked once (a script that holds its main thread
+        // answers nothing). One that does not answer within a second (a busy page still does) is kept as not answering
+        // (session.ts pageRead), so no later step or read waits on it again. Only on this failure: a round trip of a
+        // millisecond to a page that answers
+        if (/^Timeout \d+ms exceeded/.test(pwFirstLine(full)) && !page.isClosed())
+            await pageRead(page, 'the page', () => page.evaluate(() => 1), 1000).catch(() => { });
         return { ok: false, ms: Date.now() - t0, line: `✗ ${label}${tookPart(took)}${taken}${whole} — ${msg}`, facts: [...facts, ...await explain(sent ?? full, s, target)] };
     }
 }
@@ -1972,28 +1983,34 @@ function sentWords(kind, how) {
  * Raw input of an earlier step that its page has not answered yet: a key press, typing, a wheel turn or a swipe whose
  * step ended (its time ran out, or the call was cancelled) while the page held its main thread. Such input is not taken
  * back: the page gets it once it answers again. Until then no further input goes to that page, as the two would reach it
- * together and what the later step observed would be the earlier one's work (unanswered). Once the page has answered
- * it, the page is acted on as before.
+ * together and what the later step observed would be the earlier one's work. Once the page has answered it, the page
+ * is acted on as before. It is kept with the reads of the page that it did not answer (session.ts noteNotAnswering), so
+ * that nothing else waits on that page meanwhile either.
  */
-const unanswered = new WeakMap();
-function leftUnanswered(page, kind, p) {
-    const rec = { kind, p };
-    unanswered.set(page, rec);
-    const gone = () => { if (unanswered.get(page) === rec)
-        unanswered.delete(page); };
-    void p.then(gone, gone);
+function leftUnanswered(page, kind, p, ms) {
+    noteNotAnswering(page, `the ${SENT_WORD[kind] ?? kind} of an earlier step`, ms, p, true);
 }
 /** The steps that send input to the page by name: the ones an unanswered earlier input keeps from the page. */
 const INPUT_STEPS = /^(click|dblclick|rightclick|hover|check|uncheck|fill|type|select|press|swipe|scroll|drag|upload)$/;
+/** The steps that read the page itself (a check of its address, its requests or its errors needs no answer of it). */
+const PAGE_READ_STEPS = /^(expect_(?!url$|request$|no_errors$|permission$)|read$)/;
 /**
- * Before an input step on a page that has not answered an earlier step's input: that input is waited for, within this
- * step's wait (a page that was held only for a moment answers it meanwhile). Answered, the step goes on; still
- * unanswered, the step fails before it sends anything. Costs one lookup where nothing of the kind happened.
+ * Before an input step on a page that has not answered an earlier step's input, or a read of it: that is waited for,
+ * within this step's wait (a page that was held only for a moment answers it meanwhile). Answered, the step goes on;
+ * still unanswered, the step fails before it sends anything. `check`: a step that reads the page, which then fails as
+ * not checked. Waited for once: a later step while the same thing is unanswered fails at once, so that a batch of many
+ * steps on a page that does not answer ends within one wait. Costs one lookup where nothing of the kind happened.
  */
-async function unansweredBefore(page, timeout, signal) {
-    const rec = unanswered.get(page);
+async function unansweredBefore(page, timeout, signal, check = false) {
+    const rec = unansweredRead(page);
     if (!rec)
         return;
+    const not = check ? 'it was not checked' : 'nothing was sent';
+    const why = () => rec.input
+        ? `the page has not yet answered ${rec.what}: ${not}${check ? '' : ', as the two would reach it together'}. The page gets that input once it answers; a wait step gives it time, and open {fresh: true} starts over`
+        : `the page has not answered for ${Date.now() - rec.since}ms (a script on it holds it, or it is busy): ${not}. A wait step gives it time, and open {fresh: true} starts over`;
+    if (rec.waited)
+        throw new Error(why());
     let timer;
     let onAbort;
     const end = await Promise.race([
@@ -2004,9 +2021,9 @@ async function unansweredBefore(page, timeout, signal) {
         signal?.removeEventListener('abort', onAbort); });
     if (end === 'cancelled')
         throw new CancelledError();
-    if (end === 'held' && unanswered.get(page) === rec) {
-        const w = SENT_WORD[rec.kind] ?? rec.kind;
-        throw new Error(`the page has not yet answered the ${w} of an earlier step: nothing was sent, as the two would reach it together. The page gets that ${w} once it answers; a wait step gives it time, and open {fresh: true} starts over`);
+    if (end === 'held' && unansweredRead(page) === rec) {
+        rec.waited = true;
+        throw new Error(why());
     }
 }
 /**
@@ -2023,7 +2040,7 @@ function rawInTime(page, kind, ms, signal) {
     return async (p) => {
         p.catch(() => { });
         if (over) {
-            leftUnanswered(page, kind, p);
+            leftUnanswered(page, kind, p, ms);
             throw over;
         }
         let timer;
@@ -2041,7 +2058,7 @@ function rawInTime(page, kind, ms, signal) {
         }
         catch (e) {
             if (e === over)
-                leftUnanswered(page, kind, p);
+                leftUnanswered(page, kind, p, ms);
             throw e;
         }
         finally {
