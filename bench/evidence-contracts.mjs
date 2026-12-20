@@ -516,6 +516,35 @@ const saysSampled = (out) => /F-\d{3}/.test(out) && /may be missing/.test(out);
   await s.close();
 }
 
+// ---- E5-5.7 (R89): batch and action together are one occurrence's, also when the session no longer holds the action
+// The session keeps its last thousand actions. A finding keeps the actions and batches of its latest occurrences: both
+// lists can hold an action and a batch that never met in one occurrence.
+{
+  const s = await connect({ prefix: 'fq-e5-5c-' });
+  await s.call('open', { url: `${base}/jobs`, fresh: true });
+  await s.call('act', { steps: [{ do: 'click', target: 'Task 1' }] });
+  await s.call('act', { steps: [{ do: 'click', target: 'Task 2' }] });
+  const m = await ids(s);
+  const [t1, t2] = [m.get('Task 1'), m.get('Task 2')];
+  check('E5-5.7 control: two occurrences, two actions, two batches', !!t1?.batch && !!t2?.batch && t1.batch !== t2.batch && t1.action !== t2.action, JSON.stringify([...m]));
+  const pair = (batch, action) => s.call('evidence', { view: 'findings', batch, action });
+  check('E5-5.7 control: with the actions held, the batch of one and the action of the other give nothing', !listsJobs(await pair(t1.batch, t2.action)) && !listsJobs(await pair(t2.batch, t1.action)));
+  // more actions than the session keeps: the two above are no longer in its list
+  const quiet = Array.from({ length: 50 }, () => ({ do: 'click', target: 'Quiet' }));
+  let ran = 0;
+  for (let i = 0; i < 21; i++) if (/50\/50|all 50|50 steps/.test(await s.call('act', { steps: quiet }))) ran++;
+  const tl = await s.call('evidence', { view: 'findings' });
+  check('E5-5.7 control: the session no longer holds the early actions (their names are gone from the finding row)', !tl.includes('click "Task 2"') && tl.includes(t2.action), `ran ${ran}\n${tl}`);
+  let out = await pair(t1.batch, t2.action);
+  check('E5-5.7 the batch of one occurrence and the action of another do not list the finding', !listsJobs(out), `${t1.batch} ${t2.action}\n${out}`);
+  out = await pair(t2.batch, t1.action);
+  check('E5-5.7 …nor the other way round', !listsJobs(out), `${t2.batch} ${t1.action}\n${out}`);
+  check('E5-5.7 …and nothing is said to be possibly missing: the finding holds both occurrences whole', !saysSampled(out), out);
+  check('E5-5.7 the batch and the action of one occurrence still list it', listsJobs(await pair(t2.batch, t2.action)) && listsJobs(await pair(t1.batch, t1.action)));
+  check('E5-5.7 each filter alone still lists it', listsJobs(await s.call('evidence', { view: 'findings', action: t2.action })) && listsJobs(await s.call('evidence', { view: 'findings', batch: t1.batch })));
+  await s.close();
+}
+
 // ---- E5-5.4: a late first occurrence and a prompt repeat
 {
   const s = await connect({ prefix: 'fq-e5-5c-' });

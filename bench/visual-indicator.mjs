@@ -1,5 +1,5 @@
 // The headed indicator (indicator.ts): what a person who watches the browser window is shown of visual targeting. A
-// soft teal glow around the page and a small label while the agent holds a visual frame; a cursor with a halo where an
+// soft teal glow around the page and a small label while the agent holds a visual frame; a painted cursor in a ring where an
 // action aimed by a point landed. It is one element under <html>, built in a world of its own, and it is kept away
 // from everything fastqa does: drawn only when a call has ended, taken away (confirmed) before the next one reads,
 // acts or captures. So no result, listing, finding or image may differ with it, a click goes through it, and the only
@@ -50,6 +50,9 @@ const teal = async (buf, type = 'jpeg', clip) => (await count(buf, type, clip)).
 // an image without the indicator: its outer strips hold next to none of its green (the glow has twenty thousand
 // pixels there; the text of a button in a corner has a few of any colour at its edges)
 const clear = async (buf) => (await teal(buf, 'jpeg', 'edges')) < 300;
+// the painted cursor (an arrow in an open ring) has some 270 pixels of its green in the 60 by 60 around its point; a
+// place without it has a few tens at most (the glow is faint there)
+const CURSOR = 150;
 
 // ---------------------------------------------------------------- the layer itself, in a real page
 {
@@ -93,7 +96,7 @@ const clear = async (buf) => (await teal(buf, 'jpeg', 'edges')) < 300;
   comesIn(); ind.show(p, AT.rows.edit[0]); await pause(400);
   const curShot = await shot();
   const near = [AT.rows.edit[0].x - 30, AT.rows.edit[0].y - 30, 60, 60];
-  check('the cursor and its halo are drawn at the point', (await teal(curShot, 'png', near)) > (await teal(glowShot, 'png', near)) + 300, `${await teal(glowShot, 'png', near)} → ${await teal(curShot, 'png', near)}`);
+  check('the cursor and its ring are drawn at the point', (await teal(curShot, 'png', near)) > (await teal(glowShot, 'png', near)) + CURSOR, `${await teal(glowShot, 'png', near)} → ${await teal(curShot, 'png', near)}`);
   check('…with one layer in the page, not two', (await layers()) === 1);
   check('…and the glow that was there does not fade in again: only the cursor does', comesIn() === '140', fades.join());
   check('what lies at the point is still the button', JSON.parse(await about()).at === 'BUTTON');
@@ -132,30 +135,30 @@ const clear = async (buf) => (await teal(buf, 'jpeg', 'edges')) < 300;
     moves.length = 0;
     cur.show(p, A); await pause(900);
     const onA = await shot();
-    check('the cursor stays where the action landed: it does not fade away', (await at(onA, A)) > 300 && (await layers()) === 1, String(await at(onA, A)));
+    check('the cursor stays where the action landed: it does not fade away', (await at(onA, A)) > CURSOR && (await layers()) === 1, String(await at(onA, A)));
     check('…the first one of a stretch has nowhere to come from: it does not glide', !moves.includes(GLIDE_MS) && !moves.includes(DRAG_GLIDE_MS), moves.join());
     await cur.hide(); check('…a capture takes it away with the glow', (await layers()) === 0);
     cur.show(p); await pause(300);
-    check('…and it is back in its place afterwards', (await at(await shot(), A)) > 300);
+    check('…and it is back in its place afterwards', (await at(await shot(), A)) > CURSOR);
     moves.length = 0;
     cur.show(p, B); await pause(150);
     check('the next action: the cursor glides there from where it stood', moves.includes(GLIDE_MS), moves.join());
     await pause(800);
     const onB = await shot();
-    check('…arrives where that action landed and has left the place before', (await at(onB, B)) > 300 && (await at(onB, A)) <= 5, `${await at(onB, B)} / ${await at(onB, A)}`);
+    check('…arrives where that action landed and has left the place before', (await at(onB, B)) > CURSOR && (await at(onB, A)) <= 5, `${await at(onB, B)} / ${await at(onB, A)}`);
     // a layer drawn again in the middle of a glide (a capture came at once) goes on with it
     moves.length = 0;
     cur.show(p, A); await pause(60); await cur.hide(); cur.show(p); await pause(150);
     check('a capture in the middle of a glide: the glide goes on afterwards', moves.filter((d) => d === GLIDE_MS).length === 2, moves.join());
     await pause(700);
-    check('…and ends where the action landed', (await at(await shot(), A)) > 300);
+    check('…and ends where the action landed', (await at(await shot(), A)) > CURSOR);
     // a drag: through its start to its end
     moves.length = 0;
     cur.show(p, C, B); await pause(150);
     check('a drag: the cursor goes through its start to its end', moves.includes(DRAG_GLIDE_MS), moves.join());
     await pause(900);
     const onC = await shot();
-    check('…and stands at its end', (await at(onC, C)) > 300 && (await at(onC, B)) <= 5 && (await at(onC, A)) <= 5, `${await at(onC, C)} / ${await at(onC, B)}`);
+    check('…and stands at its end', (await at(onC, C)) > CURSOR && (await at(onC, B)) <= 5 && (await at(onC, A)) <= 5, `${await at(onC, C)} / ${await at(onC, B)}`);
     check('…with the glow around it all the while', (await layers()) === 1 && cur.on === true && (await teal(onC, 'png', [200, 0, 400, 6])) > 600);
     // the stretch ends: it fades and is removed by itself
     cur.end(); await pause(150);
@@ -184,7 +187,7 @@ const clear = async (buf) => (await teal(buf, 'jpeg', 'edges')) < 300;
   const before = await q.screenshot({ type: 'png', caret: 'initial' });
   const ind2 = new Indicator(); ind2.show(q, { x: 400, y: 250 }); await pause(450);
   const during = await q.screenshot({ type: 'png', caret: 'initial' });
-  check('a strict policy, Trusted Types and a page that broke attachShadow, createElement and CSSStyleSheet: drawn all the same', (await teal(during, 'png')) > (await teal(before, 'png')) + 8000 && (await teal(during, 'png', [370, 220, 60, 60])) > 300, `${await teal(before, 'png')} → ${await teal(during, 'png')}`);
+  check('a strict policy, Trusted Types and a page that broke attachShadow, createElement and CSSStyleSheet: drawn all the same', (await teal(during, 'png')) > (await teal(before, 'png')) + 8000 && (await teal(during, 'png', [370, 220, 60, 60])) > CURSOR, `${await teal(before, 'png')} → ${await teal(during, 'png')}`);
   const tr = [800 - 14 - 124, 14, 124, 26], br = [800 - 14 - 124, 500 - 14 - 26, 124, 26];
   // (the label is a light pill: where it stands the dark pixels of this dark page go. The corner with the control keeps
   // its own, give or take the few at the edges of the button that the glow tints, which differ from one font renderer to another)
