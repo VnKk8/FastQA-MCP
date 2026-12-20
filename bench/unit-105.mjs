@@ -63,3 +63,26 @@ test('FQA-21: a new file is never written over an existing one, also when two wr
   assert.match(readFileSync(f, 'utf8'), /^writer \d$/, 'the file is one writer\'s complete content');
   assert.deepEqual(readdirSync(dir), ['flow.json'], 'no temp file is left behind');
 });
+
+test('an image the agent asked for is still there after it was kept, also with the bound full of failure screenshots', async () => {
+  const { saveShot } = await import('../dist/dirs.js');
+  const { mkdtempSync, mkdirSync, writeFileSync, readdirSync, existsSync, utimesSync } = await import('node:fs');
+  const os = await import('node:os'); const path = await import('node:path');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'fq-shots-')); const art = path.join(dir, 'artifacts'); mkdirSync(art);
+  const before = process.env.FASTQA_DIR; process.env.FASTQA_DIR = dir;
+  try {
+    // five failure screenshots, the bound is five: the first of them is the oldest file
+    for (let i = 0; i < 5; i++) { const f = path.join(art, `fail-${1700000000000 + i}.jpg`); writeFileSync(f, 'x'); utimesSync(f, new Date(1700000000000 + i * 1000), new Date(1700000000000 + i * 1000)); }
+    const kept = await saveShot(Buffer.from('image'), undefined, 5);
+    assert.ok(kept, 'a path is returned');
+    assert.ok(existsSync(kept), 'the file of the path that the result names exists');
+    const names = readdirSync(art).sort();
+    assert.equal(names.length, 5, 'the bound holds');
+    assert.ok(!names.includes('fail-1700000000000.jpg'), 'the oldest failure screenshot made room');
+    // with room, older images the agent asked for still go before failure screenshots
+    const second = await saveShot(Buffer.from('image'), 'b', 5);
+    assert.ok(second && existsSync(second), 'the second one is there');
+    assert.ok(!existsSync(kept), 'the older asked-for image went first');
+    assert.equal(readdirSync(art).filter((n) => n.startsWith('fail-')).length, 4);
+  } finally { if (before === undefined) delete process.env.FASTQA_DIR; else process.env.FASTQA_DIR = before; }
+});
