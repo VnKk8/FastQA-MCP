@@ -40,9 +40,15 @@ function start(): Helper {
  */
 const GIVEN_UP_MAX = 2;
 let givenUp = 0;
+/**
+ * ms: the time the caller gave the page to be made. The start in use is given up when it is about that old: a start
+ * another caller began since (after the one this caller waited for was given up) is younger and is kept. "About": a
+ * timer may fire a millisecond or two before its time, and the start this caller waited for all of its time would then
+ * read as too young, be kept, and refuse the next call for the length of its own bound.
+ */
 function giveUpStart(ms: number) {
   const h = helper;
-  if (!h || h.settled || Date.now() - h.since < ms || givenUp >= GIVEN_UP_MAX) return;
+  if (!h || h.settled || Date.now() - h.since < ms * 0.9 || givenUp >= GIVEN_UP_MAX) return;
   helper = undefined; clearTimeout(h.idle); givenUp++;
   void h.starting.then(b => closeBrowser(b, { maxMs: 3000 }), () => {}).finally(() => { givenUp--; });
 }
