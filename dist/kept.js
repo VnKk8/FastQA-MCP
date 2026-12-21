@@ -13,7 +13,9 @@ export function heldInPage(el) {
             return null;
         if (type === 'checkbox' || type === 'radio')
             return { kind: 'box', v: e.checked ? 'checked' : 'unchecked' };
-        return { kind: 'text', v: String(e.value), ...at };
+        // the same fields as in snapshot.ts (stateOf)
+        const masked = /one-time-code|current-password|new-password|\bcc-/i.test(e.autocomplete || '') || /\b(otp|pin|cvv|cvc|card.?number|iban|ssn|secret|token|passcode)\b/i.test(`${e.name || ''} ${e.id || ''}`.replace(/[_-]/g, ' '));
+        return { kind: 'text', v: String(e.value), ...at, ...(masked ? { masked } : {}) };
     }
     if (tag === 'textarea')
         return { kind: 'text', v: String(e.value), ...at };
@@ -23,6 +25,15 @@ export function heldInPage(el) {
     if (checked === 'true' || checked === 'false')
         return { kind: 'box', v: checked === 'true' ? 'checked' : 'unchecked' };
     return null;
+}
+/** Whether two locators find the same control now (a label counts as the control it names). Not waited for. */
+export async function sameControl(a, b) {
+    const other = await b.elementHandle({ timeout: 300 }).catch(() => null);
+    if (!other)
+        return false;
+    const same = await a.evaluate((x, y) => { const c = (e) => (e.tagName === 'LABEL' && e.control) || e; return c(x) === c(y); }, other, { timeout: 300 }).catch(() => false);
+    await other.dispose().catch(() => { });
+    return same;
 }
 /**
  * The numbers a text can stand for, when it is a number and nothing else: "1,000.00" is 1000, "12,50" is 12.5, and
@@ -362,7 +373,7 @@ export function keptLine(was, now, after) {
         return sameValue(was.v, now.v, { lang, kind: 'list' }) ? undefined : `shows ${JSON.stringify(cut(now.v))} after ${after}, not the ${JSON.stringify(cut(was.v))} chosen`;
     if (now.v === '' || sameValue(was.v, now.v, { lang }))
         return undefined;
-    return `holds ${JSON.stringify(cut(now.v))} after ${after}, not the ${JSON.stringify(cut(was.v))} entered`;
+    return `holds ${now.masked ? 'another value' : JSON.stringify(cut(now.v))} after ${after}, not the ${JSON.stringify(cut(was.v))} entered`;
 }
 /** A text of the batch that was set and is empty now: the form was reset or drawn empty, as after a submit. */
 export const emptied = (was, now) => was.kind === 'text' && now.kind === 'text' && was.v !== '' && now.v === '';

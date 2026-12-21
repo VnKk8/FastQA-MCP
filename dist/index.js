@@ -17,7 +17,7 @@ import { Marks, checkKey, checkPlace, failedWords, expectedWords, pagePath, revi
 import { pageLeads } from './leads.js';
 import { STEP_KINDS, labelOf, boundedAudit, CancelledError } from './runner.js';
 import { runBatch, READS_MAX, READS_ONLY, qualityOf, structured } from './exec.js';
-import { saveFlow, loadFlow, listFlows, runSuite, exportFlow, recentRuns, FLOW_DIR, MAX_WORKERS } from './flows.js';
+import { saveFlow, loadFlow, listFlows, runSuite, exportFlow, recentRuns, FlowFileTaken, FLOW_DIR, MAX_WORKERS } from './flows.js';
 import { renderMatrix } from './permissions.js';
 import { recordBehaviour } from './quality/baseline.js';
 import { pruneScreenshots, saveShot, FileExistsError, safe, useRootDir, outsideProject, writeAtomic, takeHomeNote } from './dirs.js';
@@ -40,6 +40,8 @@ import { VERSION } from './version.js';
 import { COOKIE_CHOICES } from './cookies.js';
 import { closest, pageLine, eventText, tieLine, describedLine, nowLine, rawLine, rawKind, FACT } from './facts.js';
 import { AGENT_GUIDE } from './guide.js';
+import { ChainError, openFieldsOnly } from './chain.js';
+import { looksLikeSelector } from './util/selector.js';
 import { attachSkills } from './skills.js';
 import { Plan, noPlan } from './plan.js';
 import { formIdeas, renderFormIdeas, ideaExamples } from './forms.js';
@@ -836,7 +838,7 @@ server.registerTool('open', {
         + (browserKind(session.browser) === 'bundled' ? install.news() : fallbackLine(browserKind(session.browser) ?? '', fallbackReason(session.browser), install.state, { version: install.version, now: Date.now() }));
     // data leads of the page opened, when it holds a table (one evaluation)
     const openPage = session.page;
-    const openLeads = (await pageRead(openPage, 'the leads of the page', () => pageLeads(openPage, session.leadsSaid, (snap.page?.tables ?? 0) > 0, { entries: session.justSaved })).catch(() => [])).map((l) => `\n↳ lead: ${l}`).join('');
+    const openLeads = (await pageRead(openPage, 'the leads of the page', () => pageLeads(openPage, session.leadsSaid, (snap.page?.tables ?? 0) > 0, session.saves)).catch(() => [])).map((l) => `\n↳ lead: ${l}`).join('');
     return text(session, `${page}${pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0, ideas ? ideaExamples(ideas, session.ideasSaid) : undefined)}${layout}${busy}${motionFact}${shell}${said}${openLeads}${happened}${second}${guardLine}${banner}${planNoted}${planned}\n(${Date.now() - t0}ms)${tag(lane)}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
 }, { opens: true, settles: (a) => !!a?.fresh, files: true }));
 /** " · session time 4m36s" at the end of an act result's QA line: the time since the session's first open. The agent cannot read a clock, and guesses badly without one. */
@@ -1007,7 +1009,9 @@ function textLine(f, tail) {
     if (!parts.length)
         return '';
     const more = lines.length - parts.length;
-    return `\n↳ text ${f.order ? 'in another order now' : f.same ? 'now on the page' : f.first || f.view ? 'on this page' : 'new on this page'}: ${parts.join(' · ')}${more > 0 ? ` (+${more} more: snapshot {mode:"full"} lists all)` : ''}`;
+    // a long page is not read to its end: what was read is not the count of what there is
+    const rest = f.cut ? `(+${more} or more, the page is longer than was read: snapshot {seek: "…"} searches all of it)` : `(+${more} more: snapshot {mode:"full"} lists all)`;
+    return `\n↳ text ${f.order ? 'in another order now' : f.same ? 'now on the page' : f.first || f.view ? 'on this page' : 'new on this page'}: ${parts.join(' · ')}${more > 0 ? ` ${rest}` : ''}`;
 }
 const StepSchema = z.object({
     do: z.enum(STEP_KINDS),
@@ -1231,8 +1235,7 @@ server.registerTool('act', {
             return text(session, pauseRun(session, run.id, run.session));
         if (!session.page && run.session === undefined)
             return text(session, 'No page open. Call open first.');
-        session.pendingEntries = [];
-        session.justSaved = [];
+        session.forgetSaves();
         const r = await resumeRun(session, run.id, { scope, ...sh.hooks, checkpoint: run.checkpoint, value: run.value, command: run.command, session: run.session, planItem: plan_item });
         const result = await asking(r);
         if (!isInputRequiredResult(result))
@@ -1243,8 +1246,7 @@ server.registerTool('act', {
     if (!session.page)
         return text(session, 'No page open. Call open first.');
     // what was entered and saved counts within one call only (leads.ts echoLeads): a new call starts afresh
-    session.pendingEntries = [];
-    session.justSaved = [];
+    session.forgetSaves();
     // recheck: a failed check again, alone, on its page as it is now; on another page it would say nothing of the failure
     let rechecked;
     if (recheck !== undefined) {
@@ -1581,7 +1583,7 @@ server.registerTool('act', {
     const textSaid = unread ? '' : textLine(session.textFacts(snap.url, snap.texts, snap), tail);
     // data leads of a page the batch arrived at, or listed in full: only when it holds a table (one evaluation)
     const leadsPage = session.page;
-    const leadsAt = !failed && !stuck && !unread && (snapshot === 'full' || moved(snap.url) || session.entriesSaved !== savedBefore) ? await pageRead(leadsPage, 'the leads of the page', () => pageLeads(leadsPage, session.leadsSaid, (snap.page?.tables ?? 0) > 0, { typed: session.typed, entries: session.justSaved })).catch(() => []) : [];
+    const leadsAt = !failed && !stuck && !unread && (snapshot === 'full' || moved(snap.url) || session.entriesSaved !== savedBefore) ? await pageRead(leadsPage, 'the leads of the page', () => pageLeads(leadsPage, session.leadsSaid, (snap.page?.tables ?? 0) > 0, { typed: session.typed, ...session.saves })).catch(() => []) : [];
     const leadLines = leadsAt.map((l) => `\n↳ lead: ${l}`).join('');
     const said = (last.do === 'read' && !last.target && !last.value && !failed && b.paused === undefined) || snap.page?.raw?.text !== undefined ? '' : textSaid;
     // a large picture on the screen that shows something else than before the batch (a gallery moved on): one line
@@ -1629,6 +1631,16 @@ server.registerTool('snapshot', {
     }),
 }, tool(async ({ mode = 'interactive', root, seek }, lane) => {
     const session = lane.session;
+    if (root !== undefined) {
+        try {
+            root = openFieldsOnly(root);
+        }
+        catch (e) {
+            if (e instanceof ChainError)
+                return text(session, `Nothing listed: ${e.message}.`);
+            throw e;
+        }
+    }
     if (!session.page)
         return text(session, 'No page open. Call open first.');
     const rootSaid = (p) => (p === 'invalid'
@@ -1814,7 +1826,7 @@ async function shoot(session, lane, target, full_page, visual) {
     let as = '';
     try {
         taken = target
-            ? await (async () => { const r = await session.resolve(target, 'any'); as = r.taken ?? ''; return pageRead(page, 'a screenshot', () => r.loc.screenshot({ type: 'jpeg', quality: 60, mask, maskColor })); })()
+            ? await (async () => { const r = await session.resolve(looksLikeSelector(target) ? openFieldsOnly(target) : target, 'any'); as = r.taken ?? ''; return pageRead(page, 'a screenshot', () => r.loc.screenshot({ type: 'jpeg', quality: 60, mask, maskColor })); })()
             : await pageRead(page, 'a screenshot', () => page.screenshot({ type: 'jpeg', quality: 60, fullPage: !!full_page, mask, maskColor }));
     }
     catch (e) {
@@ -2051,6 +2063,8 @@ server.registerTool('flow', {
                 p = await saveFlow(name, session.tape, session.redactor, { exclusive: !!lane.key && owner === undefined });
             }
             catch (e) {
+                if (e instanceof FlowFileTaken)
+                    return text(session, `Not saved: the name ${JSON.stringify(name)} gives the file ${e.file}, which holds the flow ${JSON.stringify(e.owner)}. Save under that name to replace it, or choose a name that differs in more than signs and spaces.`);
                 if (e instanceof FileExistsError)
                     return text(session, `Not saved: a flow named "${name}" exists already. Choose another name (e.g. "${lane.key}-${name}"), so no other session's flow is replaced.`);
                 throw e;

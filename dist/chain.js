@@ -9,6 +9,102 @@ const MAX_ARG = 2_000;
 const MAX_RE = 500;
 export class ChainError extends Error {
 }
+// A selector that tests the value attribute tells a hidden or password field's value by matching or not, a character at a
+// time. The attribute can be written in many ways: with a comment or an escape in its name ([/**/value], [\76 alue]), with
+// a namespace, in XPath as @value, attribute::value or any attribute at once (@*).
+const GAP = String.raw `(?:\s|/\*[^]*?\*/)*`;
+const letter = (c, hex) => String.raw `(?:${c}|\\0{0,4}(?:${hex})(?:\r\n|\s)?${/[a-f]/.test(c) ? '' : String.raw `|\\${c}`})`;
+const VALUE = letter('v', '76|56') + letter('a', '61|41') + letter('l', '6c|4c') + letter('u', '75|55') + letter('e', '65|45');
+const CSS_VALUE = String.raw `\[${GAP}(?:(?:\*|[\w-]*)\|${GAP})?${VALUE}`;
+const XPATH_ATTR = String.raw `(?:@|\battribute\s*::)\s*`;
+const ANY_VALUE = new RegExp(`${CSS_VALUE}(?![\\w-])|${XPATH_ATTR}(?:\\*|value(?![\\w.-])|node\\s*\\()|internal:|(?:^|>>|=)\\s*\\*?\\s*(?:_react|_vue|aria-template)\\s*=`, 'i');
+/** Whether a selector tests the value attribute, in whatever way it is written. */
+export const testsValue = (selector) => ANY_VALUE.test(selector);
+const OPEN_FIELDS = ':not([type=hidden],[type=password])';
+const XPATH_TYPE = 'translate(../@type,"HIDENPASWOR","hidenpaswor")';
+const CSS_STRING = String.raw `"(?:[^"\\]|\\[^])*"|'(?:[^'\\]|\\[^])*'`;
+const CSS_NAME = String.raw `\[\s*(?:(?:\*|[\w-]*)\|\s*)?${VALUE}\s*`;
+const CSS_LITERAL = String.raw `=\s*(?:${CSS_STRING}|(?:[^\]"'\\/]|\\[^])*)\s*(?:[is]\s*)?\]`;
+// CSS, read from the left, so that what stands in a string is a string: a string or an escape; a test for a part of the
+// value; one for the whole of it, or for there being one; and what names the value in another way, or could hide that (a
+// comment, a quote that is not closed)
+const CSS_READ = new RegExp(String.raw `(${CSS_STRING}|\\[^])|(${CSS_NAME}[~|^$*]${CSS_LITERAL})|(${CSS_NAME}(?:${CSS_LITERAL}|\]))|/\*|["']|${CSS_VALUE}(?![\w-])`, 'gi');
+// XPath: a string; a test for the whole value, or for there being one ([@value], not(@value), @value != ""); any other
+// use of the value, or of every attribute at once
+const XPATH_READ = new RegExp(String.raw `("[^"]*"|'[^']*')|(${XPATH_ATTR}value\s*!?=\s*(?:"[^"]*"|'[^']*')(?!\s*(?:[-+*<>]|div\b|mod\b))|(?<=(?:\[|\bnot\s*\(|\bboolean\s*\(|\band\s|\bor\s)\s*)${XPATH_ATTR}value(?=\s*(?:[\])]|and\b|or\b)))|${XPATH_ATTR}(?:\*|value(?![\w.-])|node\s*\(\s*\))`, 'gi');
+const VALUE_REFUSED = 'a selector that looks into a value in this way is not run (it would tell a hidden or password value): write it as css=input[value^="…"], or find the element by its text, label or name';
+/** The parts of a selector, apart at each >> outside quotes, exactly as the driver reads them (its parseSelectorString). */
+function partsOf(selector) {
+    const out = [];
+    let from = 0;
+    let quote = '';
+    for (let i = 0; i < selector.length; i++) {
+        const c = selector[i];
+        if (c === '\\')
+            i++;
+        else if (c === quote)
+            quote = '';
+        else if (!quote && (c === '"' || c === "'" || c === '`') && !/^\s*text\s*=(.+)$/.test(selector.slice(from, i)))
+            quote = c;
+        else if (!quote && c === '>' && selector[i + 1] === '>') {
+            out.push(selector.slice(from, i));
+            from = i + 2;
+            i++;
+        }
+    }
+    return [...out, selector.slice(from)];
+}
+/** What the driver takes a part for: the name before its first "=", or by its first signs. */
+function engineOf(part) {
+    const p = part.trim();
+    const name = p.includes('=') ? p.slice(0, p.indexOf('=')).trim() : '';
+    if (/^[\w\-+:*]+$/.test(name))
+        return name.replace(/^\*/, '');
+    if (p.length > 1 && /^["']/.test(p) && p.endsWith(p[0]))
+        return 'text';
+    return /^\(*\/\//.test(p) || p.startsWith('..') ? 'xpath' : 'css';
+}
+function openPart(part) {
+    const engine = engineOf(part);
+    const body = part.indexOf('=') + 1;
+    if (/^css(:light)?$/.test(engine))
+        return part.replace(CSS_READ, (m, text, some, whole) => {
+            if (!text && !some && !whole)
+                throw new ChainError(VALUE_REFUSED);
+            return some ? m + OPEN_FIELDS : m;
+        });
+    if (/^xpath(:light)?$/.test(engine))
+        return part.replace(XPATH_READ, (m, text, whole) => (text || whole ? m : `${m}[not(name()="value" and (${XPATH_TYPE}="hidden" or ${XPATH_TYPE}="password"))]`));
+    if (/^internal:(has|has-not|and|or|chain)$/.test(engine)) {
+        let inner;
+        try {
+            inner = JSON.parse(part.slice(body));
+        }
+        catch {
+            return part;
+        } // the driver does not read it either
+        return typeof inner === 'string' ? part.slice(0, body) + JSON.stringify(partsOf(inner).map(openPart).join('>>')) : part;
+    }
+    // an attribute named to the driver, a component's property, a field's text in a template of the page's tree
+    if ((/^internal:(attr|testid)$/.test(engine) && /^[^=\]]*(?:value|[\\"'])/i.test(part.slice(body))) || (/^_(react|vue)$/.test(engine) && /value|\\/i.test(part)) || engine === 'aria-template')
+        throw new ChainError(VALUE_REFUSED);
+    return part;
+}
+/**
+ * A step's own selector may look for a part of a value ([value^="Save"]): a button is found by it. Password and hidden
+ * fields are left out of such a match, at the test itself and so wherever it stands in the selector, whether it would
+ * match them or not: a guess at their value reads the same right or wrong. A test for a whole value, or for there being
+ * one, stays as it is. A test written in a way that is not known here is refused (ChainError), whatever the guess.
+ */
+export function openFieldsOnly(selector) {
+    if (selector.startsWith(CHAIN_PREFIX) || !testsValue(selector))
+        return selector;
+    // a leading css= is taken off before the driver reads the rest (session.ts, runner.ts)
+    const lead = selector.startsWith('css=') ? 'css=' : '';
+    return lead + partsOf(selector.slice(lead.length)).map(openPart).join('>>');
+}
+/** Said when such a selector finds something else than expected. */
+export const openFieldsNote = (selector) => (selector.includes(OPEN_FIELDS) || selector.includes('HIDENPASWOR') ? ' (a match on a part of a value leaves password and hidden fields out)' : '');
 /** A value from a chain: a string, number or boolean, a /regex/ ({__re, flags}), or finder options of those. */
 function revive(v, depth = 0) {
     if (typeof v === 'string') {
@@ -66,7 +162,7 @@ export function buildChain(page, chain) {
         // a selector on the value attribute (CSS [value…], XPath @value, Playwright's internal engines) would tell a hidden or
         // password field's value by matching or not, character by character (FQA-199): an element is found by its role,
         // label, text or test id instead
-        if (p.m === 'locator' && typeof a[0] === 'string' && /\[\s*value\b|@value\b|internal:/i.test(a[0]))
+        if (p.m === 'locator' && typeof a[0] === 'string' && testsValue(a[0]))
             throw new ChainError('a selector on the value attribute is not available in a script (it would tell a hidden or password value): find the element by its role, label, text or test id');
         if (FIND.has(p.m)) {
             cur = cur[p.m](...a);

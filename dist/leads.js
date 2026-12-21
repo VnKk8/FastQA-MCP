@@ -9,6 +9,7 @@
  * tablesInPage runs in the page (one evaluation, only where fastqa reads a page anyway: a read step, a script's
  * actions, an act's final page that holds a table). The rest is plain functions over what it returned.
  */
+import { sameValue } from './kept.js';
 const MAX_TABLES = 12;
 const MAX_ROWS = 80;
 const MAX_COLS = 14;
@@ -47,10 +48,34 @@ export function tablesInPage(o) {
         const cut = Math.max(0, body.length - 80);
         const hidden = Array.from(t.querySelectorAll('tr')).filter((r) => r.closest('table') === t && !vis(r)).length;
         let paged = false;
-        for (let box = t.parentElement, up = 0; box && up < 3 && !paged; box = box.parentElement, up++) {
+        // the page's range ("1–25 of 124", "Page 2 of 5") beside the table, above or below it: what stands before and after
+        // it in its box and the two around that, up to another table; in its caption or its foot too
+        const near = (at) => {
+            let s = '';
+            for (const dir of ['previousSibling', 'nextSibling']) {
+                let read = 0;
+                for (let n = at[dir]; n && read < 2000; n = n[dir]) {
+                    // another list ends the search; a table of a line or two is a pager or a foot
+                    if (n.nodeType === 1 && [n, ...Array.from(n.querySelectorAll('table'))].some((x) => x.tagName === 'TABLE' && x.rows.length > 2))
+                        break;
+                    const x = (n.nodeType === 1 ? (/^(SCRIPT|STYLE|TEMPLATE)$/.test(n.tagName) ? '' : n.innerText) : n.nodeType === 3 ? n.textContent : '') ?? '';
+                    s += ' ' + (dir === 'nextSibling' ? x.slice(0, 2000) : x.slice(-2000));
+                    read += x.length;
+                }
+                s += ' · ';
+            }
+            return s.replace(/\s+/g, ' ');
+        };
+        const range = /\b\d+\s*[-–]\s*\d+\s+(of|von|de|sur|из|od|z|di|van|av|af)\s+\d+\b|\b(page|seite|página|pagina|strana|strona)\s+\d+\s+(of|von|de|sur|z|di|van|od)\s+\d+\b/i;
+        // its own parts that hold no row of the list: caption, head, foot, and a row of one cell
+        const parts = [t.caption, t.tHead, headRow, t.tFoot, ...trs.filter((r) => r.children.length === 1).slice(0, 10)];
+        if (parts.some((x) => x && range.test(x.innerText.slice(0, 2000).replace(/\s+/g, ' '))))
+            paged = true;
+        let inBox = t;
+        for (let box = t.parentElement, up = 0; box && up < 3 && !paged; inBox = box, box = box.parentElement, up++) {
             if (box.querySelector('nav[aria-label*="agin" i], [class*="paginat" i], [class*="pager" i], a[rel="next"], [aria-label*="next page" i]'))
                 paged = true;
-            else if (/\b\d+\s*[-–]\s*\d+\s+(of|von|de|sur|из|od|z|di|van|av|af)\s+\d+\b|\b(page|seite|página|pagina|strana|strona)\s+\d+\s+(of|von|de|sur|z|di|van|od)\s+\d+\b/i.test(txt(box).slice(0, 2000) || box.innerText?.slice(0, 2000) || ''))
+            else if (range.test(near(inBox)))
                 paged = true;
         }
         const sortedBy = headRow ? Array.from(headRow.children).find((c) => /^(ascending|descending)$/.test(c.getAttribute('aria-sort') || ''))?.textContent?.replace(/\s+/g, ' ').trim() : undefined;
@@ -481,16 +506,70 @@ export function echoLeads(p, entries, said, max = 4) {
     return out;
 }
 /**
+ * In the page: the fields and lists shown, each with its label and what it holds; of one element, only that one. Never a
+ * field whose value a listing does not show either (snapshot.ts stateOf: a password, a code, card data), a file or a
+ * hidden field.
+ */
+export function fieldsInPage(only) {
+    const words = (e) => {
+        if (!e)
+            return '';
+        const c = e.cloneNode(true);
+        c.querySelectorAll('input,select,textarea,button').forEach((x) => x.remove());
+        return (c.textContent ?? '').replace(/\s+/g, ' ').trim();
+    };
+    const out = [];
+    const one = only && (only.control ?? only);
+    for (const e of one ? [one].filter((x) => /^(INPUT|SELECT|TEXTAREA)$/.test(x.tagName)) : Array.from(document.querySelectorAll('input,select,textarea')).slice(0, 200)) {
+        if (/^(password|hidden|file|submit|button|reset|image|radio|checkbox)$/.test(e.type) || !(one || (e.checkVisibility?.() ?? e.offsetParent !== null)))
+            continue;
+        if (/one-time-code|current-password|new-password|\bcc-/i.test(e.getAttribute('autocomplete') ?? '') || /\b(otp|pin|cvv|cvc|card.?number|iban|ssn|secret|token|passcode)\b/i.test(`${e.getAttribute('name') ?? ''} ${e.id}`.replace(/[_-]/g, ' ')))
+            continue;
+        const by = e.getAttribute('aria-labelledby')?.split(/\s+/).map((id) => words(document.getElementById(id))).join(' ').trim();
+        const label = by || e.getAttribute('aria-label') || words(e.labels?.[0]) || e.placeholder || e.title || '';
+        if (!label && !one)
+            continue;
+        const o = e.tagName === 'SELECT' ? e.selectedOptions[0] : undefined;
+        out.push({ label: label.slice(0, 80), ...(e.tagName === 'SELECT' ? { kind: 'choice', v: o?.value ? o.text.trim() : '', alt: e.value, ...(o?.index === 0 && !o.hasAttribute('selected') ? { unset: true } : {}) }
+                : { kind: 'text', v: e.value.trim() }) });
+    }
+    return out;
+}
+/**
+ * Saved but not kept: the form the values were sent from, loaded again after the site accepted them, holds in a field
+ * exactly what stood there before. Only on a form that shows the saved record: another value that was changed with it is
+ * in its field, and no field that was filled from empty is empty again (a form for the next comment or entry). A short
+ * number or a date (a default of its own), a masked value and a list nobody chose in are left out.
+ */
+export function formLeads(fields, entries, lang, said, max = 4) {
+    const pairs = entries.flatMap((e) => { const f = fields.filter((x) => x.kind === e.kind && words(x.label) === words(e.label)); return f.length === 1 ? [{ e, f: f[0] }] : []; })
+        .map(({ e, f }) => ({ e, f, same: (v) => f.alt === v || sameValue(v, f.v, { lang }) }));
+    if (pairs.some(({ e, f }) => !e.before && !f.v) || !pairs.some(({ e, same }) => e.before && same(e.value) && !same(e.before)))
+        return [];
+    const own = (v) => !/^[\d\s.,:/+-]{0,7}$/.test(v) && !/•|\*{2}/.test(v) && !cellDate(v, lang);
+    const out = [];
+    for (const { e, f, same } of pairs) {
+        const key = `form|${e.label}|${e.value}`;
+        if (out.length >= max || said.has(key) || f.unset || !f.v || f.v !== e.before || same(e.value) || !own(f.v))
+            continue;
+        said.add(key);
+        out.push(`${sent(e)}; the form, opened again, holds ${q(f.v.length > 60 ? f.v.slice(0, 59) + '…' : f.v)} there, as before`);
+    }
+    return out;
+}
+/**
  * The new leads of the page open now: its tables' (only when it may hold one); the values the agent typed that it
- * shows changed (typedLeads); the values the agent saved that its record does not show (echoLeads). One evaluation
- * (tablesInPage, with the page's text lines when asked), none when there is nothing to look for.
+ * shows changed (typedLeads); the values the agent saved that its record does not show (echoLeads), or that its form
+ * does not hold when it is loaded again (formLeads). One evaluation (tablesInPage, with the page's text lines when
+ * asked), one more for such a form, none when there is nothing to look for.
  */
 export async function pageLeads(page, said, hasTable, o = {}) {
     const text = !!o.typed?.size;
-    if (!page || (hasTable === false && !text))
+    if (!page || (hasTable === false && !text && !o.form?.length))
         return [];
     const t = await page.evaluate(tablesInPage, { text }).catch(() => undefined);
     if (!t)
         return [];
-    return [...newLeads(t, said), ...(o.entries?.length ? echoLeads(t, o.entries, said) : []), ...(text && t.lines ? typedLeads(t.lines, o.typed, said) : [])];
+    const fields = o.form?.length ? await page.evaluate(fieldsInPage, undefined).catch(() => []) : [];
+    return [...(o.form?.length ? formLeads(fields, o.form, t.lang, said) : []), ...newLeads(t, said), ...(o.entries?.length ? echoLeads(t, o.entries, said) : []), ...(text && t.lines ? typedLeads(t.lines, o.typed, said) : [])];
 }

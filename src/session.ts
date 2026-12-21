@@ -167,7 +167,8 @@ export function warnLegacyTls() {
   warnedTls = true;
   console.error('fastqa: invalid HTTPS certificates are accepted (0.3 default). Add .fastqa/config.json to be secure by default, or set FASTQA_IGNORE_HTTPS_ERRORS.');
 }
-export const DEFAULT_TIMEOUT = Number(env.FASTQA_TIMEOUT_MS || 5000);
+/** How long a step waits by default. 0 is no wait of its own here either: the driver reads it as "no limit". */
+export const DEFAULT_TIMEOUT = Number(env.FASTQA_TIMEOUT_MS) > 0 ? Math.min(Number(env.FASTQA_TIMEOUT_MS), 600_000) : 5000;
 
 /**
  * A read of a page that the page did not answer in time: a script of the page holds its main thread, and the browser
@@ -370,7 +371,7 @@ export interface Diff { added: string[]; removed: string[]; stood: boolean[]; or
  * and before; `where`: where the new places of a text that stands more often now are; `runs`: the texts in the order
  * they stand when some repeat stands where it stands (util/text.ts, foldLines), each with its own count.
  */
-export interface TextFacts { same: boolean; first?: boolean; view?: boolean; lines: string[]; was?: Map<string, string>; times?: Map<string, string>; order?: true; where?: Map<string, string>; runs?: Array<{ t: string; times?: string }> }
+export interface TextFacts { same: boolean; /** the page holds more text than was read */ cut?: true; first?: boolean; view?: boolean; lines: string[]; was?: Map<string, string>; times?: Map<string, string>; order?: true; where?: Map<string, string>; runs?: Array<{ t: string; times?: string }> }
 /** A snapshot line without its ref and indentation: what stays the same when a page repeats an element. */
 const lineKey = (l: string) => l.replace(/^\s*(e\d+ )?/, '');
 /** The colour of the boxes that cover masked elements in screenshots. Neutral on purpose: Playwright's default (#FF00FF) reads as a styling bug of the page. */
@@ -406,6 +407,14 @@ export class Session {
   justSaved: Entry[] = [];
   /** values entered and not yet sent and accepted (exec.ts moves them to justSaved) */
   pendingEntries: Entry[] = [];
+  /** the same save, everything sent with it, with the address of its form and the document it was sent from (docGen) */
+  formSaved?: { url: string; gen: number; entries: Entry[] };
+  /** What was saved in this call, for the leads of the page open now; `form` once the form it was sent from is loaded again. */
+  get saves(): { entries: Entry[]; form?: Entry[] } {
+    const f = this.formSaved;
+    return { entries: this.justSaved, ...(f && f.gen !== this.docGen && this.page?.url().split('#')[0] === f.url ? { form: f.entries } : {}) };
+  }
+  forgetSaves() { this.pendingEntries = []; this.justSaved = []; this.formSaved = undefined; }
   /** counts entries saved, so that a result knows a save happened in its batch */
   entriesSaved = 0;
   /** the checks the user asked for, when the agent passed them on (plan.ts) */
@@ -1147,13 +1156,14 @@ export class Session {
     const whole = () => o.whole === true;
     const takeWhole = (r: { wholeLeft?: number; wholeCut?: boolean }) => { if (r.wholeLeft !== undefined) wholeLeft = r.wholeLeft; if (r.wholeCut) wholeCut = true; };
     const counts = new Map<string, number>(res.repeats ?? []);
-    let framesCut = false;
+    let framesCut = false; let textsCut = !!res.textsCut;
     const sayFrame = (r: { texts: string[]; repeats?: Array<[string, number]> }) => {
       const own = r.repeats?.length ? new Map(r.repeats) : undefined;
       for (const t of r.texts) {
         const n = own?.get(t) ?? 1;
         if (texts.includes(t)) { if (counts.has(t) || counts.size < 100) counts.set(t, (counts.get(t) ?? 1) + n); }
         else if (texts.length < 400) { texts.push(t); if (n > 1 && counts.size < 100) counts.set(t, n); }
+        else textsCut = true;
       }
     };
     let truncated = res.truncated;
@@ -1256,7 +1266,7 @@ export class Session {
     // a control without a role of its own has no role a replay could check it by: its identity is not recorded
     if (!live.on) throw new Error('given up');
     for (const it of [...items, ...(screen?.items ?? [])]) if (it.ref && it.hint) this.hints.set(it.ref, { hint: it.hint, code: it.code, frame: it.frame, gen: this.docGen, id: it.plain ? undefined : identityOf(it.line), ...(it.dup ? { dup: it.dup } : {}) });
-    return { items, truncated, url: res.url, title: res.title, page: res.page, texts, repeats: counts.size ? [...counts] : undefined, order: res.order, framesCut, top, screen, pics: res.pics, fate: res.fate, main: res.items.length, rootProblem: undefined as 'missing' | 'invalid' | undefined, wholeCut: wholeCut || undefined };
+    return { items, truncated, url: res.url, title: res.title, page: res.page, texts, repeats: counts.size ? [...counts] : undefined, order: res.order, framesCut, textsCut, top, screen, pics: res.pics, fate: res.fate, main: res.items.length, rootProblem: undefined as 'missing' | 'invalid' | undefined, wholeCut: wholeCut || undefined };
   }
 
   /** Whether a frame's element was in the page at the previous marked listing (1) or not (0); undefined: not known. */
@@ -1488,7 +1498,7 @@ export class Session {
    * or the next page of a list makes it) is asked for to read what it lists now: its rows were mostly said before, in
    * another order or on another page of the list, so there only what other pages of the site say as well is left out.
    */
-  textFacts(url: string, texts: string[], listed?: { items: SnapItem[]; truncated: boolean; repeats?: Array<[string, number]>; order?: number[]; framesCut?: boolean }): TextFacts | undefined {
+  textFacts(url: string, texts: string[], listed?: { items: SnapItem[]; truncated: boolean; repeats?: Array<[string, number]>; order?: number[]; framesCut?: boolean; textsCut?: boolean }): TextFacts | undefined {
     const page = url.split('#')[0];
     const path = page.split('?')[0];
     const prev = this.lastTexts;
@@ -1582,7 +1592,7 @@ export class Session {
       if (this.ctlOf.size > 2_000) this.ctlOf.clear();
       if (listed.truncated) this.ctlOf.delete(path); else this.ctlOf.set(path, now);
     }
-    return lines.length ? { same, ...(prev ? {} : { first: true }), ...(view ? { view } : {}), lines, ...(once ? { was: once } : {}), ...(times ? { times } : {}), ...(moved ? { order: true as const } : {}), ...(where ? { where } : {}), ...(runs ? { runs } : {}) } : undefined;
+    return lines.length ? { same, ...(listed?.textsCut ? { cut: true as const } : {}), ...(prev ? {} : { first: true }), ...(view ? { view } : {}), lines, ...(once ? { was: once } : {}), ...(times ? { times } : {}), ...(moved ? { order: true as const } : {}), ...(where ? { where } : {}), ...(runs ? { runs } : {}) } : undefined;
   }
 
   /** A closed session forgets what it showed: the next open starts a new history. */

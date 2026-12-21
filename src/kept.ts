@@ -9,8 +9,10 @@
  * say nothing. Whether it is a defect is the tester's call: a "+" button pressed after the fill changes the value as
  * well, and a quantity that is 1 again after "Add to cart" is right when the cart holds what was entered.
  */
+import type { Locator } from 'playwright';
+
 /** lang: the language the page says the control is in (its own lang or its page's), for month names in dates. */
-export interface Held { kind: 'text' | 'list' | 'box'; v: string; lang?: string }
+export interface Held { kind: 'text' | 'list' | 'box'; v: string; lang?: string; /** a listing masks what this field holds (a code, card data): the value is compared, never said */ masked?: boolean }
 
 /** In the page: what a control holds. null for what is never read (a password, a file, a hidden field) and for what is no control. */
 export function heldInPage(el: Element): Held | null {
@@ -24,13 +26,24 @@ export function heldInPage(el: Element): Held | null {
     const type = String(e.type || '').toLowerCase();
     if (type === 'password' || type === 'file' || type === 'hidden') return null;
     if (type === 'checkbox' || type === 'radio') return { kind: 'box', v: e.checked ? 'checked' : 'unchecked' };
-    return { kind: 'text', v: String(e.value), ...at };
+    // the same fields as in snapshot.ts (stateOf)
+    const masked = /one-time-code|current-password|new-password|\bcc-/i.test(e.autocomplete || '') || /\b(otp|pin|cvv|cvc|card.?number|iban|ssn|secret|token|passcode)\b/i.test(`${e.name || ''} ${e.id || ''}`.replace(/[_-]/g, ' '));
+    return { kind: 'text', v: String(e.value), ...at, ...(masked ? { masked } : {}) };
   }
   if (tag === 'textarea') return { kind: 'text', v: String(e.value), ...at };
   if (tag === 'select') return { kind: 'list', v: Array.from(e.selectedOptions as ArrayLike<any>).map((o) => String(o.label || o.textContent || '').trim()).join(', '), ...at };
   const checked = e.getAttribute ? e.getAttribute('aria-checked') : null;
   if (checked === 'true' || checked === 'false') return { kind: 'box', v: checked === 'true' ? 'checked' : 'unchecked' };
   return null;
+}
+
+/** Whether two locators find the same control now (a label counts as the control it names). Not waited for. */
+export async function sameControl(a: Locator, b: Locator): Promise<boolean> {
+  const other = await b.elementHandle({ timeout: 300 }).catch(() => null);
+  if (!other) return false;
+  const same = await a.evaluate((x, y) => { const c = (e: any) => (e.tagName === 'LABEL' && e.control) || e; return c(x) === c(y); }, other, { timeout: 300 }).catch(() => false);
+  await other.dispose().catch(() => {});
+  return same;
 }
 
 /**
@@ -322,7 +335,7 @@ export function keptLine(was: Held, now: Held, after: string): string | undefine
   const lang = now.lang ?? was.lang;
   if (was.kind === 'list') return sameValue(was.v, now.v, { lang, kind: 'list' }) ? undefined : `shows ${JSON.stringify(cut(now.v))} after ${after}, not the ${JSON.stringify(cut(was.v))} chosen`;
   if (now.v === '' || sameValue(was.v, now.v, { lang })) return undefined;
-  return `holds ${JSON.stringify(cut(now.v))} after ${after}, not the ${JSON.stringify(cut(was.v))} entered`;
+  return `holds ${now.masked ? 'another value' : JSON.stringify(cut(now.v))} after ${after}, not the ${JSON.stringify(cut(was.v))} entered`;
 }
 
 /** A text of the batch that was set and is empty now: the form was reset or drawn empty, as after a submit. */

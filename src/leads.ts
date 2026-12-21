@@ -9,6 +9,7 @@
  * tablesInPage runs in the page (one evaluation, only where fastqa reads a page anyway: a read step, a script's
  * actions, an act's final page that holds a table). The rest is plain functions over what it returned.
  */
+import { sameValue } from './kept.js';
 
 export interface TableModel {
   /** the table's caption or the nearest heading above it */
@@ -58,9 +59,30 @@ export function tablesInPage(o?: { text?: boolean }): PageTables & { lines?: str
     const cut = Math.max(0, body.length - 80);
     const hidden = Array.from(t.querySelectorAll('tr')).filter((r) => r.closest('table') === t && !vis(r)).length;
     let paged = false;
-    for (let box: Element | null = t.parentElement, up = 0; box && up < 3 && !paged; box = box.parentElement, up++) {
+    // the page's range ("1–25 of 124", "Page 2 of 5") beside the table, above or below it: what stands before and after
+    // it in its box and the two around that, up to another table; in its caption or its foot too
+    const near = (at: Element) => {
+      let s = '';
+      for (const dir of ['previousSibling', 'nextSibling'] as const) {
+        let read = 0;
+        for (let n = at[dir]; n && read < 2000; n = n[dir]) {
+          // another list ends the search; a table of a line or two is a pager or a foot
+          if (n.nodeType === 1 && [n as HTMLTableElement, ...Array.from((n as Element).querySelectorAll('table'))].some((x) => x.tagName === 'TABLE' && x.rows.length > 2)) break;
+          const x = (n.nodeType === 1 ? (/^(SCRIPT|STYLE|TEMPLATE)$/.test((n as Element).tagName) ? '' : (n as HTMLElement).innerText) : n.nodeType === 3 ? n.textContent : '') ?? '';
+          s += ' ' + (dir === 'nextSibling' ? x.slice(0, 2000) : x.slice(-2000)); read += x.length;
+        }
+        s += ' · ';
+      }
+      return s.replace(/\s+/g, ' ');
+    };
+    const range = /\b\d+\s*[-–]\s*\d+\s+(of|von|de|sur|из|od|z|di|van|av|af)\s+\d+\b|\b(page|seite|página|pagina|strana|strona)\s+\d+\s+(of|von|de|sur|z|di|van|od)\s+\d+\b/i;
+    // its own parts that hold no row of the list: caption, head, foot, and a row of one cell
+    const parts = [t.caption, t.tHead, headRow as HTMLElement | null, t.tFoot, ...trs.filter((r) => r.children.length === 1).slice(0, 10) as HTMLElement[]];
+    if (parts.some((x) => x && range.test(x.innerText.slice(0, 2000).replace(/\s+/g, ' ')))) paged = true;
+    let inBox: Element = t;
+    for (let box: Element | null = t.parentElement, up = 0; box && up < 3 && !paged; inBox = box, box = box.parentElement, up++) {
       if (box.querySelector('nav[aria-label*="agin" i], [class*="paginat" i], [class*="pager" i], a[rel="next"], [aria-label*="next page" i]')) paged = true;
-      else if (/\b\d+\s*[-–]\s*\d+\s+(of|von|de|sur|из|od|z|di|van|av|af)\s+\d+\b|\b(page|seite|página|pagina|strana|strona)\s+\d+\s+(of|von|de|sur|z|di|van|od)\s+\d+\b/i.test(txt(box).slice(0, 2000) || (box as HTMLElement).innerText?.slice(0, 2000) || '')) paged = true;
+      else if (range.test(near(inBox))) paged = true;
     }
     const sortedBy = headRow ? Array.from(headRow.children).find((c) => /^(ascending|descending)$/.test(c.getAttribute('aria-sort') || ''))?.textContent?.replace(/\s+/g, ' ').trim() : undefined;
     // its caption, and the nearest heading before it in document order (a counter may repeat either)
@@ -328,7 +350,7 @@ export function typedLeads(pieces: string[], typed: Iterable<string>, said: Set<
  * A value the agent sent: the field's label, what it held, how to compare it (text, a choice, a box), and the status
  * the write that carried it was answered with (a status is not proof that the value was kept).
  */
-export interface Entry { label: string; value: string; kind: 'text' | 'choice' | 'box'; answered?: number }
+export interface Entry { label: string; value: string; kind: 'text' | 'choice' | 'box'; answered?: number; /** what the field held before it was set */ before?: string }
 /** "you sent "Paid" in "Status" (answered 201)": what was sent and how the server answered, never that it was saved */
 const sent = (e: Entry) => `you sent ${q(e.value)} in ${q(e.label)}${e.answered ? ` (answered ${e.answered})` : ''}`;
 
@@ -404,15 +426,63 @@ export function echoLeads(p: PageTables, entries: Entry[], said: Set<string>, ma
   return out;
 }
 
+export interface FieldModel { label: string; v: string; kind: Entry['kind']; /** a list: the value behind the option shown */ alt?: string; /** …its first option, which the page did not choose */ unset?: boolean }
+/**
+ * In the page: the fields and lists shown, each with its label and what it holds; of one element, only that one. Never a
+ * field whose value a listing does not show either (snapshot.ts stateOf: a password, a code, card data), a file or a
+ * hidden field.
+ */
+export function fieldsInPage(only?: Element): FieldModel[] {
+  const words = (e: Element | null | undefined) => {
+    if (!e) return '';
+    const c = e.cloneNode(true) as Element; c.querySelectorAll('input,select,textarea,button').forEach((x) => x.remove());
+    return (c.textContent ?? '').replace(/\s+/g, ' ').trim();
+  };
+  const out: FieldModel[] = [];
+  const one = only && ((only as HTMLLabelElement).control ?? only) as HTMLInputElement;
+  for (const e of one ? [one].filter((x) => /^(INPUT|SELECT|TEXTAREA)$/.test(x.tagName)) : Array.from(document.querySelectorAll<HTMLInputElement>('input,select,textarea')).slice(0, 200)) {
+    if (/^(password|hidden|file|submit|button|reset|image|radio|checkbox)$/.test(e.type) || !(one || ((e as any).checkVisibility?.() ?? e.offsetParent !== null))) continue;
+    if (/one-time-code|current-password|new-password|\bcc-/i.test(e.getAttribute('autocomplete') ?? '') || /\b(otp|pin|cvv|cvc|card.?number|iban|ssn|secret|token|passcode)\b/i.test(`${e.getAttribute('name') ?? ''} ${e.id}`.replace(/[_-]/g, ' '))) continue;
+    const by = e.getAttribute('aria-labelledby')?.split(/\s+/).map((id) => words(document.getElementById(id))).join(' ').trim();
+    const label = by || e.getAttribute('aria-label') || words(e.labels?.[0]) || e.placeholder || e.title || '';
+    if (!label && !one) continue;
+    const o = e.tagName === 'SELECT' ? (e as unknown as HTMLSelectElement).selectedOptions[0] : undefined;
+    out.push({ label: label.slice(0, 80), ...(e.tagName === 'SELECT' ? { kind: 'choice' as const, v: o?.value ? o.text.trim() : '', alt: e.value, ...(o?.index === 0 && !o.hasAttribute('selected') ? { unset: true } : {}) }
+      : { kind: 'text' as const, v: e.value.trim() }) });
+  }
+  return out;
+}
+/**
+ * Saved but not kept: the form the values were sent from, loaded again after the site accepted them, holds in a field
+ * exactly what stood there before. Only on a form that shows the saved record: another value that was changed with it is
+ * in its field, and no field that was filled from empty is empty again (a form for the next comment or entry). A short
+ * number or a date (a default of its own), a masked value and a list nobody chose in are left out.
+ */
+export function formLeads(fields: FieldModel[], entries: Entry[], lang: string, said: Set<string>, max = 4): string[] {
+  const pairs = entries.flatMap((e) => { const f = fields.filter((x) => x.kind === e.kind && words(x.label) === words(e.label)); return f.length === 1 ? [{ e, f: f[0] }] : []; })
+    .map(({ e, f }) => ({ e, f, same: (v: string) => f.alt === v || sameValue(v, f.v, { lang }) }));
+  if (pairs.some(({ e, f }) => !e.before && !f.v) || !pairs.some(({ e, same }) => e.before && same(e.value) && !same(e.before))) return [];
+  const own = (v: string) => !/^[\d\s.,:/+-]{0,7}$/.test(v) && !/•|\*{2}/.test(v) && !cellDate(v, lang);
+  const out: string[] = [];
+  for (const { e, f, same } of pairs) {
+    const key = `form|${e.label}|${e.value}`;
+    if (out.length >= max || said.has(key) || f.unset || !f.v || f.v !== e.before || same(e.value) || !own(f.v)) continue;
+    said.add(key); out.push(`${sent(e)}; the form, opened again, holds ${q(f.v.length > 60 ? f.v.slice(0, 59) + '…' : f.v)} there, as before`);
+  }
+  return out;
+}
+
 /**
  * The new leads of the page open now: its tables' (only when it may hold one); the values the agent typed that it
- * shows changed (typedLeads); the values the agent saved that its record does not show (echoLeads). One evaluation
- * (tablesInPage, with the page's text lines when asked), none when there is nothing to look for.
+ * shows changed (typedLeads); the values the agent saved that its record does not show (echoLeads), or that its form
+ * does not hold when it is loaded again (formLeads). One evaluation (tablesInPage, with the page's text lines when
+ * asked), one more for such a form, none when there is nothing to look for.
  */
-export async function pageLeads(page: { evaluate: <R, A>(f: (a: A) => R, a: A) => Promise<R> } | undefined, said: Set<string>, hasTable?: boolean, o: { typed?: Set<string>; entries?: Entry[] } = {}): Promise<string[]> {
+export async function pageLeads(page: { evaluate: <R, A>(f: (a: A) => R, a: A) => Promise<R> } | undefined, said: Set<string>, hasTable?: boolean, o: { typed?: Set<string>; entries?: Entry[]; form?: Entry[] } = {}): Promise<string[]> {
   const text = !!o.typed?.size;
-  if (!page || (hasTable === false && !text)) return [];
+  if (!page || (hasTable === false && !text && !o.form?.length)) return [];
   const t = await page.evaluate(tablesInPage, { text }).catch(() => undefined);
   if (!t) return [];
-  return [...newLeads(t, said), ...(o.entries?.length ? echoLeads(t, o.entries, said) : []), ...(text && t.lines ? typedLeads(t.lines, o.typed!, said) : [])];
+  const fields = o.form?.length ? await page.evaluate(fieldsInPage, undefined).catch(() => [] as FieldModel[]) : [];
+  return [...(o.form?.length ? formLeads(fields, o.form, t.lang, said) : []), ...newLeads(t, said), ...(o.entries?.length ? echoLeads(t, o.entries, said) : []), ...(text && t.lines ? typedLeads(t.lines, o.typed!, said) : [])];
 }

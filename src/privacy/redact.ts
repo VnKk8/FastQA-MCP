@@ -19,6 +19,11 @@ const SECRET_HEADERS = /^(authorization|proxy-authorization|cookie|set-cookie|x-
 export const MASK = '•••';
 /** Shorter values are not treated as secrets: replacing e.g. "wrong" everywhere would shred ordinary text. */
 export const MIN_SECRET_LENGTH = 6;
+/**
+ * A {{placeholder}} secret shorter than that is masked too when it is 4 characters or more with a digit or a sign in it
+ * (a PIN), and only where it stands alone: never inside a longer number or word, and never a plain short word.
+ */
+const SHORT_SECRET = /^(?=.*[^\p{L}\s]).{4,5}$/u;
 const MAX_LEARNED = 500;
 /** Host names remembered so that none of them is learned as a secret. */
 const MAX_HOSTS = 300;
@@ -49,6 +54,31 @@ const KEY_THEN_VALUE = /\b(password|passwd|secret|token|api[-_ ]?key)(\s{0,3}:\s
 // characters that are not allowed in XML 1.0 (JUnit) and have no place in HTML or Markdown either
 const CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\uFFFE\uFFFF]/g;
 
+/** The string literals of generated code (JSON strings and template literals): what came from a page or the agent is in them. */
+export const STRING = /"(?:[^"\\\n]|\\.)*"|`(?:[^`\\]|\\.)*`/g;
+/** Names that are no secret themselves: a {{placeholder}}, the variable it is read from. */
+const NAMED = /\$\{process\.env\.FASTQA_VAR_(\w+) \?\? ""\}|\{\{(\w+)\}\}|FASTQA_VAR_(\w+)/g;
+/** The parts of a selector that name what an element is, not what it shows: [type=password], @name="password", #password, .password. */
+const STRUCTURE = /\[(?:type|name|id|class|for|role|autocomplete|data-(?:test-?id|test|qa|cy))[~|^$*]?=\\?["']?[\w-]+\\?["']?(?:\s[is])?\]|@(?:type|name|id|class|for|role|autocomplete|data-(?:test-?id|test|qa|cy))\s?=\s?\\?["'][\w-]+\\?["']|(?<![^\s"'`=>+~,(])[#.][A-Za-z][\w-]*|(?<=(?:^|[\s"'`=>+~,(])(?:input|button|form|div|span|label|li|ul|td|tr|table|section|fieldset|select|textarea))[#.][A-Za-z][\w-]*/g;
+const isWord = (v: string) => v.length < PREFIX && !/[^\p{L}]/u.test(v);
+const reLit = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Text with its %XX (and + , as `plus`) read as the characters they stand for, and where each of those starts in the text. */
+function percentDecoded(s: string, plus = ' '): { text: string; at: number[] } {
+  let text = ''; const at: number[] = [];
+  const byte = (i: number) => (s[i] === '%' && /^[0-9a-f]{2}$/i.test(s.slice(i + 1, i + 3)) ? parseInt(s.slice(i + 1, i + 3), 16) : -1);
+  for (let i = 0; i < s.length;) {
+    const b = byte(i);
+    const n = b < 0 ? 0 : b < 0x80 ? 1 : b >= 0xf0 ? 4 : b >= 0xe0 ? 3 : b >= 0xc0 ? 2 : 0;
+    const bytes = Array.from({ length: n }, (_, k) => byte(i + k * 3));
+    const c = n && bytes.every((x) => x >= 0) ? Buffer.from(bytes).toString('utf8') : s[i] === '+' ? plus : s[i];
+    for (let k = 0; k < c.length; k++) at.push(i);
+    text += c; i += n && bytes.every((x) => x >= 0) ? n * 3 : 1;
+  }
+  at.push(s.length);
+  return { text, at };
+}
+
 const keyTokens = (k: string) => k.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z]+/).filter(Boolean);
 
 export class Redactor {
@@ -75,10 +105,12 @@ export class Redactor {
     return this.extraKeys.some((x) => low.includes(x));
   }
   isSecretVar(name: string): boolean { return this.secretVars.has(name) || this.isSecretKey(name); }
+  /** The name of a secret: a variable that is one, or the label a value was bound under. */
+  isSecretName(name: string): boolean { return this.isSecretVar(name) || this.isBoundLabel(name); }
 
   /** A secret the user supplied through a {{placeholder}}: hidden everywhere, shown as its placeholder. Never dropped. */
   addSecret(value: unknown, label = 'secret') {
-    if (typeof value !== 'string' || value.length < MIN_SECRET_LENGTH) return;
+    if (typeof value !== 'string' || (value.length < MIN_SECRET_LENGTH && !SHORT_SECRET.test(value))) return;
     this.bound.set(value, label.replace(/\W+/g, '_').replace(/^_+|_+$/g, '') || 'secret');
     this.learned.delete(value);
   }
@@ -116,36 +148,89 @@ export class Redactor {
     for (const v of this.learned) { const s = asHost(v); if (s && h.includes(`.${s}.`)) this.learned.delete(v); }
   }
 
-  /** Replaces a value, its JSON-escaped form and clipped or cut copies of it: its first `len` characters and more. */
+  /** Where a value, or a clipped or cut copy of it (its first `len` characters and more), stands in a text. */
+  private copies(s: string, v: string, len: number): Array<[number, number]> {
+    const out: Array<[number, number]> = [];
+    const head = v.length > len ? v.slice(0, len) : v;
+    for (let from = 0; ;) {
+      const at = s.indexOf(head, from);
+      if (at < 0) return out;
+      let n = head.length;
+      while (n < v.length && s[at + n] === v[n]) n++;
+      // a word: no digit or sign in what matched (headOf)
+      if (n < v.length && isWord(v.slice(0, n))) { from = at + 1; continue; }
+      let end = at + n;
+      if (n < v.length && s[end] === '…') end++;
+      out.push([at, end]); from = end;
+    }
+  }
+  private decoded?: { of: string; forms: Array<{ text: string; at: number[] }> };
+  /** The readings of an address (and of a text that holds one): a + is a space in a query and itself in a path. */
+  private readings(s: string): Array<{ text: string; at: number[] }> {
+    if (this.decoded?.of !== s) this.decoded = { of: s, forms: [percentDecoded(s), ...(s.includes('+') ? [percentDecoded(s, '+')] : [])] };
+    return this.decoded!.forms;
+  }
+  /** Replaces a value, its JSON-escaped form, its form in an address (%21, + for a space) and clipped or cut copies of it. */
   private swap(s: string, v: string, to: string, len = PREFIX): string {
-    if (s.includes(v)) s = s.split(v).join(to);
+    const put = (t: string, on: Array<[number, number]>) => {
+      let out = ''; let i = 0;
+      for (const [a, b] of on) { out += t.slice(i, a) + to; i = b; }
+      return on.length ? out + t.slice(i) : t;
+    };
+    const found = this.copies(s, v, len);
+    // the start of a value written in an address reads like a clipped copy of it: of the copies that start at one place
+    // the longest is taken, so no "%21" of it stays behind
+    if (/[^A-Za-z0-9]/.test(v) && (/%[0-9a-f]{2}/i.test(s) || (v.includes(' ') && s.includes('+')))) {
+      for (const d of this.readings(s)) for (const [a, b] of this.copies(d.text, v, len)) found.push([d.at[a], d.at[b]]);
+      found.sort((x, y) => x[0] - y[0] || y[1] - x[1]);
+    }
+    let end = 0;
+    s = put(s, found.filter(([a, b]) => a >= end && ((end = b), true)));
     const esc = JSON.stringify(v).slice(1, -1);
-    if (esc !== v && s.includes(esc)) s = s.split(esc).join(to);
-    if (v.length > len) {
-      const head = v.slice(0, len);
-      if (s.includes(head)) {
-        let out = ''; let i = 0; let from = 0;
-        for (;;) {
-          const at = s.indexOf(head, from);
-          if (at < 0) break;
-          let n = len;
-          while (n < v.length && s[at + n] === v[n]) n++;
-          // a word: no digit or sign in what matched (headOf)
-          if (n < PREFIX && !/[^\p{L}]/u.test(v.slice(0, n))) { from = at + 1; continue; }
-          let end = at + n;
-          if (s[end] === '…') end++;
-          out += s.slice(i, at) + to; i = end; from = end;
-        }
-        s = out + s.slice(i);
-      }
+    return esc !== v && s.includes(esc) ? s.split(esc).join(to) : s;
+  }
+
+  /** The parts of a text that `apart` finds stay as they are; the others go through `f`. */
+  private around(s: string, apart: RegExp, keeps: (m: RegExpMatchArray) => boolean, f: (part: string) => string): string {
+    let out = ''; let i = 0;
+    for (const m of s.matchAll(apart)) if (keeps(m)) { out += f(s.slice(i, m.index)) + m[0]; i = m.index! + m[0].length; }
+    return i ? out + f(s.slice(i)) : f(s);
+  }
+  /** `selector`: the structure of a selector keeps its words. `bare`: code outside its strings, where a word or a short number is code. */
+  private known(s: string, o: { selector?: boolean; bare?: boolean } = {}): string {
+    if (!s || !this.bound.size) return s;
+    for (const [v, label] of [...this.bound].sort((a, b) => b[0].length - a[0].length)) {
+      const short = v.length < MIN_SECRET_LENGTH;
+      if (o.bare && (short || isWord(v))) continue;
+      const to = `{{${label}}}`;
+      const alone = short ? new RegExp(`(?<![\\p{L}\\p{N}]|\\d[.,])${reLit(v)}(?![\\p{L}\\p{N}]|[.,]\\d)`, 'gu') : undefined;
+      const one = (t: string) => {
+        if (!alone) return this.swap(t, v, to, headOf(v));
+        if (!/%[0-9a-f]{2}/i.test(t)) return t.includes(v) ? t.replace(alone, () => to) : t;
+        // in an address ("4%2382", or "%3D4821", where the D before it is no letter of the text)
+        let out = ''; let i = 0; const d = this.readings(t)[0];
+        for (const m of d.text.matchAll(alone)) { out += t.slice(i, d.at[m.index]) + to; i = d.at[m.index + v.length]; }
+        return i ? out + t.slice(i) : t;
+      };
+      const inPart = (t: string) => (o.selector && isWord(v) ? this.around(t, STRUCTURE, () => true, one) : one(t));
+      // a name is kept only when it is one this process knows: "{{…}}" on a page may hold anything
+      const named = (m: RegExpMatchArray) => { const k = m[1] ?? m[2] ?? m[3]; return this.isBoundLabel(k) || process.env[`FASTQA_VAR_${k}`] !== undefined; };
+      s = (s.includes('{{') || s.includes('FASTQA_VAR_')) && !v.includes('{{') ? this.around(s, NAMED, named, inPart) : inPart(s);
     }
     return s;
   }
+  private isBoundLabel(name: string): boolean { for (const l of this.bound.values()) if (l === name) return true; return false; }
 
   /** Only user-supplied secrets, replaced by their {{placeholder}}. Used for files that must stay replayable (flows, exported specs). */
-  knownOnly(s: string): string {
-    for (const [v, label] of [...this.bound].sort((a, b) => b[0].length - a[0].length)) s = this.swap(s, v, `{{${label}}}`, headOf(v));
-    return s;
+  knownOnly(s: string): string { return this.known(s); }
+  /** The same for the target of a step: [type=password] stays a selector when the password is "password". */
+  knownInTarget(s: string): string { return this.known(s, { selector: true }); }
+  /** The same for generated code: replaced in its strings; outside them only what cannot be a word or a number of the code. */
+  knownInCode(s: string): string {
+    if (!this.bound.size) return s;
+    let out = ''; let i = 0;
+    for (const m of s.matchAll(STRING)) { out += this.known(s.slice(i, m.index), { bare: true }) + this.known(m[0], { selector: true }); i = m.index! + m[0].length; }
+    return out + this.known(s.slice(i), { bare: true });
   }
 
   /** Free text: known secret values, then recognizable credential patterns. Linear in the length of the text. */

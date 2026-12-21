@@ -53,7 +53,7 @@ export interface SnapItem {
   seen?: 0 | 1 | 2;
 }
 
-export function snapshotInPage(opts: SnapOptions): { items: SnapItem[]; truncated: boolean; url: string; title: string; maxRef: number; page: { forms: number; fields: number; required: number; tables?: number; raw?: { type: string; text?: string; chars?: number }; botCheck?: string; captcha: boolean }; /** visible text lines of the page (not with `root`) */ texts: string[]; /** a full listing asked for in whole ran out of its budget of whole text (SnapOptions.whole), and what was left of it */ wholeCut?: boolean; wholeLeft?: number; /** those of them that stand more than once, with how often (at most 100) */ repeats?: Array<[string, number]>; /** with repeats: the places in `texts` in the order the texts stand, repeats included (left out past 1000) */ order?: number[]; /** `root` was given and matched nothing, or is not a CSS selector */ rootProblem?: 'missing' | 'invalid'; /** lines of an open dialog listed after the cut */ onTop?: number; /** opts.screen on a page that was cut */ screen?: ScreenPart; /** opts.seek: lines searched and lines that match */ seek?: { searched: number; matched: number }; /** the large pictures on the screen (not with root or seek) */ pics?: Picture[];
+export function snapshotInPage(opts: SnapOptions): { items: SnapItem[]; truncated: boolean; url: string; title: string; maxRef: number; /** the page holds more text than `texts` */ textsCut?: boolean; page: { forms: number; fields: number; required: number; tables?: number; raw?: { type: string; text?: string; chars?: number }; botCheck?: string; captcha: boolean }; /** visible text lines of the page (not with `root`) */ texts: string[]; /** a full listing asked for in whole ran out of its budget of whole text (SnapOptions.whole), and what was left of it */ wholeCut?: boolean; wholeLeft?: number; /** those of them that stand more than once, with how often (at most 100) */ repeats?: Array<[string, number]>; /** with repeats: the places in `texts` in the order the texts stand, repeats included (left out past 1000) */ order?: number[]; /** `root` was given and matched nothing, or is not a CSS selector */ rootProblem?: 'missing' | 'invalid'; /** lines of an open dialog listed after the cut */ onTop?: number; /** opts.screen on a page that was cut */ screen?: ScreenPart; /** opts.seek: lines searched and lines that match */ seek?: { searched: number; matched: number }; /** the large pictures on the screen (not with root or seek) */ pics?: Picture[];
   /** opts.mark, after an earlier marked listing of this document: per line of that listing, what its element is now. 2 listed; 1 still shown, past this listing's cut; 0 gone (out of the page, hidden, or no line any more) */ fate?: Array<0 | 1 | 2> } {
   const w = window as any;
   w.__fq = w.__fq || { n: 0 };
@@ -763,7 +763,7 @@ export function snapshotInPage(opts: SnapOptions): { items: SnapItem[]; truncate
   // label stays with its value ("Grand total 120.49 EUR"). Collected in every mode and never part of `items`: the
   // caller compares it with what the page said before (Session.textFacts). Text content only, no layout work per
   // element beyond the visibility check. Bounded: 400 lines from at most 4000 elements that hold text of their own.
-  const texts: string[] = [];
+  const texts: string[] = []; let textsCut = false;
   // A text that stands more than once is one line of `texts`: how often it stands is kept beside it, so that two rows
   // that say the same are not read as one, and a step that adds one more of them is not read as doing nothing.
   const again = new Map<string, number>();
@@ -783,7 +783,7 @@ export function snapshotInPage(opts: SnapOptions): { items: SnapItem[]; truncate
       if (!worth(s)) return;
       const at = said.get(s);
       if (at !== undefined) { if (again.has(s) || again.size < 100) again.set(s, (again.get(s) ?? 1) + 1); place(at); return; }
-      if (texts.length < 400) { said.set(s, texts.length); place(texts.length); texts.push(s); }
+      if (texts.length < 400) { said.set(s, texts.length); place(texts.length); texts.push(s); } else textsCut = true;
     };
     // A value of one character says little alone ("0"): said with its label when one stands right before it, as a table
     // row is: the term of a definition, the label of an output or a field, its accessible name, or a short text just
@@ -804,8 +804,8 @@ export function snapshotInPage(opts: SnapOptions): { items: SnapItem[]; truncate
     const BLOCKS = TEXT + ',output,h1,h2,h3,h4,h5,h6,[role=alert],[role=status]';
     let scanned = 0;
     for (const el of all) {
-      if (texts.length >= 400 || scanned >= 4000) break;
       if (!el.matches(BLOCKS)) continue;
+      if (textsCut || scanned >= 4000) { textsCut = true; break; }
       // read as a person reads the line (readText): "Total: <b>$</b>46" is one piece, two blocks are never one word
       const own = readText(el, 200, true);
       // A heading with no words of its own may be the title of a card or a row: all of its words are one control's (a
@@ -911,7 +911,7 @@ export function snapshotInPage(opts: SnapOptions): { items: SnapItem[]; truncate
       pics.push({ alt: clip(img.alt || '', 60), file: clip(file, 60), src: src.slice(0, 300), x: Math.round(r.left + scrollX), y: Math.round(r.top + scrollY), w: Math.round(r.width), h: Math.round(r.height) });
     }
   }
-  return { items, truncated, url: location.href, title: document.title, maxRef: w.__fq.n, page, texts, ...(wholeCut ? { wholeCut } : {}), ...(opts.whole !== undefined ? { wholeLeft } : {}), ...(again.size ? { repeats: [...again] } : {}), ...(again.size && !orderCut ? { order } : {}), ...(onTop ? { onTop } : {}), ...(screen ? { screen } : {}), ...(pics ? { pics } : {}), ...(fate ? { fate } : {}) };
+  return { items, truncated, url: location.href, title: document.title, maxRef: w.__fq.n, page, texts, ...(textsCut ? { textsCut } : {}), ...(wholeCut ? { wholeCut } : {}), ...(opts.whole !== undefined ? { wholeLeft } : {}), ...(again.size ? { repeats: [...again] } : {}), ...(again.size && !orderCut ? { order } : {}), ...(onTop ? { onTop } : {}), ...(screen ? { screen } : {}), ...(pics ? { pics } : {}), ...(fate ? { fate } : {}) };
 }
 
 // Resolves when the DOM has been quiet for `quietMs`, or after `maxMs`.

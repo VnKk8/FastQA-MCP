@@ -93,7 +93,8 @@ export function warnLegacyTls() {
     warnedTls = true;
     console.error('fastqa: invalid HTTPS certificates are accepted (0.3 default). Add .fastqa/config.json to be secure by default, or set FASTQA_IGNORE_HTTPS_ERRORS.');
 }
-export const DEFAULT_TIMEOUT = Number(env.FASTQA_TIMEOUT_MS || 5000);
+/** How long a step waits by default. 0 is no wait of its own here either: the driver reads it as "no limit". */
+export const DEFAULT_TIMEOUT = Number(env.FASTQA_TIMEOUT_MS) > 0 ? Math.min(Number(env.FASTQA_TIMEOUT_MS), 600_000) : 5000;
 const notAnswering = new WeakMap();
 /**
  * Thrown by pageRead: the page did not answer, said in plain words. The browser asks the page and the frames in it
@@ -344,6 +345,14 @@ export class Session {
     justSaved = [];
     /** values entered and not yet sent and accepted (exec.ts moves them to justSaved) */
     pendingEntries = [];
+    /** the same save, everything sent with it, with the address of its form and the document it was sent from (docGen) */
+    formSaved;
+    /** What was saved in this call, for the leads of the page open now; `form` once the form it was sent from is loaded again. */
+    get saves() {
+        const f = this.formSaved;
+        return { entries: this.justSaved, ...(f && f.gen !== this.docGen && this.page?.url().split('#')[0] === f.url ? { form: f.entries } : {}) };
+    }
+    forgetSaves() { this.pendingEntries = []; this.justSaved = []; this.formSaved = undefined; }
     /** counts entries saved, so that a result knows a save happened in its batch */
     entriesSaved = 0;
     /** the checks the user asked for, when the agent passed them on (plan.ts) */
@@ -1307,6 +1316,7 @@ export class Session {
             wholeCut = true; };
         const counts = new Map(res.repeats ?? []);
         let framesCut = false;
+        let textsCut = !!res.textsCut;
         const sayFrame = (r) => {
             const own = r.repeats?.length ? new Map(r.repeats) : undefined;
             for (const t of r.texts) {
@@ -1320,6 +1330,8 @@ export class Session {
                     if (n > 1 && counts.size < 100)
                         counts.set(t, n);
                 }
+                else
+                    textsCut = true;
             }
         };
         let truncated = res.truncated;
@@ -1477,7 +1489,7 @@ export class Session {
         for (const it of [...items, ...(screen?.items ?? [])])
             if (it.ref && it.hint)
                 this.hints.set(it.ref, { hint: it.hint, code: it.code, frame: it.frame, gen: this.docGen, id: it.plain ? undefined : identityOf(it.line), ...(it.dup ? { dup: it.dup } : {}) });
-        return { items, truncated, url: res.url, title: res.title, page: res.page, texts, repeats: counts.size ? [...counts] : undefined, order: res.order, framesCut, top, screen, pics: res.pics, fate: res.fate, main: res.items.length, rootProblem: undefined, wholeCut: wholeCut || undefined };
+        return { items, truncated, url: res.url, title: res.title, page: res.page, texts, repeats: counts.size ? [...counts] : undefined, order: res.order, framesCut, textsCut, top, screen, pics: res.pics, fate: res.fate, main: res.items.length, rootProblem: undefined, wholeCut: wholeCut || undefined };
     }
     /** Whether a frame's element was in the page at the previous marked listing (1) or not (0); undefined: not known. */
     async frameWas(frame) {
@@ -1903,7 +1915,7 @@ export class Session {
             else
                 this.ctlOf.set(path, now);
         }
-        return lines.length ? { same, ...(prev ? {} : { first: true }), ...(view ? { view } : {}), lines, ...(once ? { was: once } : {}), ...(times ? { times } : {}), ...(moved ? { order: true } : {}), ...(where ? { where } : {}), ...(runs ? { runs } : {}) } : undefined;
+        return lines.length ? { same, ...(listed?.textsCut ? { cut: true } : {}), ...(prev ? {} : { first: true }), ...(view ? { view } : {}), lines, ...(once ? { was: once } : {}), ...(times ? { times } : {}), ...(moved ? { order: true } : {}), ...(where ? { where } : {}), ...(runs ? { runs } : {}) } : undefined;
     }
     /** A closed session forgets what it showed: the next open starts a new history. */
     forgetShown() {

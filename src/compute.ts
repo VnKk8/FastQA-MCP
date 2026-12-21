@@ -64,7 +64,9 @@ export async function stopCompute(maxMs: number) {
 }
 
 export async function computeContext(app: Browser, signal?: AbortSignal): Promise<BrowserContext> {
-  const options = { serviceWorkers: 'block' as const, acceptDownloads: false };
+  // No address is reached from here: every connection goes to a proxy on a port that nothing listens on (discard). A page
+  // can ask for one without any request a route sees: a link's ping, a prefetch, a speculation rule
+  const options = { serviceWorkers: 'block' as const, acceptDownloads: false, proxy: { server: 'http://127.0.0.1:9' } };
   signal?.throwIfAborted();
   if (knownHeadless(app)) return app.newContext(options);
   const h = helper ??= start();
