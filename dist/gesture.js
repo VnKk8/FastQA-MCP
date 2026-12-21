@@ -127,6 +127,7 @@ export async function swipeGesture(page, target, value, ready, raw = (p) => p) {
         const cdp = await page.context().newCDPSession(page).catch(() => undefined);
         if (cdp) {
             let answered = false;
+            const answers = [];
             try {
                 // A finger does not wait for the page. The moves go out at the finger's own pace, one per 16 ms of its time as a
                 // touch screen reports them, and none waits for the page's answer to the one before: a busy page answers late,
@@ -136,7 +137,6 @@ export async function swipeGesture(page, target, value, ready, raw = (p) => p) {
                 // makes the fling start that much later. The time said is the finger's, or without one clock the time measured.
                 const total = wantMs ?? 160;
                 const n = Math.max(1, Math.round(total / 16));
-                const answers = [];
                 t0 = Date.now();
                 const send = (type, touchPoints, t) => {
                     const a = cdp.send('Input.dispatchTouchEvent', { type, touchPoints, ...(oneClock ? { timestamp: (t0 + t) / 1000 } : {}) });
@@ -156,10 +156,14 @@ export async function swipeGesture(page, target, value, ready, raw = (p) => p) {
                 return result(true);
             }
             finally {
-                // a page that holds the touches answers no detach either: it is waited for only after the touches were answered
-                const off = cdp.detach().catch(() => { });
+                // The session is let go once its touches were answered, and waited for only then. Not before: a page that holds
+                // the touches answers no detach either, and touches it has not got yet can be lost with the session that sent
+                // them, the lift among them (seen on Linux: the page had a finger down and never a lift).
+                const off = () => cdp.detach().catch(() => { });
                 if (answered)
-                    await off;
+                    await off();
+                else
+                    void Promise.allSettled(answers).then(off);
             }
         }
     }
