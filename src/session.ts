@@ -176,22 +176,44 @@ export const DEFAULT_TIMEOUT = Number(env.FASTQA_TIMEOUT_MS || 5000);
  * step acts there (runner.ts). Once it settles, the page answers again and is read as before. A late answer of the read
  * is used by no one: the call that started it has already said it was not read.
  */
-type NotAnswering = { what: string; ms: number; p: Promise<unknown>; input?: boolean; since: number; waited?: boolean };
+/** What Session.resolve finds for a target. */
+type Resolved = { loc: Locator; record: string; code: string; frame?: string[]; identity?: Identity; within?: string; warn?: string; loose?: string; taken?: string; many?: Locator };
+type NotAnswering = { what: string; ms: number; p: Promise<unknown>; input?: boolean; since: number; until: number; waited?: boolean };
 const notAnswering = new WeakMap<Page, NotAnswering>();
-/** Thrown by pageRead: the page did not answer, said in plain words. */
-export class PageNotAnswering extends Error {
-  constructor(readonly what: string, readonly ms: number) { super(`the page did not answer for ${ms}ms (a script on it holds it, it is busy, or it is still loading): ${what} could not be read`); }
-}
-/** The read of `page` that it has not answered, while it is still unanswered (see notAnswering). */
-export const unansweredRead = (page: Page | undefined): NotAnswering | undefined => (page ? notAnswering.get(page) : undefined);
 /**
- * One read of a page, bounded: given up `ms` after it started, and not started at all while an earlier read of that
- * page is still unanswered. Then it throws PageNotAnswering; its late answer or failure is caught here. On a page that
- * answers this costs one timer, and no round trip to the browser.
+ * Thrown by pageRead: the page did not answer, said in plain words. The browser asks the page and the frames in it
+ * together (a frame of another site has its own main thread), so a frame that holds is said as well.
  */
-export async function pageRead<T>(page: Page, what: string, read: () => Promise<T>, ms: number = DEFAULT_TIMEOUT): Promise<T> {
+export class PageNotAnswering extends Error {
+  constructor(readonly what: string, readonly ms: number) { super(`the page or a frame in it did not answer for ${ms}ms (a script holds it, it is busy, or it is still loading): ${what} could not be read`); }
+}
+/**
+ * The read or input of `page` that it has not answered, once the page counts as not answering: it has not answered for
+ * the whole wait it was given since it was first asked (see noteNotAnswering). `young`: also one still within that wait.
+ */
+export const unansweredRead = (page: Page | undefined, young = false): NotAnswering | undefined => {
+  const rec = page ? notAnswering.get(page) : undefined;
+  return rec && (young || Date.now() >= rec.until) ? rec : undefined;
+};
+/**
+ * One read of a page, bounded: given up `ms` after it started. While an earlier read of that page is unanswered, it
+ * is not started: within that read's wait (a page busy for a moment) the earlier read is waited for, and once the page
+ * answered it, this read goes on as usual; past that wait, it throws PageNotAnswering at once. A read that is given up
+ * throws PageNotAnswering; its late answer or failure is caught here. `full`: the wait the page has, from the start of
+ * this read, before it counts as not answering (default `ms`). On a page that answers this costs one timer, and no
+ * round trip to the browser.
+ */
+export async function pageRead<T>(page: Page, what: string, read: () => Promise<T>, ms: number = DEFAULT_TIMEOUT, full = ms): Promise<T> {
   const was = notAnswering.get(page);
-  if (was) throw new PageNotAnswering(what, was.ms);
+  if (was) {
+    const left = was.until - Date.now();
+    if (left > 0) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([was.p.then(() => {}, () => {}), new Promise<void>((r) => { timer = setTimeout(r, left); })]).finally(() => clearTimeout(timer));
+    }
+    const now = notAnswering.get(page);
+    if (now) throw new PageNotAnswering(what, Date.now() - now.since);
+  }
   const p = read();
   p.catch(() => {});
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -201,13 +223,18 @@ export async function pageRead<T>(page: Page, what: string, read: () => Promise<
     if (got !== 'late') return got as T;
   } finally { clearTimeout(timer); }
   // not answered: kept until it settles (a page closed meanwhile rejects it, which ends it too)
-  noteNotAnswering(page, what, ms, p);
+  noteNotAnswering(page, what, ms, p, false, full);
   throw new PageNotAnswering(what, ms);
 }
-/** Keeps `p` as what `page` has not answered (a read, or with `input` an input of a step whose wait ran out: runner.ts), until it settles. */
-export function noteNotAnswering(page: Page, what: string, ms: number, p: Promise<unknown>, input?: boolean): void {
-  // since: when the page was first asked and gave no answer
-  const rec: NotAnswering = { what, ms, p, since: Date.now() - ms, ...(input ? { input } : {}) };
+/**
+ * Keeps `p` as what `page` has not answered (a read, or with `input` an input of a step whose wait ran out: runner.ts),
+ * until it settles. `ms`: how long it has been waited for. `full`: the wait the page has from then on before it counts
+ * as not answering (unansweredRead): by default none is left.
+ */
+export function noteNotAnswering(page: Page, what: string, ms: number, p: Promise<unknown>, input?: boolean, full = ms): void {
+  // since: when the page was first asked and gave no answer; until: from when it counts as not answering
+  const since = Date.now() - ms;
+  const rec: NotAnswering = { what, ms, p, since, until: since + Math.max(ms, full), ...(input ? { input } : {}) };
   notAnswering.set(page, rec);
   const gone = () => { if (notAnswering.get(page) === rec) notAnswering.delete(page); };
   void p.then(gone, gone);
@@ -820,7 +847,8 @@ export class Session {
       return hit;
     }
     const low = t.toLowerCase();
-    const titles = await Promise.all(all.map((x) => x.page.title().catch(() => '')));
+    // a window that does not answer (a script holds it) is matched by its address only, after the wait of a step
+    const titles = await Promise.all(all.map((x) => pageRead(x.page, 'the title of a window', () => x.page.title()).catch(() => '')));
     const hits = all.filter((x, i) => x.page.url().toLowerCase().includes(low) || titles[i].toLowerCase().includes(low));
     if (hits.length === 1) return hits[0];
     throw new Error(hits.length ? `${hits.length} open windows match ${JSON.stringify(t)} (${hits.map((x) => this.windowName(x.page)).join(' · ')}): give the number` : `no open window matches ${JSON.stringify(t)} by address or title. Open: ${open()}`);
@@ -1783,8 +1811,13 @@ export class Session {
    *  - "testid=x"            -> getByTestId
    *  - anything else         -> semantic: label / placeholder / role+name / text, chosen by intent
    */
-  async resolve(target: string, intent: Intent, timeout = DEFAULT_TIMEOUT, frame?: string | string[], o: { within?: string; identity?: Identity } = {}):
-    Promise<{ loc: Locator; record: string; code: string; frame?: string[]; identity?: Identity; within?: string; warn?: string; loose?: string; taken?: string; many?: Locator }> {
+  async resolve(target: string, intent: Intent, timeout = DEFAULT_TIMEOUT, frame?: string | string[], o: { within?: string; identity?: Identity } = {}): Promise<Resolved> {
+    // some of its reads have no wait of their own (a count, a list of frames): on a page that holds its main thread the
+    // whole lookup is given up after its wait and the wait of a step (pageRead), and the page counts as not answering
+    const page = this.page;
+    return page ? pageRead(page, 'the target', () => this.resolveNow(target, intent, timeout, frame, o), timeout + DEFAULT_TIMEOUT) : this.resolveNow(target, intent, timeout, frame, o);
+  }
+  private async resolveNow(target: string, intent: Intent, timeout: number, frame: string | string[] | undefined, o: { within?: string; identity?: Identity }): Promise<Resolved> {
     const t = target.trim();
     const strict = this.strictNow ?? this.cfg?.strictLocators ?? false;
     const fr = (c?: string[]) => (c && c.length ? c : undefined);

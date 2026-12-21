@@ -40,18 +40,31 @@ export async function axeDocument(top: boolean): Promise<Array<{ impact: string;
   }));
 }
 
-/** Runs axe-core (WCAG 2.1 A/AA rules) in the page and every iframe. */
-export async function auditA11y(page: Page, frameLabel: (f: Frame) => string): Promise<A11yIssue[]> {
+/**
+ * How each read of an audit is bounded (session.ts pageRead): `read` gives a read up after `ms` (the step's wait when
+ * none is given) and throws, and `held` tells that failure from a frame that refused axe, which is skipped.
+ */
+export type AuditBound = { read: <T>(what: string, run: () => Promise<T>, ms?: number) => Promise<T>; held: (e: unknown) => boolean };
+/** The wait of axe's own run in one document: a healthy page with many thousands of controls takes seconds. */
+export const AXE_RUN_MS = 30_000;
+
+/**
+ * Runs axe-core (WCAG 2.1 A/AA rules) in the page and every iframe. With `bound`, a page that does not answer ends the
+ * audit: the first read of each document (is axe there) has the step's wait, so a page that already holds its main
+ * thread is told within it, and axe's own run has AXE_RUN_MS.
+ */
+export async function auditA11y(page: Page, frameLabel: (f: Frame) => string, bound?: AuditBound): Promise<A11yIssue[]> {
   const issues: A11yIssue[] = [];
+  const read = bound?.read ?? (<T>(_what: string, run: () => Promise<T>) => run());
   for (const f of page.frames()) {
     if (f.isDetached()) continue;
     try {
-      const has = await f.evaluate(() => typeof (window as any).axe !== 'undefined');
-      if (!has) await f.evaluate(axeSource());
-      const res = await f.evaluate(axeDocument, f === page.mainFrame());
+      const has = await read('whether the page has the accessibility checker', () => f.evaluate(() => typeof (window as any).axe !== 'undefined'));
+      if (!has) await read('the accessibility checker', () => f.evaluate(axeSource()));
+      const res = await read('the accessibility of the page', () => f.evaluate(axeDocument, f === page.mainFrame()), AXE_RUN_MS);
       const label = f === page.mainFrame() ? undefined : frameLabel(f);
       for (const v of res) issues.push({ ...v, frame: label });
-    } catch { /* frame navigated away or blocked script injection (CSP) */ }
+    } catch (e) { if (bound?.held(e)) throw e; /* frame navigated away or blocked script injection (CSP) */ }
   }
   return issues.sort((a, b) => (ORDER[a.impact] ?? 9) - (ORDER[b.impact] ?? 9) || b.count - a.count);
 }

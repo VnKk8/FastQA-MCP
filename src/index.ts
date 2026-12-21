@@ -17,7 +17,7 @@ import { humanResult, humanJournal, learnNames, stepWords } from './ui-view.js';
 import { matchesCall, clearQuestions, takeAnswer, askLater, acceptsForms, nativeForm, giveUpWaiting, answerOf, formOf, type AskContext, type Question, type Answer } from './ask.js';
 import { Marks, checkKey, checkPlace, failedWords, expectedWords, pagePath, reviewItems, reviewText, reviewForm, marksFromForm, checkReport, findingReport, allReports, FORM_MAX, type FailedCheck, type CheckRun, type FindingItem, type ReportContext, type Report, type MarkAs, type ScopeItem } from './marks.js';
 import { pageLeads } from './leads.js';
-import { STEP_KINDS, labelOf } from './runner.js';
+import { STEP_KINDS, labelOf, boundedAudit, CancelledError } from './runner.js';
 import { runBatch, READS_MAX, READS_ONLY, qualityOf, structured, type BatchResult, type QualityResult } from './exec.js';
 import { saveFlow, loadFlow, listFlows, runSuite, exportFlow, recentRuns, FLOW_DIR, MAX_WORKERS, type FlowRun } from './flows.js';
 import { renderMatrix } from './permissions.js';
@@ -29,7 +29,7 @@ import { underLock } from './review-lock.js';
 import { fileURLToPath } from 'node:url';
 import { withImagePage, stopCompute, jpegPixels } from './compute.js';
 import { inputRequired, isInputRequiredResult, type InputRequiredResult } from '@modelcontextprotocol/server';
-import { auditA11y, renderA11y } from './a11y.js';
+import { renderA11y } from './a11y.js';
 import { ConfigError, loadConfig, describeConfig, type Mode } from './config.js';
 import { redactor, Redactor } from './privacy/redact.js';
 import { queryEvidence } from './evidence/query.js';
@@ -37,6 +37,7 @@ import { installServices, exportBundle, bugDraft, mergeDiscovery, discoveryView,
 import type { Observer } from './observation/observer.js';
 import type { RequestRecord } from './observation/types.js';
 import { captureFrame, endFrame, expired, frameText, keepFrame, pointProblem } from './visual-frame.js';
+import { endWatch } from './visual-watch.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
@@ -171,7 +172,7 @@ const qaTail = (q?: QualityResult) => (q?.text ? `\n${q.text}` : '');
  * The QA line of a result after which the page did not answer: what was observed (requests, earlier findings) is still
  * said, but never as a clean page, and with what could not be judged.
  */
-const heldQa = (q?: QualityResult) => `\n${q?.text ? q.text.replace(/^QA: clean\b/, 'QA: nothing found in what was observed') + '\n' : ''}↳ not judged: the page did not answer after the steps (a script on it holds it, or it is busy), so what it shows, says and reports since could not be read. A wait step gives it time, and open {fresh: true} starts over`;
+const heldQa = (q?: QualityResult) => `\n${q?.text ? q.text.replace(/^QA: clean\b/, 'QA: nothing found in what was observed') + '\n' : ''}↳ not judged: the page or a frame in it did not answer after the steps (a script holds it, or it is busy), so what it shows, says and reports since could not be read. A wait step gives it time, and open {fresh: true} starts over`;
 
 /**
  * Every tool runs through here. The order of calls is kept by ordering.ts (one call at a time per lane, in arrival
@@ -1494,7 +1495,12 @@ async function shoot(session: Session, lane: Lane, target: string | undefined, f
     // one is made smaller by known sizes, so a pixel is a place in both
     endFrame(session, 'a newer frame was asked for');
     const cover = await session.screenshotMask({ every: true });
-    const got = await pageRead(page, 'the screen', () => captureFrame(session, cover, (image, w, h) => resizeTo(session, image, w, h)));
+    const capturing = captureFrame(session, cover, (image, w, h) => resizeTo(session, image, w, h));
+    const got = await pageRead(page, 'the screen', () => capturing).catch((e) => {
+      // a capture given up that is taken after all is kept by no one: the watch it began in the page is ended then
+      if (e instanceof PageNotAnswering) void capturing.then((late) => { if (!('refused' in late)) endWatch(late.frame.watch); }, () => {});
+      throw e;
+    });
     if ('refused' in got) return text(session, got.refused);
     keepFrame(session, got.frame);
     const file = session.cfg.artifacts.screenshots ? await saveShot(got.image, lane.key, session.cfg.artifacts.maxScreenshots) : undefined;
@@ -1536,8 +1542,12 @@ server.registerTool('audit', {
 }, tool(async (_a: { lane?: string }, lane) => {
   const session = lane.session;
   if (!session.page) return text(session, 'No page open. Call open first.');
-  const issues = await auditA11y(session.page, (f) => f.name() || f.url().split('?')[0]);
-  return text(session, renderA11y(issues));
+  // a page that holds its main thread cannot be audited: said in words after the wait of a step, as for a screenshot
+  try { return text(session, renderA11y(await boundedAudit(session, session.page, (f) => f.name() || f.url().split('?')[0]))); } catch (e) {
+    if (e instanceof PageNotAnswering) return text(session, `Not audited: ${e.message}. A wait step gives the page time, and open {fresh: true} starts over.`);
+    if (e instanceof CancelledError) return text(session, 'Not audited: the call was cancelled.');
+    throw e;
+  }
 }));
 
 /**
@@ -1633,16 +1643,25 @@ server.registerTool('evidence', {
  */
 async function pageView(session: Session, view: 'forms' | 'visual'): Promise<Result> {
   if (!session.page || session.page.isClosed()) return text(session, 'No page open. Call open first.');
+  // a page that holds its main thread cannot be read: said in words after the wait of a step, as for a screenshot
+  try { return await pageViewOf(session, view); } catch (e) {
+    if (e instanceof PageNotAnswering) return text(session, `Not read: ${e.message}. A wait step gives the page time, and open {fresh: true} starts over.`);
+    throw e;
+  }
+}
+async function pageViewOf(session: Session, view: 'forms' | 'visual'): Promise<Result> {
+  const page = session.page!;
   if (view === 'forms') {
     const snap = await session.snapshot();
     return text(session, renderFormIdeas(formIdeas(snap.items.map((i) => i.line))));
   }
   // the page and (FQA-15) its first-party iframes, read in parallel, each bounded; a frame that cannot be read is counted
   const { frames, thirdParty, over } = session.inspectableFrames(4);
-  const [raw, ...inFrames] = await Promise.all([
-    session.page.evaluate(visualAuditInPage, { max: 100, scan: 3000 }),
+  // bounded together by the wait of a step (pageRead)
+  const [raw, ...inFrames] = await pageRead(page, 'the layout of the page', () => Promise.all([
+    page.evaluate(visualAuditInPage, { max: 100, scan: 3000 }),
     ...frames.map(({ frame }) => frame.evaluate(visualAuditInPage, { max: 50, scan: 1500 }).catch(() => undefined)),
-  ]);
+  ]));
   const merged = frames.length || thirdParty ? mergeVisual(raw, frames.map((f, i) => ({ label: f.label, report: inFrames[i] })), { thirdParty, over }) : raw;
   const r = sanitizeVisual({ ...merged, url: session.redactor.pageUrl(raw.url) });
   // covers open saw on this page that cover nothing now (a splash that left): said, so the two answers agree

@@ -1,10 +1,10 @@
-import { auditA11y } from './a11y.js';
+import { auditA11y, type A11yIssue } from './a11y.js';
 import { Session, DEFAULT_TIMEOUT, sleep, noteNotAnswering, unansweredRead, pageRead, PageNotAnswering, AmbiguousTargetError, TargetResolutionError, invalidSelector, seqOf, warnLegacyTls, offPageInPage, browserKind, type Step, type RecordedStep, type Identity } from './session.js';
 import { redactor as sharedRedactor, type Redactor } from './privacy/redact.js';
 import { dismissCookies, describeOutcome, COOKIE_CHOICES, COOKIE_WAIT_MS, COOKIE_RECHECK_MS, type CookieChoice } from './cookies.js';
 import { prepareUpload, accepts, sendAsBytes, asBytes } from './upload.js';
 import { judgeBackend, judgeUi, permissionText, operationOf, type PermissionCheck } from './permissions.js';
-import type { FileChooser, Locator, Page } from 'playwright';
+import type { FileChooser, Frame, Locator, Page } from 'playwright';
 import { looksLikeSelector } from './util/selector.js';
 import { swipeGesture, swipeLine, movedBefore, movedAfter, movedLine, coastLine, wheelAsked, wheelLine } from './gesture.js';
 import { pointerAct } from './moving.js';
@@ -437,7 +437,9 @@ async function botCheckWait(page: Page, max: number, signal?: AbortSignal): Prom
   const t0 = Date.now();
   let first = '';
   for (;;) {
-    const title = await page.title().then((t) => t.trim(), () => undefined); // undefined: the page is being replaced
+    // undefined: the page is being replaced, or does not answer (bounded by the wait of a step: pageRead)
+    const title = await pageRead(page, 'the title of the page', () => page.title()).then((t) => t.trim(), () => undefined);
+    if (title === undefined && unansweredRead(page)) return '';
     if (title !== undefined && !BOT_TITLE.test(title)) {
       if (!first) return '';
       await page.waitForLoadState('domcontentloaded', { timeout: 5000 }).catch(() => {});
@@ -871,8 +873,23 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
           const used = boundVars.get(s);
           if (used?.length && at.password) for (const [k, v] of used) session.redactor.addSecret(v, k);
           sending = 'type';
-          // the keyboard has no wait of its own: bounded by the step's wait and the pauses between the keys (rawInTime)
-          await rawInTime(page, 'type', timeout + value.length * 10, session.signal)(page.keyboard.type(value, { delay: 10 }));
+          // the keyboard has no wait of its own: the keys are sent one by one, each bounded by the step's wait (rawInTime),
+          // so a page whose handler takes a while for each key still gets them all. A cancel of the call is looked at
+          // before each key, and no key is sent after one that the page did not answer in time
+          const keys = [...value];
+          const inTime = rawInTime(page, 'type', timeout, session.signal);
+          for (let i = 0; i < keys.length; i++) {
+            if (session.signal?.aborted) {
+              if (!i) throw new CancelledError();
+              throw new SentError(typedWords(i, keys.length, false, 'the call was cancelled while the typing was being sent'));
+            }
+            try { await inTime(page.keyboard.type(keys[i], { delay: 10 })); }
+            catch (e) {
+              const t = e instanceof SentError ? 'the call was cancelled while the typing was being sent' : /^Timeout \d+ms exceeded/.exec(String((e as Error)?.message))?.[0];
+              if (t) throw new SentError(typedWords(i, keys.length, true, e instanceof SentError ? t : `${t} while the typing was being sent`));
+              throw e;
+            }
+          }
           note = `into ${at.what}, which has focus`;
           recorded.code = `await page.keyboard.type(${V(value)});`;
           break;
@@ -1007,7 +1024,8 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
           recorded = { ...s, target: r.record, frame: r.frame, ...keep(r), code: `await ${r.code}.press(${q(key)});` };
         } else {
           sending = 'press';
-          // the keyboard has no wait of its own: bounded by the step's wait (rawInTime)
+          // the keyboard has no wait of its own: bounded by the step's wait (rawInTime). A call cancelled by now sends no key
+          if (session.signal?.aborted) throw new CancelledError();
           await rawInTime(page, 'press', timeout, session.signal)(page.keyboard.press(key));
           recorded.code = `await page.keyboard.press(${q(key)});`;
         }
@@ -1065,7 +1083,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
         if (!COOKIE_CHOICES.includes(choice)) throw new Error(`"cookies" needs value "accept" or "reject", got ${q(s.value)}`);
         recorded = { do: 'cookies', value: choice, code: `await fq.cookies(${q(choice)});` };
         // a bot check page is not the site: it has no banner of the site's, and "none found" would read as the site's answer
-        if (BOT_TITLE.test((await page.title().catch(() => '')).trim())) { note = 'not looked for: the page is a bot check page, not the site'; break; }
+        if (BOT_TITLE.test((await pageRead(page, 'the title of the page', () => page.title()).catch(() => '')).trim())) { note = 'not looked for: the page is a bot check page, not the site'; break; }
         let origin = ''; try { origin = new URL(page.url()).origin; } catch { /* about:blank */ }
         // A site gets the full wait for its banner once per browser context. Later pages of it get a short one: the answer is
         // usually remembered, but a page can still show its banner a moment after loading.
@@ -1520,7 +1538,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
         // value: lowest impact that fails the step: critical | serious (default) | moderate | minor
         const levels = ['critical', 'serious', 'moderate', 'minor'];
         const lim = levels.indexOf((s.value || 'serious').toLowerCase());
-        const issues = (await auditA11y(page, () => 'iframe')).filter((i) => levels.indexOf(i.impact) <= (lim < 0 ? 1 : lim));
+        const issues = (await boundedAudit(session, page, () => 'iframe')).filter((i) => levels.indexOf(i.impact) <= (lim < 0 ? 1 : lim));
         if (issues.length) throw new Error(`${issues.length} accessibility rule(s) violated: ` + issues.slice(0, 4).map((i) => `[${i.impact}] ${i.id} ×${i.count}`).join(', ') + ' — call audit for details');
         recorded.code = `await fq.expectAccessible(${q((s.value || 'serious').toLowerCase())});`;
         break;
@@ -1543,10 +1561,11 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
     const sent = e instanceof SentError ? e.message : sending ? sentLine(full, sending, page.isClosed()) : undefined;
     const msg = sent ?? pwFirstLine(full);
     // a step whose wait ran out: whether the page still answers at all is asked once (a script that holds its main thread
-    // answers nothing). One that does not answer within a second (a busy page still does) is kept as not answering
-    // (session.ts pageRead), so no later step or read waits on it again. Only on this failure: a round trip of a
-    // millisecond to a page that answers
-    if (/^Timeout \d+ms exceeded/.test(pwFirstLine(full)) && !page.isClosed()) await pageRead(page, 'the page', () => page.evaluate(() => 1), 1000).catch(() => {});
+    // answers nothing), for a second. One that does not answer by then is kept as unanswered (session.ts pageRead): a
+    // later read waits for it, and goes on once the page answered, until the page has not answered for the step's wait
+    // since it was asked; only then it counts as not answering, and no later step or read waits on it again. Only on this
+    // failure: a round trip of a millisecond to a page that answers
+    if (/^Timeout \d+ms exceeded/.test(pwFirstLine(full)) && !page.isClosed()) await pageRead(page, 'the page', () => page.evaluate(() => 1), 1000, timeout).catch(() => {});
     return { ok: false, ms: Date.now() - t0, line: `✗ ${label}${tookPart(took)}${taken}${whole} — ${msg}`, facts: [...facts, ...await explain(sent ?? full, s, target)] };
   }
 }
@@ -1645,6 +1664,39 @@ function refusedBeforeInput(full: string): boolean {
   return log.length > 0 && log.every((l) => /^- waiting for /.test(l)) && !lines.some((l) => /locator resolved to|elementHandle\./.test(l));
 }
 
+/**
+ * The accessibility audit (a11y.ts) of a page, each of its reads bounded as every read of the page is (session.ts
+ * pageRead), and ended by a cancel of the call: a page that does not answer ends it with PageNotAnswering, and a
+ * cancelled call with CancelledError. Its reads that were given up are not taken back (the page still runs them).
+ */
+export function boundedAudit(session: Session, page: Page, frameLabel: (f: Frame) => string): Promise<A11yIssue[]> {
+  const signal = session.signal;
+  const cancellable = <T>(p: Promise<T>): Promise<T> => {
+    if (!signal) return p;
+    let onAbort: (() => void) | undefined;
+    return Promise.race([p, new Promise<never>((_, no) => {
+      onAbort = () => no(new CancelledError());
+      if (signal.aborted) onAbort(); else signal.addEventListener('abort', onAbort, { once: true });
+    })]).finally(() => signal.removeEventListener('abort', onAbort!));
+  };
+  return auditA11y(page, frameLabel, {
+    read: (what, run, ms) => (signal?.aborted ? Promise.reject(new CancelledError()) : pageRead(page, what, () => cancellable(run()), ms)),
+    held: (e) => e instanceof PageNotAnswering || e instanceof CancelledError,
+  });
+}
+
+/**
+ * A typing step without a target that ended part way: `done` keys of `n` were answered by the page. `during`: the next
+ * key had left and was not answered (it may have reached the page); otherwise the call was cancelled between two keys.
+ */
+function typedWords(done: number, n: number, during: boolean, head: string): string {
+  const rest = n - done - (during ? 1 : 0);
+  const left = rest ? `, and the ${rest === 1 ? 'one key' : `${rest} keys`} after it ${rest === 1 ? 'was' : 'were'} never typed` : '';
+  return during
+    ? `${head}: ${done} of ${n} keys were typed, key ${done + 1} may have reached the page and is not sent again${left}; check what it did before anything is repeated`
+    : `${head}: ${done} of ${n} keys were typed and may have reached the page, the other ${n - done} were never typed; check what it did before anything is repeated`;
+}
+
 /** The line of a step whose input may have reached the page: how it failed (its time ran out, the call was cancelled, or the window closed). */
 function sentWords(kind: string, how: { timeout?: string; closed?: boolean; cancelled?: boolean }): string {
   const w = SENT_WORD[kind] ?? kind;
@@ -1679,12 +1731,12 @@ const PAGE_READ_STEPS = /^(expect_(?!url$|request$|no_errors$|permission$)|read$
  * steps on a page that does not answer ends within one wait. Costs one lookup where nothing of the kind happened.
  */
 async function unansweredBefore(page: Page, timeout: number, signal?: AbortSignal, check = false): Promise<void> {
-  const rec = unansweredRead(page);
+  const rec = unansweredRead(page, true);
   if (!rec) return;
   const not = check ? 'it was not checked' : 'nothing was sent';
   const why = () => rec.input
     ? `the page has not yet answered ${rec.what}: ${not}${check ? '' : ', as the two would reach it together'}. The page gets that input once it answers; a wait step gives it time, and open {fresh: true} starts over`
-    : `the page has not answered for ${Date.now() - rec.since}ms (a script on it holds it, or it is busy): ${not}. A wait step gives it time, and open {fresh: true} starts over`;
+    : `the page or a frame in it has not answered for ${Date.now() - rec.since}ms (a script holds it, or it is busy): ${not}. A wait step gives it time, and open {fresh: true} starts over`;
   if (rec.waited) throw new Error(why());
   let timer: ReturnType<typeof setTimeout> | undefined; let onAbort: (() => void) | undefined;
   const end = await Promise.race([
@@ -1693,7 +1745,7 @@ async function unansweredBefore(page: Page, timeout: number, signal?: AbortSigna
     new Promise<string>((r) => { onAbort = () => r('cancelled'); signal?.addEventListener('abort', onAbort, { once: true }); }),
   ]).finally(() => { clearTimeout(timer); if (onAbort) signal?.removeEventListener('abort', onAbort); });
   if (end === 'cancelled') throw new CancelledError();
-  if (end === 'held' && unansweredRead(page) === rec) { rec.waited = true; throw new Error(why()); }
+  if (end === 'held' && unansweredRead(page, true) === rec) { rec.waited = true; throw new Error(why()); }
 }
 /**
  * A wait for raw input that has no wait of its own (the keyboard, the mouse and touch with no element to wait for),

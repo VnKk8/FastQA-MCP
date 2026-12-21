@@ -311,7 +311,7 @@ async function calls() {
     say(`failed step (${hold === 30000 ? '30 s hold' : 'never answers'})`, a, CALL_UPPER_MS);
     check(`H failed step (${hold}): the call returned within ${CALL_UPPER_MS}ms (${a.ms}ms)`, !a.pinned && a.ms <= CALL_UPPER_MS, quote(a.out, 500));
     check(`H failed step (${hold}): it failed, said the click may have reached the page, and the page now as not read`, /FAILED/.test(a.out) && MAY.test(a.out) && /--- page now ---\nnot read, the page is not ready: /.test(a.out), quote(a.out, 600));
-    check(`H failed step (${hold}): no QA line reads as if the page had been looked at`, !CLEAN.test(a.out) && /not judged: the page did not answer/.test(a.out), quote(a.out, 600));
+    check(`H failed step (${hold}): no QA line reads as if the page had been looked at`, !CLEAN.test(a.out) && /not judged: the page (or a frame in it )?did not answer/.test(a.out), quote(a.out, 600));
     // the next call on that page: its input step is refused at once, its read says the page does not answer
     const n = await timedCall(s, 'act', { steps: [{ do: 'fill', target: 'Name', value: 'x' }] }, cid);
     say(`  next fill on that page (${hold})`, n, CALL_UPPER_MS);
@@ -336,7 +336,7 @@ async function calls() {
     const a = await timedCall(s, 'act', { steps: [{ do: 'click', target: 'Hold soon' }, { do: 'wait', value: '400' }, { do: 'fill', target: 'Name', value: 'x' }, { do: 'expect_text', value: 'Ready' }] }, cid);
     say('batch with later steps', a, CALL_UPPER_MS);
     check(`H later steps: the call returned within ${CALL_UPPER_MS}ms (${a.ms}ms)`, !a.pinned && a.ms <= CALL_UPPER_MS, quote(a.out, 600));
-    check('H later steps: the later input step sends nothing and says why; the steps after it do not run', /✗ fill "Name" "x" — the page has not answered/.test(a.out) && /nothing was sent/.test(a.out) && !seen(cid).name && /after it did not run/.test(a.out), quote(a.out, 700));
+    check('H later steps: the later input step sends nothing and says why; the steps after it do not run', /✗ fill "Name" "x" — the page (or a frame in it )?has not answered/.test(a.out) && /nothing was sent/.test(a.out) && !seen(cid).name && /after it did not run/.test(a.out), quote(a.out, 700));
     const b = await timedCall(s, 'act', { keep_going: true, steps: [{ do: 'expect_text', value: 'Ready' }, { do: 'expect_visible', target: 'Name' }, { do: 'read', target: 'Name' }] }, cid);
     say('  checks with keep_going on that page', b, CALL_UPPER_MS);
     check(`H later steps: checks with keep_going on that page end within ${CALL_UPPER_MS}ms (${b.ms}ms), each said not checked, none passed`, !b.pinned && b.ms <= CALL_UPPER_MS && !/✓ expect/.test(b.out) && /not checked|did not answer/.test(b.out), quote(b.out, 700));
@@ -354,7 +354,7 @@ async function calls() {
     check(`H snapshot: returned within ${TIMEOUT_MS + 2000}ms (${sn.ms}ms) and says the page did not answer, no listing`, !sn.pinned && sn.ms <= TIMEOUT_MS + 2000 && /did not answer/.test(sn.out) && !/textbox/.test(sn.out), quote(sn.out, 300));
     const sh = await timedCall(s, 'screenshot', {}, cid);
     say('screenshot on a held page', sh, TIMEOUT_MS + 2000);
-    check(`H screenshot: returned within ${TIMEOUT_MS + 2000}ms (${sh.ms}ms): nothing captured, said why`, !sh.pinned && sh.ms <= TIMEOUT_MS + 2000 && /Nothing was captured: the page did not answer/.test(sh.out) && !/\[image\]/.test(sh.out), quote(sh.out, 300));
+    check(`H screenshot: returned within ${TIMEOUT_MS + 2000}ms (${sh.ms}ms): nothing captured, said why`, !sh.pinned && sh.ms <= TIMEOUT_MS + 2000 && /Nothing was captured: the page (or a frame in it )?did not answer/.test(sh.out) && !/\[image\]/.test(sh.out), quote(sh.out, 300));
     const vi = await timedCall(s, 'screenshot', { visual: true }, cid);
     say('visual screenshot on a held page', vi, TIMEOUT_MS + 2000);
     check(`H visual screenshot: returned within ${TIMEOUT_MS + 2000}ms (${vi.ms}ms): no frame, said why`, !vi.pinned && vi.ms <= TIMEOUT_MS + 2000 && /Nothing was captured|could not be read/.test(vi.out) && !/\[image\]/.test(vi.out), quote(vi.out, 300));
