@@ -556,17 +556,33 @@ export class Session {
       for (const w of this.cfg.warnings) console.error(`fastqa: config: ${w}`);
     }
     if (!this.browser) this.browser = await launch(await wantsFull(this.device));
+    const run = ++this.setUps;
+    try { return await whileBrowser(this.browser, this.setUp(this.browser, run, motionChanged, cpuChanged)); }
+    catch (e) {
+      // given up, or no page came of it: what was made is dropped, so the next open starts anew and the lane is not left half open
+      if (e instanceof SetUpEnded || !this.page || this.page.isClosed()) { this.setUps++; await this.closeContext(SETUP_CLOSE_MS).catch(() => {}); }
+      throw e;
+    }
+  }
+
+  /** counts the makings of this session's context and page: one that was given up (see whileBrowser) keeps nothing it gets later */
+  private setUps = 0;
+  /** The context and the page of the session, made where there are none (the body of ensure). */
+  private async setUp(browser: Browser, run: number, motionChanged: boolean, cpuChanged: boolean): Promise<Page> {
+    const givenUp = () => new SetUpEnded('the page was no longer being opened when the browser answered');
     if (!this.context) {
       const view = viewportOf(env.FASTQA_VIEWPORT);
       const tls = { ignoreHTTPSErrors: this.cfg.browser.ignoreHTTPSErrors };
-      const reuse = !!this.browser.contexts()[0] && !!env.FASTQA_CDP_URL;
+      const reuse = !!browser.contexts()[0] && !!env.FASTQA_CDP_URL;
       const profile = !reuse && this.device ? deviceProfile((await playwright()).devices, this.device) : undefined;
       // a window a person watches, with no device to show: the window is maximized and the page takes its size
       const maximized = 'maximized' in view && !reuse && !profile && this.watched;
       if ('maximized' in view && !maximized && !profile && !reuse && !saidNoWindow) { saidNoWindow = true; console.error(`fastqa: FASTQA_VIEWPORT=maximized is for a headed window (FASTQA_HEADED=true): this session has none and its page is ${DEFAULT_VIEWPORT.width}×${DEFAULT_VIEWPORT.height}`); }
-      this.context = reuse
-        ? this.browser.contexts()[0]
-        : await this.browser.newContext({ ...(profile ?? { viewport: maximized ? null : 'maximized' in view ? DEFAULT_VIEWPORT : view }), ...tls, ...(this.motion ? { reducedMotion: this.motion } : {}) });
+      const made = reuse
+        ? browser.contexts()[0]
+        : await browser.newContext({ ...(profile ?? { viewport: maximized ? null : 'maximized' in view ? DEFAULT_VIEWPORT : view }), ...tls, ...(this.motion ? { reducedMotion: this.motion } : {}) });
+      if (run !== this.setUps) { if (!reuse) void made.close().catch(() => {}); throw givenUp(); }
+      this.context = made;
       this.maximized = maximized;
       this.touch = !reuse && !!profile?.hasTouch;
       this.context.setDefaultTimeout(DEFAULT_TIMEOUT);
@@ -574,7 +590,7 @@ export class Session {
       const cleanSaid = !!this.obs?.quality.cleanExplained;
       this.obs = new Observer(this.cfg, this.redactor);
       this.obs.quality.cleanExplained = cleanSaid;
-      this.obs.environment.browser = `chromium ${this.browser.version()}${shellReason(this.browser) ? ' (headless shell)' : ''}`;
+      this.obs.environment.browser = `chromium ${browser.version()}${shellReason(browser) ? ' (headless shell)' : ''}`;
       if (this.device) this.obs.environment.device = this.device;
       for (const h of sessionHooks.created) h(this);
       this.attachContext(this.context);
@@ -589,7 +605,9 @@ export class Session {
     }
     if (!this.page || this.page.isClosed()) {
       const open = this.context.pages()[0];
-      this.page = open ?? (await this.context.newPage());
+      const page = open ?? (await this.context.newPage());
+      if (run !== this.setUps) { if (!open) void page.close().catch(() => {}); throw givenUp(); }
+      this.page = page;
       // before the page loads anything, so it is laid out once, at the size it keeps
       if (!open && this.maximized) await maximizeWindow(this.page);
       this.attachPage(this.page);
@@ -2655,6 +2673,27 @@ async function identitySelectorIn(sc: Page | FrameLocator, id: Identity, page: P
     return { record: `css=${css}`, code: `page.locator(${q(css)})` };
   }
   return plain;
+}
+
+/** Longest the making of a session's context and page waits for the driver, and for the context to close when it is given up. */
+const SETUP_MAX_MS = 30_000;
+const SETUP_CLOSE_MS = 2_000;
+/** The making of a session's context and page was given up: the browser went away under it, or did not answer. */
+class SetUpEnded extends Error {}
+/**
+ * `p`, the making of a session's context and page, ended when the browser goes away under it or does not answer in
+ * SETUP_MAX_MS. A browser that crashes, or whose process is ended, while a page is being made leaves that call of the
+ * driver unanswered for good: without this the open waits for ever, and every later call of its lane behind it.
+ */
+function whileBrowser<T>(b: Browser, p: Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const end = (settle: () => void) => { clearTimeout(timer); b.off('disconnected', gone); settle(); };
+    const gone = () => end(() => reject(new SetUpEnded('the browser closed while the page was being opened (it crashed, or its process was ended): open again')));
+    const timer = setTimeout(() => end(() => reject(new SetUpEnded(`the browser did not answer for ${SETUP_MAX_MS / 1000} s while the page was being opened: open again`))), SETUP_MAX_MS);
+    b.once('disconnected', gone);
+    p.then((v) => end(() => resolve(v)), (e) => end(() => reject(e)));
+    if (!b.isConnected()) gone();
+  });
 }
 
 /** Longest `close` waits for the browser process to exit. */
