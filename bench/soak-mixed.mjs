@@ -263,7 +263,7 @@ async function call(lane, name, a, o = {}) {
   // every open and act result of a lane names the lane, and a session is the lane's alone
   if ((name === 'open' || name === 'act') && kind === 'ok') {
     markers.checked++; const m = /\u00b7 lane ([\w-]+) \((S-[0-9a-f]+)\)/.exec(text);
-    if (!m) { markers.missing++; if (o.j) o.j.markersOk = false; if (errors.samples.length < 12) errors.samples.push(`${Math.round(sec())}s ${lane}: ${name} result without a lane marker`); }
+    if (!m) { markers.missing++; if (o.j) o.j.markersOk = false; if (errors.samples.length < 12) errors.samples.push(`${Math.round(sec())}s ${lane}: ${name} result without a lane marker: ${text.slice(0, 240).replace(/\s+/g, ' ')}`); }
     else {
       if (m[1] !== lane) { markers.foreign++; if (o.j) o.j.markersOk = false; }
       const owner = sidOwner.get(m[2]); if (owner && owner !== lane) { markers.sharedSessions++; if (o.j) o.j.markersOk = false; } else sidOwner.set(m[2], lane);
