@@ -16,7 +16,7 @@ In Claude Code:
 /plugin install fastqa --marketplace VnKk8/FastQA-MCP
 ```
 
-You need Node.js 20 or newer, and Chrome or Edge on your computer. Without either browser, run `npx playwright install chromium` once.
+You need Node.js 20 or newer. FastQA fetches Playwright's Chromium on the first start if it is missing; until then it uses your installed Chrome or Edge.
 
 ## Try it
 
@@ -29,7 +29,7 @@ Or ask Claude in your own words to test a page. Test only sites you own or are a
 ## What the plugin runs, fetches, stores and sends
 
 - **Runs:** `npx -y fastqa-mcp@<version>`, the FastQA MCP server from npm at the exact version this plugin release names (see `.mcp.json`). It runs on your computer while Claude Code runs.
-- **Fetches:** npx downloads that package from the npm registry the first time. FastQA starts your installed Chrome or Edge, or Playwright's Chromium if you installed it. It downloads no browser by itself.
+- **Fetches:** npx downloads that package from the npm registry the first time. FastQA then fetches Playwright's Chromium once per browser version when it is missing, from Playwright's servers; `FASTQA_BROWSER_INSTALL=off` turns that off. When it is not there, FastQA starts your installed Chrome or Edge.
 - **Opens:** only the pages Claude asks it to open. Those sites see an ordinary browser visit.
 - **Stores:** on your computer, in a `.fastqa` folder in your project: saved flows, run reports, bug drafts and a screenshot when a replay fails. Secrets it recognises (passwords typed through a placeholder, tokens, secret-looking fields) are masked in its results and files; a screenshot shows the page as it was. Keep `.fastqa/` out of version control.
 - **Sends:** nothing to the author or to any other service. No telemetry, no account.

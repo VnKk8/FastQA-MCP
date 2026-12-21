@@ -2,6 +2,65 @@
 
 All notable changes to `fastqa-mcp`. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.4.5 (2026-12-22)
+
+A patch release from an independent review of 1.4.4: faults in saved flows, secrets, waits, the script sandbox and the leads. No new capability, no new setting and no new dependency. Every fix has a test that fails on 1.4.4.
+
+### Fixed
+
+**Saved flows**
+
+- **Two names, one file.** The name of a flow became its file name with every letter outside a–z as a dash, so `Вход` and `Цена` were both `-`, and the second replaced the first without a word. The letters and digits of every alphabet stay now. Names that still give one file (`Pay now`, `Pay: now`) are told apart: the second is not saved, and the answer says which flow holds the file; `flow run` never runs another flow than the one it was asked for. `Login` and `login` are one file on Windows and macOS: there the second is not saved either. A flow saved by 1.4.4 or earlier is still found by its name, and takes its new file name when it is saved again.
+- **A secret that is also a word.** With the password `password`, a saved flow held `[type={{password}}]` for a selector, `{{{{password}}}}` for a placeholder, and an exported spec did not compile. A selector, a placeholder and generated code keep their own words now; the secret is still replaced wherever it is a value.
+- A backslash or `${` in a value next to a placeholder came out of the export as something else.
+
+**Secrets**
+
+- **A secret in an address** as a form writes it (`%21` for `!`, `+` for a space) was shown in results and written into flows. It is masked like the plain one.
+- **A secret of 4 or 5 characters** (a PIN) was never masked. It is now when it has a digit or a sign in it, and only where it stands alone.
+- **The line that a value did not hold** (`holds "…" after click "Save", not the "…" entered`) named what a card number or a code field of the page held, which the page's listing masks. It says `holds another value` there.
+- **A hidden or password field could be guessed through a selector** that matches a part of a value: `css=input[value^="a"]` in a step said by matching or not how the value starts, and the refusal a script had for it was passed by with a comment, an escape or XPath's long form in the selector. Two of the driver's own forms (a test id that is a pattern, a template of the page's tree) told it as well. Scripts refuse every form of it now. In a step, a match on a part of a value leaves password and hidden fields out, and a form that cannot be read that way is refused, so a right guess reads like a wrong one; a button is still found by a part of its text.
+
+**Scripts**
+
+- **The sandbox of `act {script}` could reach the network** in ways that no refused request covers: a link's `ping`, a prefetch, a speculation rule. Nothing of the page under test was open to them, but the documents said "no network". Every connection of the sandbox goes to a closed port on the same computer now.
+
+**Steps**
+
+- **`timeout: 0` meant "no limit".** A click on a control that stayed disabled then never came back, and its lane never answered again. 0 is the default wait for a step that acts, and one look for an `expect_*` step; no wait is longer than 10 minutes.
+- **`goto` with a part of an address** (`/orders`, `?tab=2`, `../x`) failed with the browser's "invalid URL". It is read against the open page, and a recording holds the full address. An address without its scheme is refused with how to write it, except this computer's own (`localhost:3000`, `127.0.0.1`), which opens as before.
+
+**Leads**
+
+- **Not said any more:** that a list "shows" another value than the one chosen, or that a box is "unchecked again", when a later step of the same call had set that very control under another name; and that a total does not add up, on one page of a longer list whose range (`1–25 of 124`) stands below the table, in its head or in a small table beside it.
+- **Said now:** a value the site accepted and did not keep, when the form is opened again in the same call: `you sent "0899 111 222" in "Phone" (answered 200); the form, opened again, holds "0888 123 456" there, as before`. 1.4.4 compared only the lists and records a value is shown in.
+- **`(+392 more)` on a long page** was the rest of what had been read, not of what there is. It says `or more` there, and where the rest is found.
+
+**Documents.** The privacy text and the website said that FastQA makes no request of its own; it fetches Playwright's Chromium when that is missing, as the same privacy text says further down. The plugin's README and the website still asked for Chrome or Edge. The benchmark names the versions it was measured with (1.1.0; the 28 public sites 1.0.14).
+
+### Changed
+
+- A step that looks for a hidden field by a **part** of its value finds nothing; by the whole value it does. A selector that looks into a value in a way FastQA does not know (a comment inside it, a bracket left open) is refused with how to write it. A saved flow keeps its selectors as they were recorded, but for one that a `{{placeholder}}` is a part of.
+- An `act {script}` whose selector tests any attribute at once (`@*`) is refused, as one on the value attribute is.
+
+### Tests
+
+- Two suites are new (`bench/edge-values.mjs`, `bench/leads-edge.mjs`), and `bench/script-safety.mjs` has 9 more checks. On 1.4.4, 40, 13 and 7 of their checks fail.
+- Two tests that could not fail are repaired: a password field told by its type alone (the page never showed its value), and what the full Chromium contacts by itself (the test started a browser of its own instead of the server's).
+
+### Verified
+
+- One Windows machine, Node 24, headless Chromium: the full suite once on the final build, 5,108 counted checks and 433 unit tests, none failed; the package check (41) and the attached-browser check (15). The two new suites and `script-safety` also on Node 20. Linux, macOS and the other Node versions are what CI runs.
+- 35,208 generated pairs of a right and a wrong guess at a hidden or password value, in steps: none read differently. Without the guard, 3,420 of the 8,802 tried did.
+- Speed against 1.4.4, paired: every step by name, a snapshot, a screenshot and a click by a point within 3 % at p95. Two figures were 10 % and 11 % slower at p95 in the first 30 rounds (a snapshot, one visual journey); with 600 and 120 rounds they are within 1.5 %.
+- Fourteen public pages, read only, with both builds: the same leads and listings; the count on the longest page now says `or more`.
+
+### Known limits
+
+- A secret of up to 3 characters, and a plain word of up to 5 letters, is not masked. A secret that a form put into an address is written into a flow as its placeholder; the replay fills in the plain value, not its encoded form.
+- A hidden field can still be tested for the **whole** of a value (`[value="…"]`), by a step as by a person with the page's source.
+- The lead for a form opened again is given only where the field holds exactly what stood there before and another value changed with it was kept. A value that is gone altogether, a box, a short number, a date, and a form with a field that is empty again (one for the next comment or entry) are not reported.
+
 ## 1.4.4 (2026-12-21)
 
 A qualification release: no new capability. Still eight tools, eight skills and six runtime dependencies, and no new setting; the tool list an agent receives is byte for byte the one of 1.4.3. The risks that 1.4.3 named as open were each reproduced first, with a test that fails on 1.4.3, and then fixed or decided; three reviews of the change by someone who had not written it found more, and those are fixed too. The rest is evidence: the released package checked against its tag, hour-long runs with faults that found two more faults, a blind comparison with two models, and bounded models of the two lifecycles.
