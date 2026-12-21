@@ -37,22 +37,32 @@ export async function axeDocument(top) {
         examples: v.nodes.slice(0, 3).map((n) => String(n.target?.join(' ') ?? '').slice(0, 80)),
     }));
 }
-/** Runs axe-core (WCAG 2.1 A/AA rules) in the page and every iframe. */
-export async function auditA11y(page, frameLabel) {
+/** The wait of axe's own run in one document: a healthy page with many thousands of controls takes seconds. */
+export const AXE_RUN_MS = 30_000;
+/**
+ * Runs axe-core (WCAG 2.1 A/AA rules) in the page and every iframe. With `bound`, a page that does not answer ends the
+ * audit: the first read of each document (is axe there) has the step's wait, so a page that already holds its main
+ * thread is told within it, and axe's own run has AXE_RUN_MS.
+ */
+export async function auditA11y(page, frameLabel, bound) {
     const issues = [];
+    const read = bound?.read ?? ((_what, run) => run());
     for (const f of page.frames()) {
         if (f.isDetached())
             continue;
         try {
-            const has = await f.evaluate(() => typeof window.axe !== 'undefined');
+            const has = await read('whether the page has the accessibility checker', () => f.evaluate(() => typeof window.axe !== 'undefined'));
             if (!has)
-                await f.evaluate(axeSource());
-            const res = await f.evaluate(axeDocument, f === page.mainFrame());
+                await read('the accessibility checker', () => f.evaluate(axeSource()));
+            const res = await read('the accessibility of the page', () => f.evaluate(axeDocument, f === page.mainFrame()), AXE_RUN_MS);
             const label = f === page.mainFrame() ? undefined : frameLabel(f);
             for (const v of res)
                 issues.push({ ...v, frame: label });
         }
-        catch { /* frame navigated away or blocked script injection (CSP) */ }
+        catch (e) {
+            if (bound?.held(e))
+                throw e; /* frame navigated away or blocked script injection (CSP) */
+        }
     }
     return issues.sort((a, b) => (ORDER[a.impact] ?? 9) - (ORDER[b.impact] ?? 9) || b.count - a.count);
 }
