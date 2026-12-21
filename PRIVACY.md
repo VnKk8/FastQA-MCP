@@ -4,7 +4,7 @@ FastQA (the `fastqa-mcp` npm package, its MCP server, its command line and the C
 
 ## What it sends
 
-Nothing, to the author or to any other service. The FastQA server makes no network requests of its own. The browser it starts visits only the pages your agent or your flows open, and those sites see an ordinary browser visit.
+Nothing, to the author or to any other service. The one thing FastQA fetches by itself is Playwright's Chromium, when it is missing (below). The browser it starts visits only the pages your agent or your flows open, and those sites see an ordinary browser visit.
 
 A browser can also make requests of its own, and which browser runs decides that:
 
@@ -23,7 +23,7 @@ Everything stays on your computer, in the `.fastqa` folder of your project (or t
 - session bundles and bug drafts, only when you ask for them or turn them on;
 - bug reports (`.fastqa/reports/`, 1.2.0), only when you or the agent ask for them, written through the same masking as the results.
 
-Network requests are recorded as metadata (method, sanitized URL, status, timing), not bodies or headers. Reading JSON response bodies is off unless you turn it on for listed origins. Secrets FastQA recognises (values of secret `FASTQA_VAR_*` variables, passwords typed through a placeholder, tokens, secret-looking fields and parameters) are masked in its results, reports, flow files and specs. It cannot hide a secret it has no way to recognise in ordinary page text, and a screenshot shows the page as it was. A script run's journal (`evidence {view: "run"}`, 1.2.0) is kept in memory only, at most 400 events, redacted like the results; it ends with the server. The [reference](docs/REFERENCE.md#privacy-and-capture) has the details.
+Network requests are recorded as metadata (method, sanitized URL, status, timing), not bodies or headers. Reading JSON response bodies is off unless you turn it on for listed origins. Secrets FastQA recognises (values of secret `FASTQA_VAR_*` variables, passwords typed through a placeholder, tokens, secret-looking fields and parameters) are masked in its results, reports, flow files and specs. A secret of 4 or 5 characters is masked only when it has a digit or a sign in it, and only where it stands alone; a shorter one, or a short plain word, is not. It cannot hide a secret it has no way to recognise in ordinary page text, and a screenshot shows the page as it was. A script run's journal (`evidence {view: "run"}`, 1.2.0) is kept in memory only, at most 400 events, redacted like the results; it ends with the server. The [reference](docs/REFERENCE.md#privacy-and-capture) has the details.
 
 On Bun, the variables Bun loads by itself from your project's `.env` files are not used by FastQA (it says which on stderr, by name, never their values; since 1.2.1 it tells them apart by the variables the operating system started the process with): FastQA reads only what your MCP client gives it, on Bun as on Node.
 

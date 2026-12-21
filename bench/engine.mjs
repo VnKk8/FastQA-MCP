@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright';
 import { connect, suite } from './lib.mjs';
-import { FULL_QUIET } from '../dist/session.js';
+import { launch } from '../dist/session.js';
 
 const ZONES = ['North ridge', 'Lake loop', 'Pine forest', 'Old quarry', 'River bend', 'South meadow'];
 const page = (css, card = () => '', script = '') => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Trail zones</title>
@@ -187,15 +187,19 @@ const FULL = true; const SHELL = false;
 
 // ---------------------------------------------------------------- 4. what the full Chromium contacts by itself
 // The headless shell contacts nobody. The full Chromium has services of its own that call Google when it starts; fastqa
-// points them at a closed local port (FULL_QUIET). A net log of the browser shows what is left: a request for the time
+// points them at a closed local port (FULL_QUIET; Chromium 160 was as quiet without it, earlier ones were not). A net log
+// of the browser shows what is left: a request for the time
 // and, where the computer's DNS server offers DNS over HTTPS, lookups sent to that server. No page here asks for anything
 // outside this computer, so every outside host in the log is the browser's own doing.
 {
   const log = path.join(mkdtempSync(path.join(tmpdir(), 'fq-engine-net-')), 'net.json');
   let b;
-  try { b = await chromium.launch({ headless: true, channel: 'chromium', args: ['--disable-dev-shm-usage', '--no-first-run', '--disable-extensions', ...FULL_QUIET, `--log-net-log=${log}`] }); } catch (e) {
-    console.log(`not checked: what the full Chromium contacts by itself (${String(e).split('\n')[0]})`);
-  }
+  // started by the server's own launch, with the flags it gives a session: only the log is added here
+  const start = chromium.launch; let ran;
+  chromium.launch = (o) => { ran = o; return start.call(chromium, { ...o, args: [...(o?.args ?? []), `--log-net-log=${log}`] }); };
+  try { b = await launch(true); } catch (e) { console.log(`not checked: what the full Chromium contacts by itself (${String(e).split('\n')[0]})`); }
+  finally { chromium.launch = start; }
+  if (b && ran.channel !== 'chromium') { console.log('not checked: what the full Chromium contacts by itself (it is not installed)'); await b.close(); b = undefined; }
   if (b) {
     const p = await (await b.newContext()).newPage();
     await p.goto(`${base}/row`);
@@ -215,6 +219,7 @@ const FULL = true; const SHELL = false;
     const time = (u) => /^https?:\/\/clients2\.google\.com\/time\//.test(u);
     const doh = (u) => /^https:\/\/[^/]+\/dns-query(\?|$)/.test(u);
     const other = requests.filter((u) => !time(u) && !doh(u)).map((u) => u.slice(0, 120));
+    check('control: the log holds the request for the page itself', j.events.some((e) => types[e.type] === 'URL_REQUEST_START_JOB' && String(e.params?.url).startsWith(base)), `${j.events.length} events`);
     check('the full Chromium sends nothing of its own but a request for the time and DNS lookups over HTTPS', other.length === 0, JSON.stringify([...new Set(other)], null, 1));
     const known = new Set(requests.filter((u) => time(u) || doh(u)).map(hostOf));
     const strange = [...lookups].filter((h) => !known.has(h) && h !== 'clients2.google.com');

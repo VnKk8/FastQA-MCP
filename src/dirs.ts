@@ -45,8 +45,22 @@ export function outsideProject(cwd = process.cwd(), home = os.homedir()): boolea
   // AppData holds the apps' folders (Claude Desktop's own) but also the temp folder, where a scratch project may live
   return /[\\/](AppData(?![\\/]Local[\\/]Temp([\\/]|$))|Program Files( \(x86\))?|Applications|Library|_npx|node_modules|System32|Windows|\.npm|\.bun|\.cache)([\\/]|$)/i.test(c);
 }
-/** File-system safe name: no separators, no traversal. */
-export const safe = (n: string) => n.replace(/[^\w.-]+/g, '-').slice(0, 80);
+/**
+ * File-system safe name: no separators, no traversal. The letters and digits of every alphabet stay as they are ("Вход"
+ * is not "-"), written one way whichever way their accents were typed. 80 characters at most, and 180 bytes: a file
+ * system counts 255 bytes, and an ending and a temporary name are added to it.
+ */
+export const safe = (n: string) => {
+  let out = ''; let bytes = 0; let chars = 0;
+  for (const c of n.normalize('NFC').replace(/[^\w.\-\p{L}\p{N}\p{M}]+/gu, '-')) {
+    bytes += Buffer.byteLength(c);
+    if (++chars > 80 || bytes > 180) break;
+    out += c;
+  }
+  return out;
+};
+/** The name 1.4.4 and earlier gave the same file: every letter outside a-z was a "-". */
+export const safeBefore145 = (n: string) => n.replace(/[^\w.-]+/g, '-').slice(0, 80);
 /** Path relative to the fastqa dir with forward slashes, for use inside artifacts (never absolute). */
 export const rel = (file: string) => path.relative(FLOW_DIR(), file).split(path.sep).join('/');
 

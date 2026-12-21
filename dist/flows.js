@@ -2,8 +2,9 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { Session, DEFAULT_TIMEOUT } from './session.js';
 import { runBatch, finalize } from './exec.js';
-import { FLOW_DIR, safe, rel, writeAtomic, writeNew, pruneScreenshots } from './dirs.js';
-import { redactor, Redactor } from './privacy/redact.js';
+import { FLOW_DIR, safe, safeBefore145, rel, writeAtomic, writeNew, pruneScreenshots, FileExistsError } from './dirs.js';
+import { redactor, Redactor, STRING } from './privacy/redact.js';
+import { envLiteral, waitOf } from './runner.js';
 import { exportBundle } from './services.js';
 import { COOKIE_WAIT_MS } from './cookies.js';
 import { UPLOAD_MAX_BYTES } from './upload.js';
@@ -11,17 +12,50 @@ import { helperSource } from './helper-src.js';
 import { pwFirstLine } from './pw-message.js';
 import { signatureOf, scopeKey, scopeOf, compareBehaviour, readBehaviour } from './quality/baseline.js';
 export { FLOW_DIR };
-const flowPath = (name) => path.join(FLOW_DIR(), 'flows', `${safe(name)}.json`);
+const flowFile = (base) => path.join(FLOW_DIR(), 'flows', `${base}.json`);
+const flowPath = (name) => flowFile(safe(name));
+const exactName = (a, b) => a.normalize('NFC') === b.normalize('NFC');
+const sameName = (a, b) => exactName(a.toLowerCase(), b.toLowerCase());
+/**
+ * The flow a file belongs to, when that is another one than the flow asked for: two names can give one file ("Pay now"
+ * and "Pay: now"). A file whose own name would give another file was renamed or copied by a person: its file name counts.
+ */
+const otherOwner = (flow, name, same = sameName) => (typeof flow?.name === 'string' && !same(flow.name, name) && sameName(safe(flow.name), safe(name)) ? flow.name : undefined);
+/** A flow that is not saved because its file holds another flow. */
+export class FlowFileTaken extends Error {
+    owner;
+    file;
+    constructor(owner, file) {
+        super(`${file} holds the flow ${JSON.stringify(owner)}`);
+        this.owner = owner;
+        this.file = file;
+    }
+}
 export async function saveFlow(name, steps, r = redactor, o = {}) {
     const p = flowPath(name);
     // A secret the user supplied through a {{placeholder}} goes back to that placeholder: the file stays replayable and
     // holds no secret. Each string is cleaned before serialization; values learned from the page never rewrite a flow.
     // Nested values (the recorded identity of an element, say) are cleaned the same way, at any depth.
-    const clean = (v, depth = 0) => (typeof v === 'string' ? r.knownOnly(v)
-        : Array.isArray(v) ? v.map((x) => clean(x, depth + 1))
-            : v && typeof v === 'object' && depth < 8 ? Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined).map(([k, x]) => [k, clean(x, depth + 1)]))
+    // A selector and generated code keep their own words, also when a secret is one of them ("password").
+    const clean = (v, depth = 0, key = '') => (typeof v === 'string' ? (key === 'code' ? r.knownInCode(v) : /^(target|within|frame)$/.test(key) ? r.knownInTarget(v) : r.knownOnly(v))
+        : Array.isArray(v) ? v.map((x) => clean(x, depth + 1, key))
+            : v && typeof v === 'object' && depth < 8 ? Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined).map(([k, x]) => [k, clean(x, depth + 1, k)]))
                 : v);
     const flow = { name, created: new Date().toISOString(), schema: 2, steps: steps.map((s) => clean(s)) };
+    // two names that give one file: the second never replaces the first without a word
+    // ("Login" and "login" are one file on Windows and macOS)
+    const read = (file) => fs.readFile(file, 'utf8').then((x) => JSON.parse(x)).catch(() => undefined);
+    const owner = otherOwner(await read(p), name, exactName);
+    if (owner !== undefined)
+        throw new FlowFileTaken(owner, path.basename(p));
+    // the same flow saved by 1.4.4 or earlier under a file name of dashes: it is this one, which takes its new file name
+    const before = safeBefore145(name) !== safe(name) ? flowFile(safeBefore145(name)) : undefined;
+    const old = before ? await read(before) : undefined;
+    if (before && typeof old?.name === 'string' && exactName(old.name, name)) {
+        if (o.exclusive)
+            throw new FileExistsError(`${path.basename(before)} exists`);
+        await fs.rename(before, p);
+    }
     // exclusive (FQA-21): never replaces a flow file that exists, also not one another process creates at the same moment
     if (o.exclusive)
         await writeNew(p, JSON.stringify(flow, null, 2));
@@ -29,8 +63,27 @@ export async function saveFlow(name, steps, r = redactor, o = {}) {
         await writeAtomic(p, JSON.stringify(flow, null, 2));
     return p;
 }
+async function readFlow(name) {
+    let flow;
+    try {
+        flow = JSON.parse(await fs.readFile(flowPath(name), 'utf8'));
+    }
+    catch (e) {
+        // saved by 1.4.4 or earlier, which wrote other letters as "-": taken only when the file says it is this flow
+        const before = e?.code === 'ENOENT' && safeBefore145(name) !== safe(name)
+            ? await fs.readFile(flowFile(safeBefore145(name)), 'utf8').then((x) => JSON.parse(x)).catch(() => undefined) : undefined;
+        if (typeof before?.name === 'string' && sameName(before.name, name))
+            return before;
+        throw e;
+    }
+    // the name of the file itself is what "list" shows: it is always this file
+    const owner = sameName(name, safe(name)) ? undefined : otherOwner(flow, name);
+    if (owner !== undefined)
+        throw new Error(`There is no flow ${JSON.stringify(name)}: its file ${path.basename(flowPath(name))} holds the flow ${JSON.stringify(owner)}. Nothing ran.`);
+    return flow;
+}
 export async function loadFlow(name) {
-    const flow = JSON.parse(await fs.readFile(flowPath(name), 'utf8'));
+    const flow = await readFlow(name);
     if (!Array.isArray(flow?.steps) || !flow.steps.length)
         throw new Error('Empty flow. Record at least one step.');
     if (flow.steps.some(s => !s || !s.do || s.do === 'ask' || s.do === 'pause'))
@@ -161,7 +214,8 @@ const HELPER_STEPS = new Set(['expect_request', 'expect_no_errors', 'expect_acce
 const q = JSON.stringify;
 /** Code for one step. QA assertions are regenerated from the step itself, so flows saved by 0.3 (comment-only code) export correctly too. */
 function stepCode(s) {
-    const t = s.timeout !== undefined ? `, ${Number(s.timeout)}` : '';
+    const wait = waitOf(s);
+    const t = wait !== undefined ? `, ${wait}` : '';
     switch (s.do) {
         case 'expect_request': return `await fq.expectRequest(${q((s.target ?? '').trim())}, ${q((s.value || '<400').trim())}${t});`;
         case 'expect_no_errors': return `await fq.expectNoErrors(${q(/strict/i.test(s.value || '') ? 'strict' : '')}${s.target ? ', ' + q(s.target) : ''});`;
@@ -363,7 +417,8 @@ export async function exportFlow(name, strict = false, r = redactor) {
             return `  // fastqa:unsupported step ${i + 1}: ${s.do} ${q(s.target ?? '')}${s.value !== undefined ? ' ' + q(s.value) : ''} — ${reason}; enforced by fastqa replay only`;
         }
         parity.executable++;
-        return '  ' + code;
+        // a secret that was in a name or an address of the page is read from its variable, as a replay does
+        return '  ' + r.knownInCode(code).replace(STRING, (lit) => (lit.startsWith('"') && [...lit.matchAll(/\{\{(\w+)\}\}/g)].some((m) => r.isSecretName(m[1])) ? envLiteral(JSON.parse(lit)) : lit));
     });
     if (strict && parity.unsupported.length) {
         throw new Error(`Export refused (strict): ${parity.unsupported.length} step(s) cannot be exported faithfully — ` + parity.unsupported.map((u) => `step ${u.step} ${u.do} (${u.reason})`).join('; '));
@@ -375,16 +430,18 @@ export async function exportFlow(name, strict = false, r = redactor) {
         + (flow.steps.some((s) => s.do === 'swipe') ? swipeHelper() : '')
         + (acts ? actHelper() : '');
     const helper = extra ? HELPER.replace(/\n  \};\n\}\n$/, () => `\n${extra}  };\n}\n`) : HELPER;
-    const code = r.knownOnly(`import { test, expect } from '@playwright/test';
+    // the helper is fastqa's own code: no secret is in it, and a word of it can be one ("timeout")
+    const head = `import { test, expect } from '@playwright/test';
 
 // Generated by fastqa-mcp from flow ${JSON.stringify(String(flow.name).replace(/[\r\n\u2028\u2029]+/g, ' '))} (${String(flow.created).replace(/[^\w:.+-]/g, '')})
 // Templated values read FASTQA_VAR_<name> environment variables.
-// fastqa:parity ${JSON.stringify(parity)}
+// fastqa:parity ${JSON.stringify(parity)}`;
+    const code = `${r.knownInCode(head)}
 ${needsHelper ? helper : ''}
-test(${JSON.stringify(flow.name)}, async ({ page }) => {
-${needsHelper ? '  const fq = fastqa(page);\n' : ''}${lines.join('\n')}
+test(${r.knownInCode(JSON.stringify(flow.name))}, async ({ page }) => {
+${needsHelper ? '  const fq = fastqa(page);\n' : ''}${lines.map((l) => r.knownInCode(l)).join('\n')}
 });
-`);
+`;
     const file = path.join(FLOW_DIR(), 'tests', `${safe(name)}.spec.ts`);
     await writeAtomic(file, code);
     await writeAtomic(file.replace(/\.spec\.ts$/, '.parity.json'), JSON.stringify({ flow: flow.name, spec: rel(file), ...parity }, null, 2) + '\n');

@@ -11,8 +11,8 @@ import { pointerAct } from './moving.js';
 import { navigate } from './navigation.js';
 import { reachInPage, reachLine } from './reach.js';
 import { heldInPage, type Held } from './kept.js';
-import { pageLeads } from './leads.js';
-import { buildChain, chainCode, parseChainTarget } from './chain.js';
+import { pageLeads, fieldsInPage } from './leads.js';
+import { buildChain, chainCode, parseChainTarget, openFieldsOnly, openFieldsNote } from './chain.js';
 import { pwFirstLine } from './pw-message.js';
 import { aim, confirm, sendInput, doneNote, hitWords, releaseHeld, VisualRefusal } from './visual-frame.js';
 import type { ActionRecord } from './observation/types.js';
@@ -51,7 +51,9 @@ export interface StepResult {
    * and how to read it again once later steps have run (see kept.ts). `read` gives undefined when it cannot be said:
    * the page is another one by then, or the control is not there any more.
    */
-  entered?: { was: Held; read: () => Promise<Held | undefined> };
+  entered?: { was: Held; read: () => Promise<Held | undefined>; at: () => Promise<Locator | undefined> };
+  /** What the field or list held before the step set it (leads.ts formLeads): never a password's or another secret field's. */
+  before?: string;
   /** The click submitted a form: its text fields that a snapshot listed, by ref, with what they held (never a secret). */
   submitted?: Array<{ ref: string; v: string }>;
   /** …and the listing that names those fields, when one had to be taken for them (the form had not been listed). */
@@ -468,6 +470,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
   const facts: string[] = [];
   let after: StepResult['after'];
   let entered: StepResult['entered'];
+  let before: string | undefined;
   /** select: the exact label of an option found by a name it is not written as; the recorded step carries it */
   let exact: string | undefined;
   let submitted: StepResult['submitted'];
@@ -506,16 +509,14 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
   const tracked = (loc: Locator, was: Held): StepResult['entered'] => {
     const at = pageKey(page.url());
     const held = async (l: Locator) => ((await l.count().catch(() => 0)) ? (await l.evaluate(heldInPage, undefined, { timeout: HELD_READ_MS }).catch(() => null)) ?? undefined : undefined);
-    return {
-      was,
-      read: async () => {
-        if (session.page !== page || page.isClosed() || pageKey(page.url()) !== at) return undefined;
-        const now = await held(loc);
-        if (now || !s.target || !/^e\d+$/.test(s.target.trim())) return now;
-        const again = await session.resolve(s.target, 'fill', HELD_READ_MS, s.frame, opt).catch(() => undefined);
-        return again ? held(again.loc) : undefined;
-      },
+    const find = async (): Promise<{ now?: Held; loc: Locator } | undefined> => {
+      if (session.page !== page || page.isClosed() || pageKey(page.url()) !== at) return undefined;
+      const now = await held(loc);
+      if (now || !s.target || !/^e\d+$/.test(s.target.trim())) return { now, loc };
+      const again = await session.resolve(s.target, 'fill', HELD_READ_MS, s.frame, opt).catch(() => undefined);
+      return again && { now: await held(again.loc), loc: again.loc };
     };
+    return { was, read: async () => (await find())?.now, at: async () => { const f = await find(); return f?.now && f.loc; } };
   };
   /** A value that is never read back: one from a placeholder, and one for a field named like a secret. */
   const secret = () => !!boundVars.get(s)?.length || /pass|pwd|secret|token/i.test(s.target || '');
@@ -582,7 +583,24 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
       note = doneNote(s, a);
     } else switch (s.do) {
       case 'goto': {
-        const url = need(s, 'value');
+        const given = need(s, 'value');
+        const here = page.url();
+        // "/orders", "?tab=2", "#top", "../x": an address of the site that is open. Anything else without its scheme is
+        // refused: "shop.example" would become a path of this site and open its error page
+        const part = /^([/?#]|\.\.?\/)/.test(given);
+        // this computer's own address is understood without its scheme, as a browser's address bar does
+        const own = /^(localhost|127\.0\.0\.1)([:/?#]|$)/i.test(given);
+        let url = given;
+        if (part && !/^(https?|file):/i.test(here)) throw new Error(`${q(given)} is a part of an address and no page of a site is open: give the full address (https://…)`);
+        try { url = part ? new URL(given, here).href : own ? new URL(`http://${given}`).href : (new URL(given), given); } catch { throw new Error(`${q(given)} is not a full address: start it with https:// (or with / for a path of the open site)`); }
+        // a recording holds the full address: a replay starts with no page open
+        const asked = tmpl?.value ?? '';
+        if ((part || own) && !/\{\{\w+\}\}/.test(asked)) recorded.value = exact = url;
+        // with a placeholder in it: what the browser puts before it, then the text as it was written
+        else if (part || own) {
+          const start = own ? 'http://' : /^\/\//.test(given) ? new URL(here).protocol : given[0] === '/' ? new URL('/', here).href.slice(0, -1) : given[0] === '?' ? here.replace(/[?#].*$/, '') : given[0] === '#' ? here.replace(/#.*$/, '') : new URL('.', here).href;
+          recorded.value = exact = start + asked.replace(/^(\.\/)+/, '');
+        }
         const allowed = session.cfg?.browser.allowedOrigins ?? [];
         if (allowed.length) {
           let o = ''; try { o = new URL(url).origin; } catch { /* reported by goto */ }
@@ -594,7 +612,6 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
         // differs, and also when it is the address already open: then nothing is loaded and the page keeps its state (a
         // filter, a later page of a list). Without a # the open address is loaded again. A goto to the open address loads
         // it again in both cases; one that changes only the part after the # stays a move, and the step says so.
-        const here = page.url();
         let abs = url; try { abs = new URL(url, here).href; } catch { /* reported by goto */ }
         const hash = abs.includes('#');
         const again = hash && abs === here;
@@ -659,7 +676,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
           // text in any case, as snapshot seek finds it; a /pattern/ as expect_text reads one
           const low = filter && !isRe(filter) ? oneSpace(filter).trim().toLowerCase() : undefined;
           const kept = filter ? all.filter((l) => (low !== undefined ? oneSpace(l).toLowerCase().includes(low) : textMatches(l, filter))) : all;
-          const leads = await pageLeads(page, session.leadsSaid, undefined, { typed: session.typed, entries: session.justSaved });
+          const leads = await pageLeads(page, session.leadsSaid, undefined, { typed: session.typed, ...session.saves });
           read = { url: page.url(), lines: kept, total: all.length, ...(filter ? { filter } : {}), ...(leads.length ? { leads } : {}) };
         }
         recorded.code = `// read ${q(s.target ?? 'main')}`;
@@ -902,7 +919,12 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
         }
         // fill and select act through the page, not with the pointer: whether a pointer could have got to the field is
         // read first (one evaluation; the act may change the page), and said when it could not (reach.ts)
-        const reach = s.do === 'type' ? undefined : await r.loc.evaluate(reachInPage, undefined, { timeout: 300 }).catch(() => undefined);
+        // (and, beside it, what the field held until now: a form that is opened again may hold it again)
+        const [reach, had] = await Promise.all([
+          s.do === 'type' ? undefined : r.loc.evaluate(reachInPage, undefined, { timeout: 300 }).catch(() => undefined),
+          o.replay ? undefined : r.loc.evaluate(fieldsInPage, undefined, { timeout: 300 }).catch(() => undefined),
+        ]);
+        before = had?.[0]?.v;
         // the element a fill went to instead of the target: the one field inside a wrapper (see below)
         let inner: { loc: Locator; code: string } | undefined;
         if (s.do === 'fill') {
@@ -1393,7 +1415,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
         const loc = page.locator(sel.replace(/^css=/, ''));
         let c = -1;
         const count = () => (byName ? session.visibleCount(sel, s.frame) : loc.count().catch((e) => { throw invalidSelector(e, sel) ?? e; }));
-        if (!(await poll(session.signal, async () => (c = await count()) === n, timeout))) throw new Error(`count is ${c}, expected ${n}${byName ? ` (visible elements named ${q(sel)})` : ''}`);
+        if (!(await poll(session.signal, async () => (c = await count()) === n, timeout))) throw new Error(`count is ${c}, expected ${n}${byName ? ` (visible elements named ${q(sel)})` : openFieldsNote(sel)}`);
         if (byName) note = `counted by name: ${n} visible element${n === 1 ? '' : 's'} named ${q(sel)}`;
         recorded.code = byName
           ? `// fastqa:unsupported expect_count ${q(sel)} ${n} (counted by visible name; enforced by fastqa replay only)`
@@ -1548,7 +1570,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
     }
     // a value read from the target (expect_text with no value) is kept as recorded above
     if (recorded && exact === undefined && tmpl?.value !== undefined && tmpl.value !== '' && s.do !== 'dialog') recorded.value = tmpl.value;
-    return { ok: true, ms: Date.now() - t0, line: `✓ ${label}${tookPart(took)}${taken}${nth ?? ''}${whole}${note ? ' — ' + note : ''} (${Date.now() - t0}ms)`, recorded, facts, after, ...(visual ? { visual } : {}), ...(entered ? { entered } : {}), ...(submitted ? { submitted } : {}), ...(read ? { read } : {}), ...(listed ? { listed } : {}) };
+    return { ok: true, ms: Date.now() - t0, line: `✓ ${label}${tookPart(took)}${taken}${nth ?? ''}${whole}${note ? ' — ' + note : ''} (${Date.now() - t0}ms)`, recorded, facts, after, ...(visual ? { visual } : {}), ...(entered ? { entered } : {}), ...(before ? { before } : {}), ...(submitted ? { submitted } : {}), ...(read ? { read } : {}), ...(listed ? { listed } : {}) };
   } catch (e: any) {
     // a point that was not acted on is a refusal, said as that and with its reason: not a failure of the application
     if (e instanceof VisualRefusal) {
@@ -2035,8 +2057,8 @@ function menuInPage(el: Element, ms: number): Promise<'page' | 'browser' | 'none
 function maskish(s: Step) {
   return /pass|pwd|secret|token/i.test(s.target || '') ? '•••' : s.value!;
 }
-function envLiteral(t: string) {
-  return '`' + t.replace(/`/g, '\\`').replace(/\{\{(\w+)\}\}/g, (_, k) => '${process.env.FASTQA_VAR_' + k + ' ?? ""}') + '`';
+export function envLiteral(t: string) {
+  return '`' + t.replace(/[\\`]|\$(?=\{)/g, '\\$&').replace(/\{\{(\w+)\}\}/g, (_, k) => '${process.env.FASTQA_VAR_' + k + ' ?? ""}') + '`';
 }
 /**
  * A value written as /regex/flags, as exported code writes it: new RegExp("source", "flags"). Never the literal itself,
@@ -2050,8 +2072,25 @@ function regexOrString(v: string) { return isRe(v) ? reCode(v) : q(v); }
 /** placeholder name/value pairs that were substituted into a bound step (never serialized) */
 export const boundVars = new WeakMap<Step, Array<[string, string]>>();
 
-/** Replace {{var}} placeholders. Values of secret-looking variables are registered with the session's redactor. */
-export function bind(step: Step, vars: Record<string, string>, redactor: Redactor = sharedRedactor): Step {
+/** The longest a step waits, whatever it asks for. */
+export const MAX_STEP_WAIT_MS = 600_000;
+/**
+ * The wait a step asks for. The driver reads 0 as "no limit": a click on a control that stays disabled then never came
+ * back, and its lane never answered again. 0 (or less) is a step's own word only for a check, which looks once; any
+ * other step has the default wait.
+ */
+export function waitOf(step: { do: string; timeout?: number }): number | undefined {
+  const n = step.timeout === undefined || step.timeout === null ? NaN : Number(step.timeout);
+  if (Number.isNaN(n)) return undefined;
+  return n > 0 ? Math.min(n, MAX_STEP_WAIT_MS) : step.do.startsWith('expect_') ? 0 : undefined;
+}
+
+/**
+ * Replace {{var}} placeholders. Values of secret-looking variables are registered with the session's redactor.
+ * `asRecorded`: the step of a saved flow, whose selectors stay as they were recorded, but for one that a placeholder
+ * makes (chain.ts openFieldsOnly).
+ */
+export function bind(step: Step, vars: Record<string, string>, redactor: Redactor = sharedRedactor, o: { asRecorded?: boolean } = {}): Step {
   const used: Array<[string, string]> = [];
   const sub = (x?: string) => x?.replace(/\{\{(\w+)\}\}/g, (_, k) => {
     const v = k in vars ? vars[k] : process.env[`FASTQA_VAR_${k}`];
@@ -2060,7 +2099,13 @@ export function bind(step: Step, vars: Record<string, string>, redactor: Redacto
     if (redactor.isSecretVar(k)) redactor.addSecret(v, k);
     return v;
   });
-  const bound = { ...step, target: sub(step.target), value: sub(step.value), ...(step.within !== undefined ? { within: sub(step.within) } : {}) };
+  // a name stays a name; a selector of a saved flow stays as it was recorded, unless a placeholder is a part of it
+  const sel = (x?: string, always = false) => {
+    const v = sub(x);
+    return v === undefined || (o.asRecorded && v === x) || !(always || looksLikeSelector(v)) ? v : openFieldsOnly(v);
+  };
+  const frame = typeof step.frame === 'string' ? sel(step.frame, true) : step.frame;
+  const bound = { ...step, target: sel(step.target), value: sub(step.value), ...(step.within !== undefined ? { within: sel(step.within) } : {}), ...(frame !== step.frame ? { frame } : {}), ...(step.timeout !== undefined ? { timeout: waitOf(step) } : {}) };
   if (used.length) boundVars.set(bound, used);
   return bound;
 }

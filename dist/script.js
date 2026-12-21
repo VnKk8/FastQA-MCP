@@ -279,7 +279,7 @@ async function operate(session, run, op, a, o) {
         if (!check) {
             // bounded as every read of the page after a step is: a page that does not answer gives no leads
             const page = session.page;
-            const leads = page ? await pageRead(page, 'the leads of the page', () => pageLeads(page, session.leadsSaid, undefined, { typed: session.typed, entries: session.justSaved })).catch(() => []) : [];
+            const leads = page ? await pageRead(page, 'the leads of the page', () => pageLeads(page, session.leadsSaid, undefined, { typed: session.typed, ...session.saves })).catch(() => []) : [];
             for (const l of leads)
                 run.journal.add('lead', l);
             t.leads.push(...leads);
@@ -929,7 +929,7 @@ export async function runScript(session, code, o) {
     run.findingsSeen = session.obs?.quality.findings.length ?? 0;
     run.journal.add('run', `started (${code.length} characters of script)`);
     // the page's leads before the script, bounded: a page that does not answer does not hold the script up
-    run.tally.leads.push(...await Promise.race([pageLeads(session.page, session.leadsSaid, undefined, { entries: session.justSaved }), sleep(3_000).then(() => [])]));
+    run.tally.leads.push(...await Promise.race([pageLeads(session.page, session.leadsSaid, undefined, session.saves), sleep(3_000).then(() => [])]));
     try {
         // no service workers, and no downloads: a blob the script makes is never written to disk
         const ctx = await computeContext(session.browser, session.signal);

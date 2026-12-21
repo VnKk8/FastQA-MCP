@@ -9,7 +9,7 @@ import { PROBED, failed, deadClick, deadSubmit, formSent, silentFailures, stuckL
 import { mergeProbes, EMPTY_SRC } from './probe.js';
 import { refuseQuestion } from './ask.js';
 import { effectLine, eventText, tiedOf, FACT } from './facts.js';
-import { keptLine, emptied } from './kept.js';
+import { keptLine, emptied, sameControl } from './kept.js';
 import { sentIdeas } from './forms.js';
 import { foldLines } from './util/text.js';
 /** How long after its action a suspected silent failure or dead click is watched before it is judged (only then). */
@@ -29,6 +29,8 @@ const FRAMES_CAP_MS = 3000;
  * only typed.
  */
 const READ_AFTER = /^(click|dblclick|rightclick|drag|press|select|check|uncheck|upload)$/;
+/** Steps that set the value of a control. */
+const SETS = /^(fill|type|select|check|uncheck)$/;
 /** Bytes of quoted text the read steps of one batch give together, and what one read gives at most and at least. */
 const READ_BYTES = 16_000;
 const READ_MAX = 3_000;
@@ -222,6 +224,7 @@ export async function runBatch(session, steps, o) {
             }
             const probed = PROBED.test(step.do) && !!session.page;
             const urlBefore = session.page?.url() ?? '';
+            const genBefore = session.docGen;
             const pagesBefore = session.context?.pages().length ?? 0;
             const pageBefore = session.page;
             if (probed)
@@ -245,12 +248,13 @@ export async function runBatch(session, steps, o) {
                 await pageRead(framedPage, 'the frames of the page', () => framedPage.evaluate(framesStart)).catch(() => { });
             try {
                 // a value is tracked only where it can be said: facts are shown and a step that may change it follows
-                const track = !!o.facts && steps.slice(i + 1).some((x) => READ_AFTER.test(x.do));
+                // (a control that is set after another one is tracked too: it may be the same one under another name)
+                const track = !!o.facts && (entered.size > 0 || steps.slice(i + 1).some((x) => READ_AFTER.test(x.do)));
                 // a step that may change the page is about to run: a visual frame captured before it no longer shows the page as
                 // it is. A step aimed by a point is checked against its frame first and uses it up itself (visual-frame.ts)
                 if (step.point === undefined && !READS_ONLY.test(step.do))
                     session.inputGen++;
-                const r = await runStep(session, bind(step, o.vars ?? {}, session.redactor), step, { replay: o.kind === 'flow', track });
+                const r = await runStep(session, bind(step, o.vars ?? {}, session.redactor, { asRecorded: o.kind === 'flow' }), step, { replay: o.kind === 'flow', track });
                 obs.actions.executed(action); // what follows is the settle phase
                 if (r.visual)
                     action.visual = r.visual;
@@ -261,8 +265,17 @@ export async function runBatch(session, steps, o) {
                 // what the agent wrote itself (not the value of a {{placeholder}}): see sentIdeas
                 if (r.ok && (o.facts || o.kind === 'act') && (step.do === 'fill' || step.do === 'type') && step.value && !/\{\{\w+\}\}/.test(step.value) && session.typed.size < 2000)
                     session.typed.add(step.value.trim());
-                if (r.ok && r.entered)
-                    entered.set(JSON.stringify([r.recorded?.target ?? step.target, r.recorded?.frame ?? step.frame, r.recorded?.within ?? step.within]), { i, e: r.entered });
+                if (r.ok && SETS.test(step.do)) {
+                    // the same control set again: what it was set to before counts no more, also when no step follows that would
+                    // make this one worth reading again (track, above)
+                    const control = JSON.stringify([r.recorded?.target ?? step.target, r.recorded?.frame ?? step.frame, r.recorded?.within ?? step.within]);
+                    entered.delete(control);
+                    if (r.entered)
+                        entered.set(control, { i, e: r.entered });
+                    // a form opened again and filled again holds what this step put there, not what was saved
+                    if (session.formSaved && session.formSaved.gen !== session.docGen)
+                        session.formSaved = undefined;
+                }
                 // a value entered into a field known by its label, for the saved-but-not-shown lead (leads.ts echoLeads): it
                 // waits until a write of the site is accepted (below); never a {{placeholder}}'s value, never a password
                 if (r.ok && o.kind === 'act' && step.do === 'goto')
@@ -275,7 +288,7 @@ export async function runBatch(session, steps, o) {
                         const kind = step.do === 'select' ? 'choice' : /check/.test(step.do) ? 'box' : 'text';
                         const value = kind === 'box' ? String(step.do === 'check') : (step.value ?? '').trim();
                         if (value)
-                            session.pendingEntries = [...session.pendingEntries.filter((x) => x.label !== label), { label: label.slice(0, 80), value: value.slice(0, 200), kind }];
+                            session.pendingEntries = [...session.pendingEntries.filter((x) => x.label !== label), { label: label.slice(0, 80), value: value.slice(0, 200), kind, ...(r.before ? { before: r.before } : {}) }];
                     }
                 }
                 lines.push(o.number ? `${String(i + 1).padStart(2)}. ${r.line}` : r.line);
@@ -361,11 +374,15 @@ export async function runBatch(session, steps, o) {
                     if (wrote) {
                         // a page that does not answer: what its fields hold is not known, so nothing is taken as saved
                         const held = await ask('the fields of the page', (page) => page.evaluate(() => Array.from(document.querySelectorAll('input:not([type=checkbox]):not([type=radio]):not([type=hidden]),textarea')).map((e) => e.value.trim()).filter(Boolean)).catch(() => []), undefined);
-                        const saved = held ? session.pendingEntries.splice(0).filter((e) => !(e.kind === 'text' && held.includes(e.value))).map((e) => ({ ...e, answered: wrote.status })) : [];
-                        if (saved.length) {
+                        const sent = held ? session.pendingEntries.splice(0).map((e) => ({ ...e, answered: wrote.status })) : [];
+                        const saved = sent.filter((e) => !(e.kind === 'text' && held.includes(e.value)));
+                        if (saved.length)
                             session.justSaved = saved;
+                        // The form itself, once it is loaded again, shows what was kept (leads.ts formLeads). Not when the answer was a
+                        // page of its own with 200: that is the form shown again, refused, more often than a save
+                        session.formSaved = wrote.main && wrote.status < 300 ? undefined : { url: urlBefore.split('#')[0], gen: genBefore, entries: sent };
+                        if (sent.length)
                             session.entriesSaved++;
-                        }
                     }
                 }
             }
@@ -420,14 +437,22 @@ export async function runBatch(session, steps, o) {
                 // the step is named by its control, not by a bare ref: click "Update" says more than click "e12"
                 const by = steps[last];
                 const name = by.target && /^e\d+$/.test(by.target.trim()) ? session.hints.get(by.target.trim())?.id?.name : undefined;
-                return { i, was: e.was, now, after: labelOf(name ? { ...by, target: name } : by) };
+                return { i, e, was: e.was, now, after: labelOf(name ? { ...by, target: name } : by) };
             }));
             const got = read.filter((x) => !!x);
+            const sets = [...entered.values()];
             // a text of this batch that is empty now: the form was reset, and its boxes and lists went back with it
             const reset = got.some((g) => emptied(g.was, g.now));
             for (const g of got) {
                 const line = reset && g.was.kind !== 'text' ? undefined : keptLine(g.was, g.now, g.after);
-                if (line)
+                if (!line)
+                    continue;
+                // a later step set this very control, named in another way (its ref, a selector): that step's own line tells
+                // what became of it. Another control with the same value is no reason to say nothing
+                const again = sets.filter((x) => x.i > g.i);
+                const here = again.length ? await g.e.at().catch(() => undefined) : undefined;
+                const same = here ? await Promise.all(again.map(async (x) => { const l = await x.e.at().catch(() => undefined); return !!l && sameControl(here, l); })) : [];
+                if (!same.includes(true))
                     (facts[g.i] ??= []).push(FACT + line);
             }
         }

@@ -6,19 +6,21 @@
 // checks do not pass by accident; a malformed operation does not block a run; a repeated older resume command runs
 // nothing; a ref attribute the page wrote itself is never trusted.
 import http from 'node:http';
-import { readFileSync, readdirSync } from 'node:fs';
+import net from 'node:net';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { connect, suite } from './lib.mjs';
 
-let hits = 0; let lastHit = '';
+let hits = 0; let lastHit = ''; const out = [];
 const page = (t, m) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${t}</title></head><body><main>${m}</main></body></html>`;
 const srv = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
+  if (u.pathname === '/out') { out.push(u.search.slice(1)); res.writeHead(200); return res.end('ok'); }
   if (u.pathname === '/hit') { hits++; lastHit = u.searchParams.get('n') ?? ''; res.writeHead(200); return res.end('ok'); }
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-  if (u.pathname === '/form') return res.end(page('Form', `<label>Secret <input type="password" value="hunter2-secret"></label> <input type="hidden" name="tok" value="tok-777-secret">
+  if (u.pathname === '/form') return res.end(page('Form', `<label>Secret <input type="password" value="hunter2-secret"></label> <input type="hidden" name="tok" value="tok-777-secret"> <a href="#mail">mail user@value</a>
     <label>Note <textarea id="note">foo\nbar</textarea></label> <textarea id="lines2">foo\nbar</textarea> <label>Word <input id="w" value="unchecked please"></label>
-    <button data-fq="e900" onclick="fetch('/hit?n=decoy')">Decoy</button> <button id="real" data-fq="e900" onclick="fetch('/hit?n=real')">Real</button>`));
+    <input type="submit" value="Save order"> <button data-fq="e900" onclick="fetch('/hit?n=decoy')">Decoy</button> <button id="real" data-fq="e900" onclick="fetch('/hit?n=real')">Real</button>`));
   if (u.pathname === '/frozen') return res.end(page('Frozen', `<button id="f" onclick="const t=Date.now(); while (Date.now() - t < 60000) {}">Freeze</button>`));
   res.end(page('Home', '<h1>Home</h1>'));
 });
@@ -48,6 +50,76 @@ check('…and a field that holds a secret {{variable}} is compared for equality 
 // 7. a value attribute selector is no way to read a hidden or password value
 const p7 = await run(`return [await page.locator('input[type=hidden][value^="tok"]').count(), await page.locator('input[value^="hunter"]').count()];`);
 check('a value attribute selector is refused in a script (it would tell a hidden or password value)', fails(p7) && /value attribute/.test(p7), p7.split('\n').slice(0, 2).join(' | '));
+// …however the attribute is written: a comment or an escape in its name, XPath's long form, every attribute at once
+const guesses = {
+  'a comment': (g) => `input[/**/value^="${g}"]`, 'a comment that opens in a string': (g) => `input:not([title="/*"])[/**/value^="${g}"]`,
+  'an escape': (g) => `input[\\76 alue^="${g}"]`, 'an escape of another letter': (g) => `input[va\\6c ue^="${g}"]`, 'capitals': (g) => `input[VALUE^="${g}"]`,
+  'a namespace': (g) => `input[*|value^="${g}"]`, 'a field inside another match': (g) => `main:has(input[/**/value^="${g}"])`,
+  'XPath': (g) => `xpath=//input[starts-with(@value,"${g}")]`, 'XPath, spaced': (g) => `xpath=//input[starts-with(@ value,"${g}")]`,
+  'XPath, long form': (g) => `xpath=//input[starts-with(attribute::value,"${g}")]`, 'XPath, any attribute': (g) => `xpath=//input[@*[starts-with(.,"${g}")]]`,
+  'XPath, any attribute, long form': (g) => `xpath=//input[attribute::node()[starts-with(.,"${g}")]]`, 'a quote before it': (g) => `text=it's >> xpath=//input[starts-with(attribute::value,"${g}")]`,
+};
+// the driver's own words for an attribute and for a field's text, which hold a pattern too
+guesses['by its test id'] = (g) => `internal:testid=[value=/^${g}/]`;
+guesses['a template of the tree'] = (g) => `aria-template=${JSON.stringify({ kind: 'role', role: 'textbox', name: 'Secret', children: [{ kind: 'text', text: { raw: `/^${g}/`, normalized: 'x' } }] })}`;
+const told = [];
+for (const [how, sel] of Object.entries(guesses)) {
+  const r = await run(`return await page.locator(${JSON.stringify(sel('tok'))}).count();`);
+  if (!fails(r) || !/value attribute/.test(r)) told.push(`${how}: ${r.split('\n').slice(0, 2).join(' | ')}`);
+}
+check('…however the attribute is written', told.length === 0, told.join('\n     '));
+// a step's own selector: a guess at a part of the value reads the same whether it is right or wrong
+const count = async (sel, n = 1) => (await s.call('act', { steps: [{ do: 'expect_count', target: sel, value: String(n), timeout: 0 }] })).split('\n').filter((l) => /expect_count/.test(l)).map((l) => l.replace(/^\s*[✓✗]?\s*expect_count .*? — /, '').replace(/\(\d+ms\)/, '')).join(' ');
+const differ = [];
+// (the last three are the driver's own words for a selector, which a step takes too)
+const inSteps = { ...guesses, 'not': (g) => `input:not([value^="${g}"])`, 'a list of selectors': (g) => `:is(h6, input[value*='${g}' i])`, 'no quotes': (g) => `input[ value ^= ${g} ]`,
+  'by attribute': (g) => `internal:attr=[value="${g}"i]`, 'inside has': (g) => `main >> internal:has=${JSON.stringify(`internal:attr=[value="${g}"i]`)}`, 'XPath after css=': (g) => `css=//input[starts-with(@value,"${g}")]`, 'XPath by its name after css=': (g) => `css=xpath=//input[starts-with(@value,"${g}")]`, 'XPath, the light one': (g) => `css=xpath:light=//input[starts-with(@value,"${g}")]`,
+  'XPath, captured': (g) => `css=*xpath=//input[starts-with(@value,"${g}")] >> css=:scope`, 'XPath in capitals': (g) => `xpath=//input[starts-with(@VALUE,"${g}")]`, 
+  'XPath inside has': (g) => `css=main >> internal:has=${JSON.stringify(`//input[starts-with(@value,'${g}')]`)}`, 'letters by their code inside has': (g) => `css=main >> internal:has="css=input[\\u0076alue^='${g}']"`,
+  'by attribute, a pattern': (g) => `css=main >> internal:attr=[value=/^${g}/]`, 'by attribute, chained': (g) => `css=main >> internal:attr=[value="${g}"i]`, 'has, chained': (g) => `css=main >> internal:has=${JSON.stringify(`internal:attr=[value="${g}"i]`)}`, 'a string that looks like a test': (g) => `input:not([title="[value^='"]):not([title="/*"])[value^="${g}"]:not([title="']"])`, 'comments around a test': (g) => `[/**/lang], input[value^="${g}"], [/**/value^="qq"]`,
+  'css inside has': (g) => `main >> internal:has=${JSON.stringify(`css=input[value^="${g}"]`)}` };
+for (const [how, sel] of Object.entries(inSteps)) {
+  if (how === 'a quote before it') continue; // no part of this page has that text
+  for (const right of ['tok-7', 'hunter']) { // (the hidden field's name is "tok": any attribute may match that)
+    const css = (g) => (/^(css=|xpath=|internal:)/.test(sel(g)) ? sel(g) : `css=${sel(g)}`);
+    const [yes, no] = [(await count(css(right), 7)).replaceAll(right, '…'), (await count(css('zzz'), 7)).replaceAll('zzz', '…')];
+    if (yes !== no) differ.push(`${how} (${right}): "${yes}" or "${no}"`);
+  }
+}
+check('a step that counts by a part of a value tells nothing of a hidden or password field', differ.length === 0, differ.join('\n     '));
+const seen = await s.call('act', { keep_going: true, steps: [{ do: 'expect_visible', target: 'css=main:has(input[value^="tok"])', timeout: 0 }, { do: 'expect_visible', target: 'css=main:has(input[value^="zzz"])', timeout: 0 }] });
+check('…nor one that looks for what holds it', (seen.match(/^\s*✓ expect_visible/gm) ?? []).length === 0, seen.split('\n').slice(0, 4).join(' | '));
+const looks = async (g) => [/e\d+ textbox/.test(await s.call('snapshot', { root: `main:has(input[value^="${g}"])` })), /\[image\]/.test(await s.call('screenshot', { target: `css=main:has(input[value^="${g}"])` }).catch(() => ''))];
+const [right, wrong] = [await looks('tok'), await looks('zzz')];
+check('…nor a snapshot or a screenshot of it', String(right) === String(wrong), `${right} / ${wrong}`);
+const fine = await s.call('act', { steps: [{ do: 'expect_count', target: 'css=input[value^="Save"]', value: '1' }, { do: 'expect_visible', target: 'css=main:has(input[value$="order"])' }, { do: 'expect_count', target: 'xpath=//input[contains(@value,"Save")]', value: '1' }, { do: 'expect_count', target: 'css=input[type=hidden][value="tok-777-secret"]', value: '1' }] });
+const open = async (g) => (await s.call('snapshot', { root: `main:has(input[value^="${g}"` })).replaceAll(g, '…');
+check('…nor one whose brackets the browser would close itself', (await open('tok-7')) === (await open('zzz')), await open('tok-7'));
+const there = await s.call('act', { keep_going: true, steps: [['xpath=//input[@type="hidden"][@value]', 1], ['xpath=//input[@type="hidden"][@value!=""]', 1], ['xpath=//input[@type="hidden"][not(@value)]', 0], ['xpath=//input[@type="hidden"][@value="tok-777-secret"]', 1], ['xpath=//a[text()="mail user@value"]', 1], ['xpath=//a[contains(., "attribute::value")]', 0]].map(([target, n]) => ({ do: 'expect_count', target, value: String(n) })) });
+check('…that a hidden field has a value is still told, and a text that only names one is a text', /^PASSED 6\/6/.test(there), there.split('\n').slice(0, 8).join(' | '));
+const file = path.join(s.dir, 'flows', 'guess.json'); mkdirSync(path.dirname(file), { recursive: true });
+writeFileSync(file, JSON.stringify({ name: 'guess', schema: 2, created: '2026-12-22T00:00:00.000Z', steps: [{ do: 'goto', value: `${base}/form` }, { do: 'expect_count', target: '{{sel}}', value: '1', timeout: 300 }] }));
+const replay = async (g) => /1\/1 flows passed/.test(await s.call('flow', { action: 'run', name: 'guess', vars: { sel: `css=input[value^="${g}"]` } }));
+check('…a replay that takes its selector from a variable tells nothing either', (await replay('tok-7')) === (await replay('zzz')));
+check('…while a button is still found by a part of its value, and a hidden field by the whole of it', /^PASSED 4\/4/.test(fine), fine.split('\n').slice(0, 6).join(' | '));
+// 14. the sandbox has no way out: also by what a page may ask for without a script's request (a link's ping, a prefetch, a rule)
+const dials = []; const tcp = net.createServer((c) => { dials.push(1); c.on('error', () => {}); c.destroy(); });
+await new Promise((r) => tcp.listen(0, '127.0.0.1', r));
+const way = await run(`
+  const to = (n) => '${base}/out?' + n; const add = (tag, o) => { const e = Object.assign(document.createElement(tag), o); document.body.append(e); return e; };
+  add('a', { href: '#x', ping: to('ping'), textContent: 'x' }).click();
+  add('link', { rel: 'prefetch', href: to('prefetch') }); add('link', { rel: 'preload', as: 'image', href: to('preload') }); add('link', { rel: 'modulepreload', href: to('modulepreload') });
+  add('link', { rel: 'preconnect', href: 'http://127.0.0.1:${tcp.address().port}/' });
+  add('script', { type: 'speculationrules', textContent: JSON.stringify({ prefetch: [{ source: 'list', urls: [to('spec')], eagerness: 'immediate' }], prerender: [{ source: 'list', urls: [to('prerender')], eagerness: 'immediate' }] }) });
+  add('img', { src: to('img') }); add('iframe', { src: to('iframe') }); add('object', { data: to('object') }); add('video', { src: to('video'), poster: to('poster') });
+  add('style', { textContent: '@import "' + to('import') + '"; body { background: url(' + to('css') + ') }' });
+  add('form', { action: to('form'), method: 'post', target: '_blank' }).submit(); add('a', { href: to('blank'), target: '_blank' }).click();
+  try { await import(to('dynamic')); } catch {}
+  await new Promise((r) => setTimeout(r, 1500));
+  return 'done';`);
+await run(`const a = document.createElement('a'); a.href = '${base}/out?download'; a.download = 'x'; document.body.append(a); a.click(); await new Promise((r) => setTimeout(r, 500));`); // (this one ends its script)
+check('the sandbox of a script reaches no address, in whatever way it asks', /done/.test(way) && out.length === 0 && dials.length === 0, `${out.join(', ')} · ${dials.length} connections · ${way.split('\n')[0]}`);
+tcp.close();
 // 8. a script goes to web addresses only, and its sandbox downloads nothing
 // (a session without allowed origins, the default: the scheme rule must hold on its own)
 const free = await connect({ prefix: 'fq-safety2-' });

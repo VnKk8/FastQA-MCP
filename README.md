@@ -22,11 +22,13 @@
 
 ---
 
+> **New in 1.4.5.** Fixes from an independent review: flow names in every alphabet · secrets that are short, are also a word or stand in an address · `timeout: 0` · `goto` with a path · a script sandbox with no way out to the network · fewer false leads, and one for a value that is gone when its form is opened again.
+>
 > **New in 1.4.4.** No new capability: a qualification release. A step by name whose input may have reached the page says so for every kind of input (a fill, a key, a selection, not only a click), a click by a point is not pressed where the page put something else under the pointer as it came, and the second click of a double click goes only to what the first one left unchanged. A page that stops answering no longer holds the call: the result says that it was not read, and the lane stays usable; a browser that crashes while a page is being opened ends that `open` with an error instead of losing the lane. See the [changelog](CHANGELOG.md).
 >
 > **New in 1.4.3.** A result says only what was observed ("you sent", not "you saved"; a click that timed out while it was being sent says it may have run), a repeated label reads next to its own row, and aiming by a screenshot is verified in OpenCode (standard tool calls and Code Mode) as well as in Claude Code. See the [changelog](CHANGELOG.md).
 >
-> **New in 1.4.0.** Still eight tools. **Visual targeting**: when a name cannot say what is meant (a node on a canvas, look-alike controls), `screenshot {visual: true}` returns the screen as a frame and one `act` step aims at a pixel of it (`point`, and the new `drag` step); the action is observed like any click and the checks after it are ordinary steps · every stale, covered, disabled or out-of-bounds point is refused before any input · never part of a replayed flow · numbered windows and the `window` step for applications that open another window · `RAW-DOCUMENT`: a click or a form that ends on raw JSON is said and becomes a lead. See the [changelog](CHANGELOG.md).
+> **New in 1.4.0.** Still eight tools. **Visual targeting**: when a name cannot say what is meant (a node on a canvas, look-alike controls), `screenshot {visual: true}` returns the screen as a frame and one `act` step aims at a pixel of it (`point`, and the new `drag` step); the action is observed like any click and the checks after it are ordinary steps · a stale, covered, disabled or out-of-bounds point is refused with nothing pressed · never part of a replayed flow · numbered windows and the `window` step for applications that open another window · `RAW-DOCUMENT`: a click or a form that ends on raw JSON is said and becomes a lead. See the [changelog](CHANGELOG.md).
 >
 > **New in 1.3.0.** Still eight tools. **Agent Skills**: eight short skills (adaptive investigation, business understanding, execution, QA intelligence, verification, parallelism, interactive runs, reproducibility) that hosts with MCP skills support load only when the agent needs one. Nothing to configure in Claude Code; OpenCode needs `experimental.mcp_skills`. [What they are](#agent-skills-130).
 >
@@ -460,7 +462,7 @@ Every tool takes an optional `lane` ([parallel agents](#parallel-qa-agents)). **
 { "script": "const out = {}; for (const n of [1, 2, 3]) { await page.goto('/records/' + n); out[n] = await page.locator('#total').innerText(); } return out;" }
 ```
 
-The script runs in a browser page of its own with every request refused: no network, no files, no Node, no access to the page under test. Each action and check it makes is a step of FastQA's runner, with the same targets, limits, QA rules, redaction and recording as `steps`; a script is bounded to 55 seconds and 600 operations.
+The script runs in a browser page of its own with every request refused: no network, no files, no Node, no access to the page under test. Each action and check it makes is a step of FastQA's runner, with the same targets, limits, QA rules, redaction and recording as `steps`; a script runs in segments of at most 40 seconds and 600 operations, and pauses between them.
 
 Every parameter and limit is in the [reference](docs/REFERENCE.md#tools).
 
@@ -480,7 +482,7 @@ Environment variables in the client's `env` / `environment` block. All optional.
 | `FASTQA_FOLD` | on | `off` lists a page in full. By default `act` folds the lines it showed earlier in the session (header, sidebar, footer) into one line. |
 | `FASTQA_SCREENSHOT_SCALE` | on | `off` returns page screenshots at full size. By default they are scaled down to a pixel budget; an element screenshot is never scaled. |
 | `FASTQA_DIR` | `.fastqa` | Where flows, reports, screenshots and `config.json` live. |
-| `FASTQA_VAR_<name>` | – | Value for a `{{name}}` placeholder. The agent types `{{password}}`; the value never enters the conversation. Secret-looking names are masked in every output. |
+| `FASTQA_VAR_<name>` | – | Value for a `{{name}}` placeholder. The agent types `{{password}}` and never needs the value. The value of a secret-looking name, or one typed into a password field, is masked in results and files; a screenshot shows the page as it is. |
 | `FASTQA_IGNORE_HTTPS_ERRORS` | see right | `true` accepts invalid certificates (test servers). Default: accepted without a config file, refused with one. |
 | `FASTQA_CAPTURE` | – | `off` forbids storing response bodies, whatever the config says. |
 | `FASTQA_STRUCTURED` | `false` | Also return machine-readable results (some clients then hide the text). |
@@ -605,7 +607,7 @@ FastQA saves model turns by running a whole test per call, finding targets witho
 
 ### Benchmark: the same bugs found, for less
 
-**Every bug caught, at 39–50% lower cost than Playwright MCP.** The same 17 test cases on a public practice shop for every setup: Claude Opus 5.5 and Sonnet 5.5 at medium effort, each with Playwright MCP, Playwright CLI and FastQA, three runs per setup, 36 runs in all. Every run gave the right verdict on every test case: all 11 bugs found, no false alarm. So the comparison is about what the same result costs.
+**Every bug caught, at 39–50% lower cost than Playwright MCP.** Measured with FastQA 1.1.0. The same 17 test cases on a public practice shop for every setup: Claude Opus 5.5 and Sonnet 5.5 at medium effort, each with Playwright MCP, Playwright CLI and FastQA, three runs per setup, 36 runs in all. Every run gave the right verdict on every test case: all 11 bugs found, no false alarm. So the comparison is about what the same result costs.
 
 <table>
 <tr>
@@ -624,7 +626,7 @@ FastQA saves model turns by running a whole test per call, finding targets witho
 
 A test case here is a small test of its own, not a single assertion: it says where to go, what to do and what should happen, and the agent has to find its way through the shop, do the steps and judge what the shop answers (Playwright MCP needed 58 to 68 tool calls for the 17, FastQA 29 to 33). Against Playwright CLI: 18–52% lower cost, 54–66% less time, 27–65% fewer tokens, 26–55% fewer tool calls. One shop and three runs per setup: a measurement of the same fixed work, not a promise for every site, and not of open-ended exploration.
 
-**On real sites: the same lists of checks with 52–62% fewer tokens than Playwright MCP.** 120 runs on 28 public sites in English, Bulgarian, German and French, look and navigate only, every FAIL then checked by hand.
+**On real sites: the same lists of checks with 52–62% fewer tokens than Playwright MCP.** 120 runs on 28 public sites in English, Bulgarian, German and French, look and navigate only, every FAIL then checked by hand. Measured with FastQA 1.0.14.
 
 <table>
 <tr>
@@ -670,7 +672,7 @@ npx playwright install chromium
 npm test
 ```
 
-Point a client at a source build with `claude mcp add fastqa -- node /absolute/path/to/FastQA-MCP/dist/index.js` after `npm run build`. CI runs the tests on Node 20, 22 and 24 and checks that the committed `dist/` matches the source; releases go through the release workflow.
+Point a client at a source build with `claude mcp add fastqa -- node /absolute/path/to/FastQA-MCP/dist/index.js` after `npm run build`. CI runs the tests on Node 20, 22, 24 and 26 and checks that the committed `dist/` matches the source; releases go through the release workflow.
 
 Contributions are welcome, especially reproducible bug reports, small fixture-based tests, browser edge cases, privacy improvements and performance measurements. Keep FastQA fast, portable, evidence-driven and independent of any specific model.
 

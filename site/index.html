@@ -531,7 +531,7 @@ footer ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: w
   <div class="get rv" style="--d:2">
     <h2>Add it to Claude Code</h2>
     <pre class="cmd" data-copy="the Claude Code command"><code>claude mcp add fastqa <span class="nb">-- npx</span> -y <span class="nb">fastqa-mcp@latest</span></code></pre>
-    <p>Needs Node.js 20+ and Chrome or Edge. <a href="#install">Other clients</a></p>
+    <p>Needs Node.js 20+. The browser is fetched if it is missing. <a href="#install">Other clients</a></p>
   </div>
 </div>
 
@@ -732,7 +732,7 @@ footer ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: w
       <div style="--i:3"><dt><span class="fig"><span class="n">69</span>%</span></dt><dd>lower cost: Sonnet with FastQA against Opus with Playwright MCP</dd></div>
     </dl>
     <p><a href="benchmark/">Read the full report</a></p>
-    <p class="small">36 runs in all. Every setup gave the right verdict on every test case, so the comparison is what the same result costs.</p>
+    <p class="small">36 runs in all. Every setup gave the right verdict on every test case, so the comparison is what the same result costs. Measured with FastQA 1.1.0.</p>
 
     <div class="bench-sub">
       <div class="reveal">
@@ -749,7 +749,7 @@ footer ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: w
       </dl>
       </div>
       <p><a href="benchmark/#real-sites">Read the results on real sites</a></p>
-      <p class="small">Both measurements are of fixed lists of checks, the same for every tool, not of open-ended exploration.</p>
+      <p class="small">Measured with FastQA 1.0.14. Both measurements are of fixed lists of checks, the same for every tool, not of open-ended exploration.</p>
     </div>
   </div>
 </section>
@@ -758,7 +758,7 @@ footer ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: w
   <svg class="paint rule paint-in reveal" viewBox="0 0 1200 24" preserveAspectRatio="none" aria-hidden="true" focusable="false"><use href="#rule-g"/></svg>
   <div class="wrap reveal">
     <h2 class="rv">Install</h2>
-    <p class="rv" style="--d:1">FastQA runs on your computer, so it can test apps on localhost and staging sites. It needs Node.js 20+ and a browser: Chrome or Edge is enough, otherwise run <code>npx playwright install chromium</code> once.</p>
+    <p class="rv" style="--d:1">FastQA runs on your computer, so it can test apps on localhost and staging sites. It needs Node.js 20+. Playwright's Chromium is fetched on the first start if it is missing; until then your installed Chrome or Edge is used.</p>
     <div class="ways">
       <div class="rv" style="--d:2">
         <h3>Claude Code</h3>
@@ -788,7 +788,7 @@ footer ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: w
   <svg class="paint rule paint-in reveal" viewBox="0 0 1200 24" preserveAspectRatio="none" aria-hidden="true" focusable="false"><use href="#rule-g" transform="matrix(-1 0 0 1 1200 0)"/></svg>
   <div class="wrap reveal">
     <h2 class="rv">What it sends: <span class="hl"><svg class="paint swipe paint-in" viewBox="0 0 300 60" preserveAspectRatio="none" aria-hidden="true" focusable="false"><use href="#swipe-g"/></svg>nothing</span></h2>
-    <p class="rv" style="--d:1">FastQA opens only the pages your agent asks for, makes no network requests of its own and has no telemetry. Flows, reports and screenshots stay in your project's <code>.fastqa</code> folder, with recognised secrets masked.</p>
+    <p class="rv" style="--d:1">FastQA opens only the pages your agent asks for and has no telemetry. The one thing it fetches by itself is Playwright's Chromium, when it is missing. Flows, reports and screenshots stay in your project's <code>.fastqa</code> folder, with recognised secrets masked.</p>
     <p class="rv" style="--d:2"><a href="https://github.com/VnKk8/FastQA-MCP/blob/main/PRIVACY.md">Privacy</a> and <a href="https://github.com/VnKk8/FastQA-MCP/blob/main/SECURITY.md">how to report a vulnerability</a></p>
   </div>
 </section>

@@ -60,7 +60,9 @@ export async function stopCompute(maxMs) {
     return await within(closed, maxMs) ? closed : 'pending';
 }
 export async function computeContext(app, signal) {
-    const options = { serviceWorkers: 'block', acceptDownloads: false };
+    // No address is reached from here: every connection goes to a proxy on a port that nothing listens on (discard). A page
+    // can ask for one without any request a route sees: a link's ping, a prefetch, a speculation rule
+    const options = { serviceWorkers: 'block', acceptDownloads: false, proxy: { server: 'http://127.0.0.1:9' } };
     signal?.throwIfAborted();
     if (knownHeadless(app))
         return app.newContext(options);
