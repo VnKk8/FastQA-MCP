@@ -19,9 +19,11 @@
  *
  * Self-contained on purpose: exported specs carry this function's source verbatim (fq.swipe), so a spec swipes exactly
  * as fastqa replay does. No imports, no outside helpers. `ready` runs once the element is on the screen, just before the
- * finger goes down (fastqa reads what may move then; specs pass nothing).
+ * finger goes down, with the point it goes down on (fastqa asks what lies there and reads what may move; specs pass nothing).
+ * `raw` is a wait for each input of the swipe (fastqa's ends when the step's wait is over, and every input given to it
+ * after that is sent without being waited for); specs pass none, and each input is awaited as it is.
  */
-export async function swipeGesture(page, target, value, ready) {
+export async function swipeGesture(page, target, value, ready, raw = (p) => p) {
     const m = /^\s*(up|down|left|right)(?:\s+(\d+(?:\.\d+)?)\s*(px|%)?)?(?:\s+from\s+(left|right|top|bottom|middle|\d+(?:\.\d+)?\s*%(?:\s+of\s+it)?))?(?:\s+in\s+(\d+(?:\.\d+)?)\s*(ms|s)?)?\s*$/i.exec(value || '');
     if (!m)
         throw new Error(`swipe needs a direction: "up", "down", "left" or "right", optionally with a distance ("up 300", "left 50%"), where the finger goes down ("from right", "from 80%") and how long the move takes ("in 600ms"), in that order; got ${JSON.stringify(value ?? '')}`);
@@ -119,11 +121,13 @@ export async function swipeGesture(page, target, value, ready) {
         shift: place === undefined ? Math.round(Math.abs(from - mid)) : 0, span: Math.round(span), zoom,
     });
     if (ready)
-        await ready();
+        await ready(at(0));
     if (seen?.touch) {
         // Chromium only: other browsers have no touch input to drive, and are swiped with the mouse below
         const cdp = await page.context().newCDPSession(page).catch(() => undefined);
         if (cdp) {
+            let answered = false;
+            const answers = [];
             try {
                 // A finger does not wait for the page. The moves go out at the finger's own pace, one per 16 ms of its time as a
                 // touch screen reports them, and none waits for the page's answer to the one before: a busy page answers late,
@@ -133,7 +137,6 @@ export async function swipeGesture(page, target, value, ready) {
                 // makes the fling start that much later. The time said is the finger's, or without one clock the time measured.
                 const total = wantMs ?? 160;
                 const n = Math.max(1, Math.round(total / 16));
-                const answers = [];
                 t0 = Date.now();
                 const send = (type, touchPoints, t) => {
                     const a = cdp.send('Input.dispatchTouchEvent', { type, touchPoints, ...(oneClock ? { timestamp: (t0 + t) / 1000 } : {}) });
@@ -147,20 +150,38 @@ export async function swipeGesture(page, target, value, ready) {
                 }
                 ms = oneClock ? total : Date.now() - t0;
                 send('touchEnd', [], total + 1);
-                await Promise.all(answers);
+                // every touch has left by now, the lift included: a page that does not answer them is waited for within `raw`
+                await raw(Promise.all(answers));
+                answered = true;
                 return result(true);
             }
             finally {
-                await cdp.detach().catch(() => { });
+                // The session is let go once its touches were answered, and waited for only then. Not before: a page that holds
+                // the touches answers no detach either, and touches it has not got yet can be lost with the session that sent
+                // them, the lift among them (seen on Linux: the page had a finger down and never a lift).
+                const off = () => cdp.detach().catch(() => { });
+                if (answered)
+                    await off();
+                else
+                    void Promise.allSettled(answers).then(off);
             }
         }
     }
     const start = at(0);
-    await page.mouse.move(start.x, start.y);
+    await raw(page.mouse.move(start.x, start.y));
     t0 = Date.now();
-    await page.mouse.down();
-    await glide((p) => page.mouse.move(p.x, p.y));
-    await page.mouse.up();
+    // the button was asked to go down: whatever happens after that, it is let go once (a page that did not answer gets
+    // the release after the moves it already has), and no further move is sent
+    const down = page.mouse.down();
+    try {
+        await raw(down);
+        await glide((p) => raw(page.mouse.move(p.x, p.y)));
+    }
+    catch (e) {
+        await raw(page.mouse.up()).catch(() => { });
+        throw e;
+    }
+    await raw(page.mouse.up());
     return result(false);
 }
 /** The fact line of a swipe: how far, how, how long, from where to where, and what was asked when it could not be done. */

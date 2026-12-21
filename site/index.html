@@ -130,6 +130,39 @@
       if (entries.some(function (e) { return e.isIntersecting; })) { once.disconnect(); play(); }
     }, { threshold: 0.3 });
     once.observe(player.querySelector('.screen'));
+
+    var plan = document.querySelector('#sight .view svg');
+    var again = document.querySelector('#sight .replay');
+    if (plan && again) {
+      var cur = plan.querySelector('.cursor'), said = plan.querySelector('.status'), waits = [];
+      var stops = [['21', 300, 215], ['16', 350, 147], ['14', 450, 115]];
+      var reset = function () {
+        waits.forEach(clearTimeout); waits = [];
+        again.hidden = true;
+        plan.removeAttribute('data-sel'); said.textContent = 'Pick a desk';
+        cur.classList.add('jump'); cur.classList.remove('tap');
+        cur.style.opacity = '0'; cur.style.transform = 'translate(190px, 296px)';
+        void cur.getBoundingClientRect(); cur.classList.remove('jump');
+      };
+      var show = function () {
+        reset();
+        stops.forEach(function (s, k) {
+          var t = 150 + k * 1450;
+          waits.push(setTimeout(function () { cur.style.opacity = '1'; cur.style.transform = 'translate(' + s[1] + 'px, ' + s[2] + 'px)'; }, t));
+          waits.push(setTimeout(function () {
+            cur.classList.remove('tap'); void cur.getBoundingClientRect(); cur.classList.add('tap');
+            plan.setAttribute('data-sel', s[0]); said.textContent = 'Desk ' + s[0] + ' selected';
+          }, t + 900));
+        });
+        waits.push(setTimeout(function () { again.hidden = false; }, 150 + (stops.length - 1) * 1450 + 1600));
+      };
+      reset();
+      again.addEventListener('click', show);
+      var seenPlan = new IntersectionObserver(function (entries) {
+        if (entries.some(function (e) { return e.isIntersecting; })) { seenPlan.disconnect(); show(); }
+      }, { threshold: 0.45 });
+      seenPlan.observe(plan);
+    }
   } catch (err) {
     root.classList.remove('js');
   }
@@ -320,10 +353,15 @@ h3 { font-size: 1.1rem; line-height: 1.3; margin: 0 0 0.4rem; font-weight: 800; 
 .view .room { font-size: 9px; fill: var(--muted); text-anchor: middle; }
 .view .desk { fill: var(--paper); stroke: var(--ink); stroke-width: 1.3; }
 .view .desk.off { fill: var(--sunk); stroke: var(--rule); }
-.view .desk.aim { fill: none; stroke: var(--on-accent); stroke-width: 1.6; }
+.view [data-sel="14"] rect.d14, .view [data-sel="16"] rect.d16, .view [data-sel="21"] rect.d21 { fill: none; stroke: var(--on-accent); stroke-width: 1.6; }
+.view .sw { opacity: 0; }
+.view [data-sel="14"] .sw.d14, .view [data-sel="16"] .sw.d16, .view [data-sel="21"] .sw.d21 { opacity: 1; }
+.view svg:not([data-sel]) .btn, .view svg:not([data-sel]) .btn-t { opacity: .35; }
+.view svg:not([data-sel]) .status { fill: var(--muted); }
+.view .tapring { fill: none; stroke: var(--ink); stroke-width: 1.6; opacity: 0; transform-box: fill-box; transform-origin: center; }
 .view .num { font-weight: 650; text-anchor: middle; }
 .view .num.off { fill: var(--muted); }
-.view .num.aim { fill: var(--on-accent); font-weight: 800; }
+.view [data-sel="14"] text.d14, .view [data-sel="16"] text.d16, .view [data-sel="21"] text.d21 { fill: var(--on-accent); font-weight: 800; }
 .view .pill { fill: rgba(255, 255, 255, .94); }
 .view .pill-t { font-size: 8.5px; font-weight: 650; fill: #0b3d36; }
 .result.still { border-top: 0; }
@@ -343,8 +381,13 @@ h3 { font-size: 1.1rem; line-height: 1.3; margin: 0 0 0.4rem; font-weight: 800; 
   .sight > :last-child { padding-top: 3.4rem; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .js .sight .cursor { transform: translate(-150px, 96px); opacity: 0; transition: transform 1.1s var(--ease) .55s, opacity .35s ease .55s; }
-  .js .sight .card.in .cursor { transform: none; opacity: 1; }
+  .view .cursor { transition: transform .85s var(--ease), opacity .3s ease; }
+  .view .cursor.jump { transition: none; }
+  .view .cursor.tap .tapring { animation: tap .55s ease-out; }
+  .view .cursor.tap .press { animation: press .32s ease; }
+  .view .sw { transform-box: fill-box; transform-origin: 0 50%; transform: scaleX(.15); transition: transform .32s var(--ease), opacity .1s linear; }
+  .view [data-sel="14"] .sw.d14, .view [data-sel="16"] .sw.d16, .view [data-sel="21"] .sw.d21 { transform: none; }
+  .view .btn, .view .btn-t { transition: opacity .3s ease; }
 }
 
 .chart { display: block; margin-top: 2rem; border-radius: 6px; }
@@ -418,6 +461,8 @@ footer ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: w
 @keyframes grow-y { from { transform: scaleY(0); } }
 @keyframes grow-x { from { transform: scaleX(0); } }
 @keyframes flip { from { opacity: 0; transform: translateY(-0.35em) scale(1.25); } to { opacity: 1; transform: none; } }
+@keyframes tap { from { opacity: .95; transform: scale(.45); } to { opacity: 0; transform: scale(1.9); } }
+@keyframes press { 45% { transform: scale(.84); } }
 @keyframes pop { from { opacity: 0; transform: scale(.4); } to { opacity: 1; transform: none; } }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -587,10 +632,9 @@ footer ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: w
       <div class="card reveal">
       <svg class="paint swash paint-in" viewBox="0 0 600 120" preserveAspectRatio="none" aria-hidden="true" focusable="false"><use href="#swipe-g" transform="scale(2)"/></svg>
       <figure class="run">
-        <div class="bar-top"><span class="call">screenshot {visual: true} · act {point}</span></div>
-        <div class="view" role="img" aria-label="An illustration of a desk booking app: a header with a menu, a date and a floor choice at the side, and a floor plan with numbered desks, some taken. A soft green glow frames the screen, a label reads FastQA · Visual, and a cursor rests on desk 14, which is now selected.">
-          <svg viewBox="0 0 560 320" aria-hidden="true" focusable="false">
-            <defs><linearGradient id="cur-g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4fd6bd"/><stop offset="1" stop-color="#0f8e7a"/></linearGradient></defs>
+        <div class="bar-top"><span class="call">screenshot {visual: true} · act {point}</span><button type="button" class="replay" hidden>Play again</button></div>
+        <div class="view" role="img" aria-label="An illustration of a desk booking app: a header with a menu, a date and a floor choice at the side, and a floor plan with numbered desks, some taken. A soft green glow frames the screen, a label reads FastQA · Visual, and a cursor moves over the plan and clicks three free desks in turn, 21, 16 and 14; desk 14 stays selected.">
+          <svg viewBox="0 0 560 320" data-sel="14" aria-hidden="true" focusable="false">
             <rect class="bar" x="0" y="0" width="560" height="38"/><rect class="logo" x="14" y="11" width="16" height="16" rx="4"/><text class="brand" x="38" y="24">Linden Desks</text>
             <text class="nav on" x="170" y="23">Floor plan</text><use href="#rule-g" transform="translate(167 27) scale(.05 .24)"/><text class="nav" x="250" y="23">My bookings</text><text class="nav" x="340" y="23">Team</text>
             <circle class="me" cx="536" cy="19" r="10"/><text class="me-t" x="536" y="22">AM</text><path class="line" d="M0 38H560M128 38V320"/>
@@ -599,10 +643,10 @@ footer ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: w
             <rect class="desk" x="14" y="166" width="20" height="12" rx="2"/><text class="val" x="42" y="176">Free</text><rect class="desk off" x="14" y="188" width="20" height="12" rx="2"/><text class="val" x="42" y="198">Taken</text>
             <text class="title" x="144" y="63">Floor 2 · East wing</text><text class="status" x="436" y="63">Desk 14 selected</text><rect class="btn" x="446" y="48" width="100" height="22" rx="5"/><text class="btn-t" x="496" y="63">Book desk</text>
             <rect class="plan" x="144" y="76" width="402" height="230" rx="5"/><path class="wall" d="M156 88H534V294H156ZM156 160H246V88M444 294V226H534"/><text class="room" x="201" y="128">Meeting A</text><text class="room" x="489" y="264">Kitchen</text>
-            <use href="#swipe-g" transform="translate(407 91) scale(.235 .73)"/>
-            <g><rect class="desk" x="270" y="100" width="44" height="26" rx="3"/><text class="num" x="292" y="117">11</text><rect class="desk off" x="320" y="100" width="44" height="26" rx="3"/><text class="num off" x="342" y="117">12</text><rect class="desk" x="370" y="100" width="44" height="26" rx="3"/><text class="num" x="392" y="117">13</text><rect class="desk aim" x="420" y="100" width="44" height="26" rx="3"/><text class="num aim" x="442" y="117">14</text><rect class="desk off" x="270" y="132" width="44" height="26" rx="3"/><text class="num off" x="292" y="149">15</text><rect class="desk" x="320" y="132" width="44" height="26" rx="3"/><text class="num" x="342" y="149">16</text><rect class="desk off" x="370" y="132" width="44" height="26" rx="3"/><text class="num off" x="392" y="149">17</text><rect class="desk" x="420" y="132" width="44" height="26" rx="3"/><text class="num" x="442" y="149">18</text><rect class="desk" x="170" y="200" width="44" height="26" rx="3"/><text class="num" x="192" y="217">19</text><rect class="desk off" x="220" y="200" width="44" height="26" rx="3"/><text class="num off" x="242" y="217">20</text><rect class="desk" x="270" y="200" width="44" height="26" rx="3"/><text class="num" x="292" y="217">21</text><rect class="desk" x="320" y="200" width="44" height="26" rx="3"/><text class="num" x="342" y="217">22</text><rect class="desk off" x="170" y="232" width="44" height="26" rx="3"/><text class="num off" x="192" y="249">23</text><rect class="desk" x="220" y="232" width="44" height="26" rx="3"/><text class="num" x="242" y="249">24</text><rect class="desk" x="270" y="232" width="44" height="26" rx="3"/><text class="num" x="292" y="249">25</text><rect class="desk off" x="320" y="232" width="44" height="26" rx="3"/><text class="num off" x="342" y="249">26</text></g>
+            <g transform="translate(257 191) scale(.235 .73)"><use class="sw d21" href="#swipe-g"/></g><g transform="translate(307 123) scale(.235 .73)"><use class="sw d16" href="#swipe-g"/></g><g transform="translate(407 91) scale(.235 .73)"><use class="sw d14" href="#swipe-g"/></g>
+            <g><rect class="desk" x="270" y="100" width="44" height="26" rx="3"/><text class="num" x="292" y="117">11</text><rect class="desk off" x="320" y="100" width="44" height="26" rx="3"/><text class="num off" x="342" y="117">12</text><rect class="desk" x="370" y="100" width="44" height="26" rx="3"/><text class="num" x="392" y="117">13</text><rect class="desk d14" x="420" y="100" width="44" height="26" rx="3"/><text class="num d14" x="442" y="117">14</text><rect class="desk off" x="270" y="132" width="44" height="26" rx="3"/><text class="num off" x="292" y="149">15</text><rect class="desk d16" x="320" y="132" width="44" height="26" rx="3"/><text class="num d16" x="342" y="149">16</text><rect class="desk off" x="370" y="132" width="44" height="26" rx="3"/><text class="num off" x="392" y="149">17</text><rect class="desk" x="420" y="132" width="44" height="26" rx="3"/><text class="num" x="442" y="149">18</text><rect class="desk" x="170" y="200" width="44" height="26" rx="3"/><text class="num" x="192" y="217">19</text><rect class="desk off" x="220" y="200" width="44" height="26" rx="3"/><text class="num off" x="242" y="217">20</text><rect class="desk d21" x="270" y="200" width="44" height="26" rx="3"/><text class="num d21" x="292" y="217">21</text><rect class="desk" x="320" y="200" width="44" height="26" rx="3"/><text class="num" x="342" y="217">22</text><rect class="desk off" x="170" y="232" width="44" height="26" rx="3"/><text class="num off" x="192" y="249">23</text><rect class="desk" x="220" y="232" width="44" height="26" rx="3"/><text class="num" x="242" y="249">24</text><rect class="desk" x="270" y="232" width="44" height="26" rx="3"/><text class="num" x="292" y="249">25</text><rect class="desk off" x="320" y="232" width="44" height="26" rx="3"/><text class="num off" x="342" y="249">26</text></g>
             <rect class="pill" x="12" y="288" width="96" height="21" rx="10.5"/><path d="M6.6 0.4 L0.8 8 H4.6 L3.6 13.6 L10.2 5.4 H6 Z" fill="#19A88F" transform="translate(20 293) scale(.82)"/><text class="pill-t" x="33" y="302">FastQA · Visual</text>
-            <g transform="translate(450 115) scale(1.2)"><g class="cursor"><path d="M3 2.5 L3 19.2 Q3 20.3 3.9 19.6 L7.6 16.4 L10.3 22.6 Q10.7 23.5 11.6 23.1 L13.2 22.4 Q14.1 22 13.7 21.1 L11 15 L15.9 14.7 Q17.1 14.6 16.2 13.8 L4.3 2 Q3 0.9 3 2.5 Z" fill="url(#cur-g)" stroke="#fff" stroke-width="1.1" stroke-linejoin="round"/></g></g>
+            <g class="cursor" transform="translate(450 115)"><circle class="tapring" cx="4.2" cy="3.4" r="15"/><g class="press"><g transform="scale(1.2)"><g transform="translate(3 2.5)"><path d="M-9.6 -3.6L-9.2 -4.5L-9 -5.5L-8.4 -6.3L-8.1 -7.1L-7.4 -7.8L-6.7 -8.5L-5.9 -8.9L-5 -9.5L-4.1 -9.5L-3.1 -10L-2.2 -9.9L-1.2 -10.1L-0.2 -9.8L0.8 -9.9L1.7 -9.7L2.6 -9.6L3.6 -9.5L4.6 -9.2L5.4 -8.7L6.3 -8.3L7.3 -7.8L8 -7.3L8.6 -6.6L9.3 -5.8L10 -5L10.5 -4L10.7 -3.1L10.5 -2.1L10.9 -1.1L10.9 -0.1L10.7 0.9L10.2 1.8L9.8 2.8L9.5 3.7L9.1 4.5L8.5 5.4L8 6.2L7.5 7.2L6.8 8L6.4 8.7L5.7 9.4L4.7 9.8L3.8 10.4L2.9 10.9L2 11.3L0.9 11.1L-0.1 11.1L-1.1 11.4L-2.1 10.9L-3 10.5L-4 10.3L-4.8 9.6L-5.7 9.1L-6.6 8.4L-7.1 7.8L-7.8 7L-8.6 6.1L-9.1 5.3L-9.7 4.5L-10.4 3.7L-12.6 0.4L-10.5 4.3L-11.8 2.5L-10.9 4.5L-11.3 4.2L-10.6 5.1L-10 6L-9.5 6.9L-8.6 7.7L-7.8 8.3L-7.1 9.2L-6.5 10L-5.5 10.4L-4.5 11.2L-3.6 11.8L-2.4 12L-1.3 12.4L-0.2 12.6L1 12.6L2.2 12.4L3.3 12.1L4.5 11.6L5.6 11.1L6.4 10.4L7.2 9.7L8.2 9L8.8 7.9L9.5 7L10.1 6.3L10.7 5.3L11.1 4.4L11.3 3.4L12 2.4L12.1 1.2L12.5 0.1L12.6 -1.1L12.6 -2.3L12.4 -3.5L12 -4.6L11.4 -5.8L11 -6.8L10.1 -7.7L9.4 -8.6L8.4 -9.4L7.3 -10L6.2 -10.6L5.2 -11.1L4.2 -11.3L3.2 -11.8L2.1 -11.7L1.1 -12L0 -12.4L-1.2 -12.3L-2.3 -12.4L-3.5 -12.1L-4.7 -11.9L-5.8 -11.6L-7.1 -11L-8 -10.3L-9.2 -9.7L-10.1 -8.7L-10.7 -7.7L-11.4 -6.5L-11.7 -5.3L-12.1 -4.3Z" fill="#fff" stroke="#fff" stroke-width="1.2" stroke-linejoin="round" opacity=".92"/><path d="M-9.6 -3.6L-9.2 -4.5L-9 -5.5L-8.4 -6.3L-8.1 -7.1L-7.4 -7.8L-6.7 -8.5L-5.9 -8.9L-5 -9.5L-4.1 -9.5L-3.1 -10L-2.2 -9.9L-1.2 -10.1L-0.2 -9.8L0.8 -9.9L1.7 -9.7L2.6 -9.6L3.6 -9.5L4.6 -9.2L5.4 -8.7L6.3 -8.3L7.3 -7.8L8 -7.3L8.6 -6.6L9.3 -5.8L10 -5L10.5 -4L10.7 -3.1L10.5 -2.1L10.9 -1.1L10.9 -0.1L10.7 0.9L10.2 1.8L9.8 2.8L9.5 3.7L9.1 4.5L8.5 5.4L8 6.2L7.5 7.2L6.8 8L6.4 8.7L5.7 9.4L4.7 9.8L3.8 10.4L2.9 10.9L2 11.3L0.9 11.1L-0.1 11.1L-1.1 11.4L-2.1 10.9L-3 10.5L-4 10.3L-4.8 9.6L-5.7 9.1L-6.6 8.4L-7.1 7.8L-7.8 7L-8.6 6.1L-9.1 5.3L-9.7 4.5L-10.4 3.7L-12.6 0.4L-10.5 4.3L-11.8 2.5L-10.9 4.5L-11.3 4.2L-10.6 5.1L-10 6L-9.5 6.9L-8.6 7.7L-7.8 8.3L-7.1 9.2L-6.5 10L-5.5 10.4L-4.5 11.2L-3.6 11.8L-2.4 12L-1.3 12.4L-0.2 12.6L1 12.6L2.2 12.4L3.3 12.1L4.5 11.6L5.6 11.1L6.4 10.4L7.2 9.7L8.2 9L8.8 7.9L9.5 7L10.1 6.3L10.7 5.3L11.1 4.4L11.3 3.4L12 2.4L12.1 1.2L12.5 0.1L12.6 -1.1L12.6 -2.3L12.4 -3.5L12 -4.6L11.4 -5.8L11 -6.8L10.1 -7.7L9.4 -8.6L8.4 -9.4L7.3 -10L6.2 -10.6L5.2 -11.1L4.2 -11.3L3.2 -11.8L2.1 -11.7L1.1 -12L0 -12.4L-1.2 -12.3L-2.3 -12.4L-3.5 -12.1L-4.7 -11.9L-5.8 -11.6L-7.1 -11L-8 -10.3L-9.2 -9.7L-10.1 -8.7L-10.7 -7.7L-11.4 -6.5L-11.7 -5.3L-12.1 -4.3Z" fill="#19A88F"/><path d="M0 0L0 1.4L0.1 2.2L0.2 3.5L-0.3 4.6L-0.2 5.2L0.3 6.2L-0.1 7.3L-0.3 8.7L0.3 9.9L0.1 10.5L0.1 11.8L-0.2 13.2L-0.3 14.2L-0.2 14.8L0.1 16.3L1.1 15.6L1.9 14.8L2.3 13.8L3.3 13.2L4.3 12.2L5 13.3L5.5 14.5L5.6 15.5L6.3 16.5L6.6 17.8L7.3 18.5L8.6 18.1L9.6 17.5L9.1 16.2L8.8 15.5L8.3 14.3L7.8 13.2L7.6 12.2L6.7 11.6L8.1 11.5L9.4 11.2L10.2 11.3L11.3 11.5L12.2 11.2L11.6 10.3L10.6 10L10 9.1L9 8.4L8.1 7.5L7.6 6.7L6.6 5.8L6 5.4L4.9 4.4L4.3 3.7L3.1 3L2.6 2.2L1.3 1.5L0.6 1.1Z" fill="#fff" stroke="#fff" stroke-width="1.6" stroke-linejoin="round" opacity=".92"/><path d="M0 0L0 1.4L0.1 2.2L0.2 3.5L-0.3 4.6L-0.2 5.2L0.3 6.2L-0.1 7.3L-0.3 8.7L0.3 9.9L0.1 10.5L0.1 11.8L-0.2 13.2L-0.3 14.2L-0.2 14.8L0.1 16.3L1.1 15.6L1.9 14.8L2.3 13.8L3.3 13.2L4.3 12.2L5 13.3L5.5 14.5L5.6 15.5L6.3 16.5L6.6 17.8L7.3 18.5L8.6 18.1L9.6 17.5L9.1 16.2L8.8 15.5L8.3 14.3L7.8 13.2L7.6 12.2L6.7 11.6L8.1 11.5L9.4 11.2L10.2 11.3L11.3 11.5L12.2 11.2L11.6 10.3L10.6 10L10 9.1L9 8.4L8.1 7.5L7.6 6.7L6.6 5.8L6 5.4L4.9 4.4L4.3 3.7L3.1 3L2.6 2.2L1.3 1.5L0.6 1.1Z" fill="#19A88F"/></g></g></g></g>
           </svg>
         </div>
         <pre class="result still"><code><span class="ln dim">screenshot {visual: true}</span>

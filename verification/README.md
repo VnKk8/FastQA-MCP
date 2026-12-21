@@ -11,14 +11,15 @@ code against the reference.
 |---|---|---|---|
 | E1 | `specs/E1-geometry.md` — does a drag path touch a covered place | `oracles/segment-rect.mjs` (exact BigInt fractions; separating axes, cross-checked by the path parameter) | `crosses` |
 | E2 | `specs/E2-scale.md` — the size a frame is returned at, where its points land | `oracles/scale.mjs` (integers and exact fractions) | `frameScale`, `captureFrame`, `aim` |
-| E3 | `specs/E3-lifecycle.md` — the life of a frame and of its input | `models/lifecycle.mjs` (pure transitions, breadth-first explorer) | `sendInput`, `releaseHeld`, `mayBeHeld`, the runner's guard |
+| E3 | `specs/E3-lifecycle.md` — the life of a frame and of its input; since 1.4.4 also of the page kept for image work | `models/lifecycle.mjs`, `models/image-page.mjs` (pure transitions, breadth-first explorers) | `sendInput`, `releaseHeld`, `mayBeHeld`, the runner's guard; `withImagePage` |
 
 ## Commands
 
 ```
-node --test bench/unit-verified-core.mjs              # F01–F03 and C07–C09, against dist/ (about 20 s)
+node --test bench/unit-verified-core.mjs              # F01–F04 and C07–C09, against dist/ (about 20 s)
 node verification/models/lifecycle.mjs                # explore the model, print states, transitions, depth, time
 node verification/models/lifecycle.mjs --self-test    # inject each invariant violation, print the shortest trace
+node verification/models/image-page.mjs [--self-test] # the same for the page kept for image work (1.4.4)
 VERIFY_SEED=123 node --test bench/unit-verified-core.mjs   # the random cases from another seed
 ```
 
@@ -34,6 +35,7 @@ two, F02 the two after (20261222, 20261223). A failure prints the seed and the s
   scaled side, the published limits, points mapped through `aim()` (edges, fractions, the last double below an edge),
   points outside refused, `captureFrame` at 2560 × 1305 and 3840 × 2160 at pixel ratios 1 and 2.
 - **F03** the model: every reachable state within the bounds keeps every invariant; each injected defect is found.
+- **F04** the model of the page kept for image work (1.4.4): the same two checks.
 - **C07–C09** the production `sendInput` with a mouse that records every call: a right button that may still be held,
   a double click cancelled between its presses, a release answered late.
 

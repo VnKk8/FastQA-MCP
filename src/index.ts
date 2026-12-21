@@ -6,7 +6,7 @@ import { pwFirstLine } from './pw-message.js';
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { Browser } from 'playwright';
-import { Session, DEFAULT_TIMEOUT, CLOSE_MAX_MS, launch, closeBrowser, within, playwright, shellReason, browserKind, fallbackReason, wantsFull, SeekError, identityOf, type Diff, type Outside, type Identity, type Step, type TextFacts } from './session.js';
+import { Session, DEFAULT_TIMEOUT, CLOSE_MAX_MS, launch, closeBrowser, within, playwright, shellReason, browserKind, fallbackReason, wantsFull, SeekError, identityOf, pageRead, PageNotAnswering, unansweredRead, type Diff, type Outside, type Identity, type Step, type TextFacts } from './session.js';
 import { install, fallbackLine, exePath } from './browsers.js';
 import type { SnapItem } from './snapshot.js';
 import { inArrivalOrder, laneKey, LANE_NAME, DEFAULT_LANE, type Gate } from './ordering.js';
@@ -17,7 +17,7 @@ import { humanResult, humanJournal, learnNames, stepWords } from './ui-view.js';
 import { matchesCall, clearQuestions, takeAnswer, askLater, acceptsForms, nativeForm, giveUpWaiting, answerOf, formOf, type AskContext, type Question, type Answer } from './ask.js';
 import { Marks, checkKey, checkPlace, failedWords, expectedWords, pagePath, reviewItems, reviewText, reviewForm, marksFromForm, checkReport, findingReport, allReports, FORM_MAX, type FailedCheck, type CheckRun, type FindingItem, type ReportContext, type Report, type MarkAs, type ScopeItem } from './marks.js';
 import { pageLeads } from './leads.js';
-import { STEP_KINDS, labelOf } from './runner.js';
+import { STEP_KINDS, labelOf, boundedAudit, CancelledError } from './runner.js';
 import { runBatch, READS_MAX, READS_ONLY, qualityOf, structured, type BatchResult, type QualityResult } from './exec.js';
 import { saveFlow, loadFlow, listFlows, runSuite, exportFlow, recentRuns, FLOW_DIR, MAX_WORKERS, type FlowRun } from './flows.js';
 import { renderMatrix } from './permissions.js';
@@ -29,7 +29,7 @@ import { underLock } from './review-lock.js';
 import { fileURLToPath } from 'node:url';
 import { withImagePage, stopCompute, jpegPixels } from './compute.js';
 import { inputRequired, isInputRequiredResult, type InputRequiredResult } from '@modelcontextprotocol/server';
-import { auditA11y, renderA11y } from './a11y.js';
+import { renderA11y } from './a11y.js';
 import { ConfigError, loadConfig, describeConfig, type Mode } from './config.js';
 import { redactor, Redactor } from './privacy/redact.js';
 import { queryEvidence } from './evidence/query.js';
@@ -37,6 +37,7 @@ import { installServices, exportBundle, bugDraft, mergeDiscovery, discoveryView,
 import type { Observer } from './observation/observer.js';
 import type { RequestRecord } from './observation/types.js';
 import { captureFrame, endFrame, expired, frameText, keepFrame, pointProblem } from './visual-frame.js';
+import { endWatch } from './visual-watch.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
@@ -167,6 +168,11 @@ function evidenceSummary(session: Session): string {
   return parts.length ? `\n⚠ ${parts.join(', ')} so far — call evidence for details` : '';
 }
 const qaTail = (q?: QualityResult) => (q?.text ? `\n${q.text}` : '');
+/**
+ * The QA line of a result after which the page did not answer: what was observed (requests, earlier findings) is still
+ * said, but never as a clean page, and with what could not be judged.
+ */
+const heldQa = (q?: QualityResult) => `\n${q?.text ? q.text.replace(/^QA: clean\b/, 'QA: nothing found in what was observed') + '\n' : ''}↳ not judged: the page or a frame in it did not answer after the steps (a script holds it, or it is busy), so what it shows, says and reports since could not be read. A wait step gives it time, and open {fresh: true} starts over`;
 
 /**
  * Every tool runs through here. The order of calls is kept by ordering.ts (one call at a time per lane, in arrival
@@ -431,9 +437,12 @@ async function failureShot(session: Session, lane: Lane): Promise<string | undef
   const f = path.join(FLOW_DIR(), 'artifacts', lane.key ? `fail-${lane.key}-${Date.now()}.jpg` : `fail-${Date.now()}.jpg`);
   await fs.mkdir(path.dirname(f), { recursive: true });
   const { mask, maskColor } = await session.screenshotMask();
-  const buf = await session.page.screenshot({ path: f, type: 'jpeg', quality: 60, mask, maskColor });
+  // bounded as every read of the page after a step is; the file is written here, so a capture given up leaves none
+  const page = session.page;
+  const buf = await pageRead(page, 'a screenshot', () => page.screenshot({ type: 'jpeg', quality: 60, mask, maskColor }));
+  await fs.writeFile(f, buf);
   failShots.set(session, buf.toString('base64'));
-  await pruneScreenshots(session.cfg.artifacts.maxScreenshots).catch(() => {});
+  await pruneScreenshots(session.cfg.artifacts.maxScreenshots, path.basename(f)).catch(() => {});
   return f;
 }
 /** What a script run's operations get from this call: its checks registered, and a screenshot at its first failed check. */
@@ -676,7 +685,10 @@ server.registerTool('open', {
   const steps = [{ do: 'goto', value: url }, ...(choice ? [{ do: 'cookies', value: choice }] : [])];
   const b = await runBatch(session, steps, { kind: 'open', settleMs: 2000, onRecorded: (r) => { session.tape.push(r); } });
   if (!b.ok) return text(session, b.lines[b.lines.length - 1] + tag(lane) + qaTail(qualityOf(session.obs, b.requestsBefore, undefined, undefined, true)), structured(b, undefined));
-  const snap = await session.snapshot('interactive', undefined, undefined, { screen: true, over: AUTO_LINES, mark: true });
+  // a page that does not answer once it has loaded (a script on it holds it): said, and nothing more is read from it
+  const got = await session.snapshot('interactive', undefined, undefined, { screen: true, over: AUTO_LINES, mark: true }).catch((e) => { if (e instanceof PageNotAnswering) return e; throw e; });
+  if (got instanceof PageNotAnswering) return text(session, `${b.lines.join('\n')}\n--- page now ---\nnot read, the page is not ready: ${got.message}${planNoted}\n(${Date.now() - t0}ms)${tag(lane)}${heldQa(qualityOf(session.obs, b.requestsBefore))}`, structured(b, undefined));
+  const snap = got;
   session.remember(snap);
   noteSnapshot(session.obs, snap.url, session.lastLines);
   session.pictureLine(snap.url, snap.pics, false); // a page's first listing says nothing of its pictures, it remembers them
@@ -699,7 +711,7 @@ server.registerTool('open', {
   const ideas = snap.page?.forms ? formIdeas(session.lastLines) : undefined;
   const layout = await layoutLine(session);
   const busy = busyLine(session);
-  const motionFact = await reducedMotionLine(session);
+  const motionFact = await motionLineOf(session);
   // only when a touch session could not get the full Chromium (see launch): a carousel left between two cards is the browser's doing
   const why = shellReason(session.browser);
   const shell = (why ? `\n↳ browser: headless shell (${why}): a touch swipe can end without momentum or scroll snap, unlike in Chrome` : '')
@@ -707,7 +719,8 @@ server.registerTool('open', {
     // on every open; that the server downloaded the browser first is said once
     + (browserKind(session.browser) === 'bundled' ? install.news() : fallbackLine(browserKind(session.browser) ?? '', fallbackReason(session.browser), install.state, { version: install.version, now: Date.now() }));
   // data leads of the page opened, when it holds a table (one evaluation)
-  const openLeads = (await pageLeads(session.page, session.leadsSaid, (snap.page?.tables ?? 0) > 0, { entries: session.justSaved })).map((l) => `\n↳ lead: ${l}`).join('');
+  const openPage = session.page!;
+  const openLeads = (await pageRead(openPage, 'the leads of the page', () => pageLeads(openPage, session.leadsSaid, (snap.page?.tables ?? 0) > 0, { entries: session.justSaved })).catch(() => [] as string[])).map((l) => `\n↳ lead: ${l}`).join('');
   return text(session, `${page}${pageLine(snap.page, ideas ? ideas.ideas.length + ideas.omitted : 0, ideas ? ideaExamples(ideas, session.ideasSaid) : undefined)}${layout}${busy}${motionFact}${shell}${said}${openLeads}${happened}${second}${guardLine}${banner}${planNoted}${planned}\n(${Date.now() - t0}ms)${tag(lane)}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}`, structured(b, q));
 }, { opens: true, settles: (a) => !!a?.fresh, files: true }));
 
@@ -726,7 +739,9 @@ const VISUAL_KINDS = ['overflow', 'clipped', 'overlap', 'obstructed', 'layout-sh
  */
 async function layoutLine(session: Session): Promise<string> {
   if (!session.obs?.quality.enabled || !session.page || session.page.isClosed()) return '';
-  const r = await session.page.evaluate(visualAuditInPage, { max: 100, scan: 3000 }).catch(() => undefined);
+  const page = session.page;
+  // bounded as every read of the page after a step is: a page that does not answer gives no layout line
+  const r = await pageRead(page, 'the layout of the page', () => page.evaluate(visualAuditInPage, { max: 100, scan: 3000 })).catch(() => undefined);
   // the report comes from the page: only its count, the known kinds and the bounded one-line cover fields are used
   const kinds = [...new Set((r?.issues ?? []).map((i) => String(i.kind)))].filter((k) => VISUAL_KINDS.includes(k));
   const n = (r?.issues ?? []).filter((i) => VISUAL_KINDS.includes(String(i.kind))).length;
@@ -737,6 +752,8 @@ async function layoutLine(session: Session): Promise<string> {
   const said = c ? `${c.n} control${c.n === 1 ? '' : 's'} covered by ${c.by}${c.facts ? ` (${c.facts})` : ''}: ` : '';
   return n ? `\n↳ layout: ${n} possible issue${n === 1 ? '' : 's'} (${kinds.join(', ')}): ${said}evidence {view:"visual"}` : '';
 }
+/** reducedMotionLine (motion.ts), bounded as every read of the page after a step is: nothing when the page does not answer. */
+const motionLineOf = (session: Session): Promise<string> => session.page ? pageRead(session.page, 'the motion of the page', () => reducedMotionLine(session)).catch(() => '') : reducedMotionLine(session);
 /** the covers the layout check saw when a page opened, per session: the visual view says which of them are gone since */
 const openCovers = new WeakMap<Session, { url: string; covers: VisualCover[] }>();
 
@@ -921,14 +938,17 @@ async function scriptText(session: Session, lane: Lane, s: ScriptResult, plan_it
   for (const r of call?.reg.checked ?? []) seen.set(r.id, r);
   const checkLines = call?.reg.marks ? [...seen.values()].filter((r) => !r.ok || (r.fails > 0)).map((r) => call.reg.marks!.runLine(r)) : [];
   if (call?.reg.checked.length) callChecks.set(session, [...seen.values()].map((r) => ({ id: r.id, at: -1, ok: r.ok, runs: r.runs, fails: r.fails, again: AGAIN.test(call.reg.marks?.checks.get(r.id)?.step.do ?? '') })));
-  if (call?.reg.checked.some((r) => !r.ok)) { const v = await session.viewSize(); if (v && call.reg.marks) call.reg.marks.viewport = `${v.width}×${v.height}`; }
+  // a page that did not answer after the script's last step is not read again (see act)
+  const stuck = unansweredRead(session.page);
+  if (call?.reg.checked.some((r) => !r.ok) && !stuck) { const v = await session.viewSize(); if (v && call.reg.marks) call.reg.marks.viewport = `${v.width}×${v.height}`; }
   if (seen.size && call?.reg.marks && session.obs && panelSessions.has(session)) {
     const why = await saveReview(session.obs, call.reg.marks, session);
     if (why) notes.push('Review is available in this session only. The shared file could not be written.');
   }
   const shot = call?.shot();
   // where a script that failed stands: a raw document (one read of its type, on a failure only) and the open windows
-  const docType = !s.ok && session.page && !session.page.isClosed() ? String(await session.page.evaluate(() => document.contentType).catch(() => '')).toLowerCase() : '';
+  const page = session.page;
+  const docType = !s.ok && page && !page.isClosed() ? String(await pageRead(page, 'the page', () => page.evaluate(() => document.contentType)).catch(() => '')).toLowerCase() : '';
   const place = placeLines(session, docType && !/^(text\/html|application\/xhtml\+xml|image\/svg\+xml)$/.test(docType) ? { raw: { type: docType.slice(0, 60) } } as PageFacts : undefined, !s.ok);
   const body = [
     ...(s.state === 'paused' && bad ? [`↳ the run has ${badWords(T.checks)} so far: it does not pass, whatever follows`] : []),
@@ -952,7 +972,7 @@ async function scriptText(session: Session, lane: Lane, s: ScriptResult, plan_it
   const item = plan_item ?? s.planItem;
   const planned = s.duplicate || item === undefined || s.state === 'paused' ? '' : session.plan ? session.plan.note(item, s.ok || T.checks.failed > 0, T.checks.passed + T.checks.failed + T.checks.notEvaluated > 0, bad > 0 || !s.ok) : noPlan(item);
   const sc = { kind: 'script', ...(many ? { runPolicyFailed: overall.failed, hadPartialCoverage: overall.partial } : {}), run: s.run, state: s.state, ok: passed, actions: T.actions, reads: T.reads, assertions: T.checks, ...(many ? { segments: T.segments, segment: { actions: s.actions, reads: s.reads, assertions: s.checks } } : {}), ...(s.checkpoint ? { checkpoint: s.checkpoint } : {}), ...(s.returned !== undefined ? { returned: s.returned } : {}), ...(q ? { quality: q.block, policy: q.policy } : {}) };
-  const receipt = text(session, `${head}${tag(lane)}\n${body.join('\n')}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}${planned ? `\n${planned}` : ''}`, sc);
+  const receipt = text(session, `${head}${tag(lane)}\n${body.join('\n')}${q?.text ? '' : evidenceSummary(session)}${stuck || unansweredRead(session.page) ? heldQa(q) : qaTail(q)}${planned ? `\n${planned}` : ''}`, sc);
   receipts.set(s.total, receipt);
   return receipt;
 }
@@ -1174,14 +1194,18 @@ server.registerTool('act', {
   const lists = stopped || snapshot === 'full' || (snapshot === 'diff' && moved(session.page.url()));
   // after a failed step the page may not be readable (a goto that timed out on a page with no body yet): the failure is
   // still returned, with the page said to be unreadable, instead of an error that hides the step's own line
+  // A page that did not answer a read after the steps (a script on it holds its main thread) is not read again in this
+  // call: each read would wait as long. The result says so, and nothing in it reads as if the page had been looked at
   let unread = '';
+  let stuck = unansweredRead(session.page);
   const snap = await session.snapshot('interactive', undefined, undefined, { screen: lists, over: AUTO_LINES, mark: true }).catch((e) => {
-    if (!failed) throw e;
+    if (!failed && !(e instanceof PageNotAnswering)) throw e;
+    stuck ??= unansweredRead(session.page);
     unread = pwFirstLine(e).replace(/^Error: /, '');
     return { items: [], truncated: false, url: session.page!.url(), title: '', page: undefined, texts: [], pics: undefined, rootProblem: undefined } as unknown as Awaited<ReturnType<Session['snapshot']>>;
   });
   const lines = snap.items.map((i) => i.line);
-  noteSnapshot(session.obs, snap.url, lines);
+  if (!unread) noteSnapshot(session.obs, snap.url, lines);
   const shown = [...b.text];
   // the failed checks of this call: their ids and counts under the steps; a new failure takes the page's title
   if (marks && checked.length) {
@@ -1190,25 +1214,26 @@ server.registerTool('act', {
       if (c && !r.ok && checkPlace(c.url) === checkPlace(snap.url) && snap.title) c.title = snap.title;
       shown.push(marks.runLine(r));
     }
-    if (checked.some((r) => !r.ok)) { const v = await session.viewSize(); if (v) marks.viewport = `${v.width}×${v.height}`; }
+    if (checked.some((r) => !r.ok) && !stuck) { const v = await session.viewSize(); if (v) marks.viewport = `${v.width}×${v.height}`; }
     callChecks.set(session, checked.map((r) => ({ id: r.id, at: r.at, ok: r.ok, runs: r.runs, fails: r.fails, again: r.again })));
   }
   // a target that matched nothing while other windows are open: the listing says how another window is acted on
   const miss = stopped ? /No visible element matches "((?:[^"\\]|\\.)*)"/.exec(b.lines[b.lines.length - 1] ?? '') : null;
-  if (stopped) {
+  if (stopped && !stuck) {
     // a target that matched nothing: the closest names on the page now, with their refs, so the retry needs no snapshot
     const near = miss ? closest(miss[1], lines) : [];
     if (near.length) shown.push(`${FACT}closest: ${near.join(', ')}`);
     // with other windows open: the ones that show the name (a step meant for the window the session came from)
     let name = ''; try { name = miss ? String(JSON.parse(`"${miss[1]}"`)) : ''; } catch { /* not a plain name */ }
     if (name && !/^(e\d+$|#|\.|\[|css=|testid=|xpath=|\/\/)/.test(name) && session.windows().length > 1) {
-      const there = await session.windowsShowing(name);
+      const there = await pageRead(session.page!, 'the other windows', () => session.windowsShowing(name)).catch(() => [] as string[]);
       if (there.length) shown.push(`${FACT}${JSON.stringify(session.redactor.text(name))} is in ${there.map((w) => `window ${w}`).join(' and ')}, not in the window acted on: {do: "window", target: "${there[0].split(' ')[0]}"} before the step acts there`);
     }
     // a pointer step whose name matched nothing, on a page that draws on a canvas: what is drawn there has no name.
     // Said once a session, and only here: the way to aim at it, which is no way around a control that refuses
     if (miss && !session.visualTold && /^✗ (click|dblclick|rightclick|hover) /.test(b.lines[b.lines.length - 1] ?? '') && session.page) {
-      const canvas = await session.page.evaluate(() => { for (const c of document.querySelectorAll('canvas')) { const r = c.getBoundingClientRect(); if (r.width >= 100 && r.height >= 60 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth) return `${Math.round(r.width)}×${Math.round(r.height)}`; } return ''; }).catch(() => '');
+      const cpage = session.page;
+      const canvas = await pageRead(cpage, 'the page', () => cpage.evaluate(() => { for (const c of document.querySelectorAll('canvas')) { const r = c.getBoundingClientRect(); if (r.width >= 100 && r.height >= 60 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth) return `${Math.round(r.width)}×${Math.round(r.height)}`; } return ''; })).catch(() => '');
       if (canvas) { session.visualTold = true; shown.push(`${FACT}the page draws on a canvas (${canvas} px): what is drawn there has no name to target. screenshot {visual: true} gives the screen as a frame, and a step aims at a point of it (point: {frame, x, y})`); }
     }
   }
@@ -1247,7 +1272,7 @@ server.registerTool('act', {
   }
   // on the same page, the listing compared with its previous one: what is gone ("- e12 button …"), what was not there
   // before and what stands in a new order
-  const same = !moved(snap.url) ? session.diff(snap.items, { before: session.lastCut, now: snap.truncated, fate: snap.fate }) : undefined;
+  const same = !moved(snap.url) && !unread ? session.diff(snap.items, { before: session.lastCut, now: snap.truncated, fate: snap.fate }) : undefined;
   let tail = '';
   let shot = '';
   if (failed) {
@@ -1265,7 +1290,9 @@ server.registerTool('act', {
     // the page after a failure, and the page asked for with "full": what is new, what is gone, and one line for the
     // lines shown before. Agents ask for "full" on most calls, so listing everything again was most of a session's text;
     // the snapshot tool still lists every line
-    tail = shot + '\n--- page now ---\n' + (unread ? `not read, the page is not ready: ${unread}` : listing(session, snap, true, same, !!miss));
+    tail = shot + '\n--- page now ---\n' + (stuck || unread ? `not read, the page is not ready: ${unread || stuck!.what + ' was not answered'}` : listing(session, snap, true, same, !!miss));
+  } else if (stuck || unread) {
+    tail = `\n--- page now ---\nnot read, the page is not ready: ${unread || stuck!.what + ' was not answered'}`;
   } else if (snapshot === 'full') {
     tail = '\n--- page now ---\n' + listing(session, snap, true, same);
   } else if (snapshot === 'diff' && !same) {
@@ -1288,7 +1315,7 @@ server.registerTool('act', {
         ? [...removed.slice(0, GONE_LINES).map((l) => '- ' + l), ...(removed.length > GONE_LINES ? [`- … ${removed.length - GONE_LINES} more lines are gone`] : []), ...added.slice(0, 120).map((l) => '+ ' + l), ...order, ...cutLines].join('\n')
         : '(no visible changes)');
   }
-  session.remember(snap);
+  if (!unread) session.remember(snap);
   if (checksOnly) tail = shot + tail;
   const before = stopped && b.softFailed ? ` · ${b.softFailed} check${b.softFailed === 1 ? '' : 's'} failed before it` : '';
   const total = steps.length + done;
@@ -1305,9 +1332,10 @@ server.registerTool('act', {
   // (only a read of the whole page, the page the batch ends on: the text facts are still taken, so later lines compare
   // with what the page held)
   const last = steps[steps.length - 1];
-  const textSaid = textLine(session.textFacts(snap.url, snap.texts, snap), tail);
+  const textSaid = unread ? '' : textLine(session.textFacts(snap.url, snap.texts, snap), tail);
   // data leads of a page the batch arrived at, or listed in full: only when it holds a table (one evaluation)
-  const leadsAt = !failed && (snapshot === 'full' || moved(snap.url) || session.entriesSaved !== savedBefore) ? await pageLeads(session.page, session.leadsSaid, (snap.page?.tables ?? 0) > 0, { typed: session.typed, entries: session.justSaved }) : [];
+  const leadsPage = session.page;
+  const leadsAt = !failed && !stuck && !unread && (snapshot === 'full' || moved(snap.url) || session.entriesSaved !== savedBefore) ? await pageRead(leadsPage, 'the leads of the page', () => pageLeads(leadsPage, session.leadsSaid, (snap.page?.tables ?? 0) > 0, { typed: session.typed, entries: session.justSaved })).catch(() => [] as string[]) : [];
   const leadLines = leadsAt.map((l) => `\n↳ lead: ${l}`).join('');
   const said = (last.do === 'read' && !last.target && !last.value && !failed && b.paused === undefined) || snap.page?.raw?.text !== undefined ? '' : textSaid;
   // a large picture on the screen that shows something else than before the batch (a gallery moved on): one line
@@ -1315,7 +1343,7 @@ server.registerTool('act', {
   // a page the batch arrived at: its facts as open gives them (forms and test ideas, a bot check) and its layout leads
   let arrived = '';
   const busy = busyLine(session);
-  if (moved(snap.url)) {
+  if (moved(snap.url) && !unread) {
     const ideas = snap.page?.forms ? formIdeas(lines) : undefined;
     const nIdeas = ideas ? ideas.ideas.length + ideas.omitted : 0;
     const examples = ideas ? ideaExamples(ideas, session.ideasSaid) : undefined;
@@ -1327,14 +1355,14 @@ server.registerTool('act', {
   }
   // with motion "reduce": how a page the batch arrived at answers the setting (after the busy line: both come from the
   // same wait), or, once on a page seen before, what became of the elements a script was changing; nothing otherwise
-  const motionFact = await reducedMotionLine(session);
+  const motionFact = stuck || unread ? '' : await motionLineOf(session);
   // the plan, when this batch changed what of it is still open (plan.ts): the last line, after the QA line
   const planned = b.paused !== undefined ? '' : session.plan ? session.plan.note(plan_item, !stopped, b.assertions.passed + b.assertions.failed > 0, b.assertions.failed > 0) : noPlan(plan_item);
   // marks the person made in the run view since the last result: the agent reads them here, once (marks.ts)
   // kept on disk for a process the host sends the panel's calls to; the marks it kept are taken in first
   if (marks && session.obs) { if (checked.length) await saveReview(session.obs, marks, session); else adoptKept(session.obs, marks); }
   const marked = marks?.takeUnsaid() ?? '';
-  return text(session, `${head}${tag(lane)}\n${shown.join('\n')}${arrived}${busy}${motionFact}${said}${leadLines}${pics}${tail}${q?.text ? '' : evidenceSummary(session)}${qaTail(q)}${planned ? `\n${planned}` : ''}${marked ? `\n${session.redactor.text(marked)}` : ''}`, structured(b, q, done));
+  return text(session, `${head}${tag(lane)}\n${shown.join('\n')}${arrived}${busy}${motionFact}${said}${leadLines}${pics}${tail}${q?.text ? '' : evidenceSummary(session)}${stuck ? heldQa(q) : qaTail(q)}${planned ? `\n${planned}` : ''}${marked ? `\n${session.redactor.text(marked)}` : ''}`, structured(b, q, done));
 }, { control: runControl, view: actView }));
 
 server.registerTool('snapshot', {
@@ -1453,11 +1481,26 @@ server.registerTool('screenshot', {
   const session = lane.session;
   if (!session.page) return text(session, 'No page open. Call open first.');
   if (visual && (target || full_page)) return text(session, 'visual: true is the screen as it is: not with target or full_page (a point of a part or of the whole page is not a place on the screen). Nothing was captured.');
+  // a page that holds its main thread can be neither asked nor captured: said in words after the wait of a step
+  try { return await shoot(session, lane, target, full_page, visual); } catch (e) {
+    if (e instanceof PageNotAnswering) return text(session, `Nothing was captured: ${e.message}. A wait step gives the page time, and open {fresh: true} starts over.`);
+    throw e;
+  }
+}));
+
+async function shoot(session: Session, lane: Lane, target: string | undefined, full_page: boolean | undefined, visual: boolean | undefined) {
+  const page = session.page!;
   if (visual) {
     // one image and the frame its pixels are coordinates of (visual-frame.ts): a view that fits is not scaled, a larger
     // one is made smaller by known sizes, so a pixel is a place in both
     endFrame(session, 'a newer frame was asked for');
-    const got = await captureFrame(session, await session.screenshotMask({ every: true }), (image, w, h) => resizeTo(session, image, w, h));
+    const cover = await session.screenshotMask({ every: true });
+    const capturing = captureFrame(session, cover, (image, w, h) => resizeTo(session, image, w, h));
+    const got = await pageRead(page, 'the screen', () => capturing).catch((e) => {
+      // a capture given up that is taken after all is kept by no one: the watch it began in the page is ended then
+      if (e instanceof PageNotAnswering) void capturing.then((late) => { if (!('refused' in late)) endWatch(late.frame.watch); }, () => {});
+      throw e;
+    });
     if ('refused' in got) return text(session, got.refused);
     keepFrame(session, got.frame);
     const file = session.cfg.artifacts.screenshots ? await saveShot(got.image, lane.key, session.cfg.artifacts.maxScreenshots) : undefined;
@@ -1474,10 +1517,10 @@ server.registerTool('screenshot', {
   let as = '';
   try {
     taken = target
-      ? await (async () => { const r = await session.resolve(target, 'any'); as = r.taken ?? ''; return r.loc.screenshot({ type: 'jpeg', quality: 60, mask, maskColor }); })()
-      : await session.page.screenshot({ type: 'jpeg', quality: 60, fullPage: !!full_page, mask, maskColor });
-  } catch (e) { if (big) await session.keepTouch(session.page); throw e; }
-  const touch = big ? session.keepTouch(session.page) : undefined;
+      ? await (async () => { const r = await session.resolve(target, 'any'); as = r.taken ?? ''; return pageRead(page, 'a screenshot', () => r.loc.screenshot({ type: 'jpeg', quality: 60, mask, maskColor })); })()
+      : await pageRead(page, 'a screenshot', () => page.screenshot({ type: 'jpeg', quality: 60, fullPage: !!full_page, mask, maskColor }));
+  } catch (e) { if (big && !(e instanceof PageNotAnswering)) await session.keepTouch(page); throw e; }
+  const touch = big ? session.keepTouch(page) : undefined;
   // kept in artifacts/ as failure screenshots are (same switch, bound and lane name), so a bug report can name the file. The file is the
   // image as taken, masks included, at full size: scaling only spares the model tokens. It is written while the image is scaled
   const saving = session.cfg.artifacts.screenshots ? saveShot(taken, lane.key, session.cfg.artifacts.maxScreenshots) : undefined;
@@ -1489,7 +1532,7 @@ server.registerTool('screenshot', {
   // what fastqa did to the image is said in words: a cover looks like the page's own styling, a smaller image like small text
   const note = [as ? `${JSON.stringify(target)}: ${as}` : '', scaled, covered, file ? `screenshot saved: ${file}` : ''].filter(Boolean).join('\n');
   return { content: note ? [image, { type: 'text' as const, text: note }] : [image] };
-}));
+}
 
 server.registerTool('audit', {
   title: 'Accessibility audit',
@@ -1499,8 +1542,12 @@ server.registerTool('audit', {
 }, tool(async (_a: { lane?: string }, lane) => {
   const session = lane.session;
   if (!session.page) return text(session, 'No page open. Call open first.');
-  const issues = await auditA11y(session.page, (f) => f.name() || f.url().split('?')[0]);
-  return text(session, renderA11y(issues));
+  // a page that holds its main thread cannot be audited: said in words after the wait of a step, as for a screenshot
+  try { return text(session, renderA11y(await boundedAudit(session, session.page, (f) => f.name() || f.url().split('?')[0]))); } catch (e) {
+    if (e instanceof PageNotAnswering) return text(session, `Not audited: ${e.message}. A wait step gives the page time, and open {fresh: true} starts over.`);
+    if (e instanceof CancelledError) return text(session, 'Not audited: the call was cancelled.');
+    throw e;
+  }
 }));
 
 /**
@@ -1596,16 +1643,25 @@ server.registerTool('evidence', {
  */
 async function pageView(session: Session, view: 'forms' | 'visual'): Promise<Result> {
   if (!session.page || session.page.isClosed()) return text(session, 'No page open. Call open first.');
+  // a page that holds its main thread cannot be read: said in words after the wait of a step, as for a screenshot
+  try { return await pageViewOf(session, view); } catch (e) {
+    if (e instanceof PageNotAnswering) return text(session, `Not read: ${e.message}. A wait step gives the page time, and open {fresh: true} starts over.`);
+    throw e;
+  }
+}
+async function pageViewOf(session: Session, view: 'forms' | 'visual'): Promise<Result> {
+  const page = session.page!;
   if (view === 'forms') {
     const snap = await session.snapshot();
     return text(session, renderFormIdeas(formIdeas(snap.items.map((i) => i.line))));
   }
   // the page and (FQA-15) its first-party iframes, read in parallel, each bounded; a frame that cannot be read is counted
   const { frames, thirdParty, over } = session.inspectableFrames(4);
-  const [raw, ...inFrames] = await Promise.all([
-    session.page.evaluate(visualAuditInPage, { max: 100, scan: 3000 }),
+  // bounded together by the wait of a step (pageRead)
+  const [raw, ...inFrames] = await pageRead(page, 'the layout of the page', () => Promise.all([
+    page.evaluate(visualAuditInPage, { max: 100, scan: 3000 }),
     ...frames.map(({ frame }) => frame.evaluate(visualAuditInPage, { max: 50, scan: 1500 }).catch(() => undefined)),
-  ]);
+  ]));
   const merged = frames.length || thirdParty ? mergeVisual(raw, frames.map((f, i) => ({ label: f.label, report: inFrames[i] })), { thirdParty, over }) : raw;
   const r = sanitizeVisual({ ...merged, url: session.redactor.pageUrl(raw.url) });
   // covers open saw on this page that cover nothing now (a splash that left): said, so the two answers agree

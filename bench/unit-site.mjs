@@ -84,6 +84,15 @@ test('the vision part shows real output, names refusal codes of the reference, a
   for (const c of codes) assert.ok(ref.includes('`' + c + '`'), `${c} is a refusal code in the reference`);
   assert.match(part, /role="img" aria-label="[^"]{60,}"/, 'the picture has a description');
   assert.match(part, /illustration/, 'and is said to be an illustration');
+  // the cursor's moves are played by the script; as written (no script, or reduced motion) the picture is their last frame, the one the result lines describe
+  assert.match(part, /<svg viewBox="[^"]+" data-sel="14"[^>]*>[\s\S]*<text class="status"[^>]*>Desk 14 selected<\/text>/, 'as written: desk 14 selected');
+  assert.match(part, /<g class="cursor" transform="translate\(450 115\)">/, 'as written: the cursor on desk 14');
+  assert.match(part, /<button type="button" class="replay" hidden>Play again<\/button>/, 'the moves can be played again');
+  const stops = /var stops = (\[\[[^;]+\]\]);/.exec(html);
+  assert.ok(stops, 'the stops of the cursor');
+  const desks = [...stops[1].matchAll(/\['(\d+)'/g)].map((m) => m[1]);
+  assert.ok(desks.length >= 3 && desks.at(-1) === '14', 'several clicks, the last on desk 14');
+  for (const d of desks) assert.match(part, new RegExp(`<rect class="desk d${d}"`), `desk ${d} is a free desk of the plan`);
   assert.doesNotMatch(part, /<img\b/, 'drawn in the page: no picture file');
   assert.match(part, /only says that input was sent/, 'the limit is on the page');
   assert.doesNotMatch(text(part), /computer use|sees the page|understands/i, 'no claim past what it does');

@@ -169,6 +169,77 @@ export function warnLegacyTls() {
 }
 export const DEFAULT_TIMEOUT = Number(env.FASTQA_TIMEOUT_MS || 5000);
 
+/**
+ * A read of a page that the page did not answer in time: a script of the page holds its main thread, and the browser
+ * answers nothing about it until it is free again. The read itself is not taken back; it is kept here until it settles.
+ * While it is unanswered, no further read is started on that page (each would wait as long and pile up), and no input
+ * step acts there (runner.ts). Once it settles, the page answers again and is read as before. A late answer of the read
+ * is used by no one: the call that started it has already said it was not read.
+ */
+/** What Session.resolve finds for a target. */
+type Resolved = { loc: Locator; record: string; code: string; frame?: string[]; identity?: Identity; within?: string; warn?: string; loose?: string; taken?: string; many?: Locator };
+type NotAnswering = { what: string; ms: number; p: Promise<unknown>; input?: boolean; since: number; until: number; waited?: boolean };
+const notAnswering = new WeakMap<Page, NotAnswering>();
+/**
+ * Thrown by pageRead: the page did not answer, said in plain words. The browser asks the page and the frames in it
+ * together (a frame of another site has its own main thread), so a frame that holds is said as well.
+ */
+export class PageNotAnswering extends Error {
+  constructor(readonly what: string, readonly ms: number) { super(`the page or a frame in it did not answer for ${ms}ms (a script holds it, it is busy, or it is still loading): ${what} could not be read`); }
+}
+/**
+ * The read or input of `page` that it has not answered, once the page counts as not answering: it has not answered for
+ * the whole wait it was given since it was first asked (see noteNotAnswering). `young`: also one still within that wait.
+ */
+export const unansweredRead = (page: Page | undefined, young = false): NotAnswering | undefined => {
+  const rec = page ? notAnswering.get(page) : undefined;
+  return rec && (young || Date.now() >= rec.until) ? rec : undefined;
+};
+/**
+ * One read of a page, bounded: given up `ms` after it started. While an earlier read of that page is unanswered, it
+ * is not started: within that read's wait (a page busy for a moment) the earlier read is waited for, and once the page
+ * answered it, this read goes on as usual; past that wait, it throws PageNotAnswering at once. A read that is given up
+ * throws PageNotAnswering; its late answer or failure is caught here. `full`: the wait the page has, from the start of
+ * this read, before it counts as not answering (default `ms`). On a page that answers this costs one timer, and no
+ * round trip to the browser.
+ */
+export async function pageRead<T>(page: Page, what: string, read: () => Promise<T>, ms: number = DEFAULT_TIMEOUT, full = ms): Promise<T> {
+  const was = notAnswering.get(page);
+  if (was) {
+    const left = was.until - Date.now();
+    if (left > 0) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([was.p.then(() => {}, () => {}), new Promise<void>((r) => { timer = setTimeout(r, left); })]).finally(() => clearTimeout(timer));
+    }
+    const now = notAnswering.get(page);
+    if (now) throw new PageNotAnswering(what, Date.now() - now.since);
+  }
+  const p = read();
+  p.catch(() => {});
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<'late'>((r) => { timer = setTimeout(() => r('late'), ms); });
+  try {
+    const got = await Promise.race([p, late]);
+    if (got !== 'late') return got as T;
+  } finally { clearTimeout(timer); }
+  // not answered: kept until it settles (a page closed meanwhile rejects it, which ends it too)
+  noteNotAnswering(page, what, ms, p, false, full);
+  throw new PageNotAnswering(what, ms);
+}
+/**
+ * Keeps `p` as what `page` has not answered (a read, or with `input` an input of a step whose wait ran out: runner.ts),
+ * until it settles. `ms`: how long it has been waited for. `full`: the wait the page has from then on before it counts
+ * as not answering (unansweredRead): by default none is left.
+ */
+export function noteNotAnswering(page: Page, what: string, ms: number, p: Promise<unknown>, input?: boolean, full = ms): void {
+  // since: when the page was first asked and gave no answer; until: from when it counts as not answering
+  const since = Date.now() - ms;
+  const rec: NotAnswering = { what, ms, p, since, until: since + Math.max(ms, full), ...(input ? { input } : {}) };
+  notAnswering.set(page, rec);
+  const gone = () => { if (notAnswering.get(page) === rec) notAnswering.delete(page); };
+  void p.then(gone, gone);
+}
+
 /** The page size of a session that asks for none, and of one that asks for a maximized window where there is no window. */
 export const DEFAULT_VIEWPORT = { width: 1280, height: 800 };
 /**
@@ -485,17 +556,33 @@ export class Session {
       for (const w of this.cfg.warnings) console.error(`fastqa: config: ${w}`);
     }
     if (!this.browser) this.browser = await launch(await wantsFull(this.device));
+    const run = ++this.setUps;
+    try { return await whileBrowser(this.browser, this.setUp(this.browser, run, motionChanged, cpuChanged)); }
+    catch (e) {
+      // given up, or no page came of it: what was made is dropped, so the next open starts anew and the lane is not left half open
+      if (e instanceof SetUpEnded || !this.page || this.page.isClosed()) { this.setUps++; await this.closeContext(SETUP_CLOSE_MS).catch(() => {}); }
+      throw e;
+    }
+  }
+
+  /** counts the makings of this session's context and page: one that was given up (see whileBrowser) keeps nothing it gets later */
+  private setUps = 0;
+  /** The context and the page of the session, made where there are none (the body of ensure). */
+  private async setUp(browser: Browser, run: number, motionChanged: boolean, cpuChanged: boolean): Promise<Page> {
+    const givenUp = () => new SetUpEnded('the page was no longer being opened when the browser answered');
     if (!this.context) {
       const view = viewportOf(env.FASTQA_VIEWPORT);
       const tls = { ignoreHTTPSErrors: this.cfg.browser.ignoreHTTPSErrors };
-      const reuse = !!this.browser.contexts()[0] && !!env.FASTQA_CDP_URL;
+      const reuse = !!browser.contexts()[0] && !!env.FASTQA_CDP_URL;
       const profile = !reuse && this.device ? deviceProfile((await playwright()).devices, this.device) : undefined;
       // a window a person watches, with no device to show: the window is maximized and the page takes its size
       const maximized = 'maximized' in view && !reuse && !profile && this.watched;
       if ('maximized' in view && !maximized && !profile && !reuse && !saidNoWindow) { saidNoWindow = true; console.error(`fastqa: FASTQA_VIEWPORT=maximized is for a headed window (FASTQA_HEADED=true): this session has none and its page is ${DEFAULT_VIEWPORT.width}×${DEFAULT_VIEWPORT.height}`); }
-      this.context = reuse
-        ? this.browser.contexts()[0]
-        : await this.browser.newContext({ ...(profile ?? { viewport: maximized ? null : 'maximized' in view ? DEFAULT_VIEWPORT : view }), ...tls, ...(this.motion ? { reducedMotion: this.motion } : {}) });
+      const made = reuse
+        ? browser.contexts()[0]
+        : await browser.newContext({ ...(profile ?? { viewport: maximized ? null : 'maximized' in view ? DEFAULT_VIEWPORT : view }), ...tls, ...(this.motion ? { reducedMotion: this.motion } : {}) });
+      if (run !== this.setUps) { if (!reuse) void made.close().catch(() => {}); throw givenUp(); }
+      this.context = made;
       this.maximized = maximized;
       this.touch = !reuse && !!profile?.hasTouch;
       this.context.setDefaultTimeout(DEFAULT_TIMEOUT);
@@ -503,7 +590,7 @@ export class Session {
       const cleanSaid = !!this.obs?.quality.cleanExplained;
       this.obs = new Observer(this.cfg, this.redactor);
       this.obs.quality.cleanExplained = cleanSaid;
-      this.obs.environment.browser = `chromium ${this.browser.version()}${shellReason(this.browser) ? ' (headless shell)' : ''}`;
+      this.obs.environment.browser = `chromium ${browser.version()}${shellReason(browser) ? ' (headless shell)' : ''}`;
       if (this.device) this.obs.environment.device = this.device;
       for (const h of sessionHooks.created) h(this);
       this.attachContext(this.context);
@@ -518,7 +605,9 @@ export class Session {
     }
     if (!this.page || this.page.isClosed()) {
       const open = this.context.pages()[0];
-      this.page = open ?? (await this.context.newPage());
+      const page = open ?? (await this.context.newPage());
+      if (run !== this.setUps) { if (!open) void page.close().catch(() => {}); throw givenUp(); }
+      this.page = page;
       // before the page loads anything, so it is laid out once, at the size it keeps
       if (!open && this.maximized) await maximizeWindow(this.page);
       this.attachPage(this.page);
@@ -566,7 +655,11 @@ export class Session {
 
   /** What the page probes saw since their previous drain (and starts a new window); undefined when none could be read. */
   async probeDrain(): Promise<ProbeData | undefined> {
-    const parts: Array<ProbeData | undefined> = await Promise.all(this.probeFrames().map((f) => f.evaluate(() => (window as any).__fqProbe?.drain()).catch(() => undefined)));
+    // a page that does not answer (it holds its main thread) gives none: what its probes saw meanwhile is not known
+    const page = this.page;
+    const all = () => Promise.all(this.probeFrames().map((f) => f.evaluate(() => (window as any).__fqProbe?.drain()).catch(() => undefined)));
+    const parts: Array<ProbeData | undefined> | undefined = page ? await pageRead(page, 'what the page reported', all).catch(() => undefined) : await all();
+    if (!parts) return undefined;
     const data = mergeProbes(parts);
     // the document of the page itself (the main frame comes first): which page a window was read on
     const doc = parts[0]?.doc;
@@ -772,7 +865,8 @@ export class Session {
       return hit;
     }
     const low = t.toLowerCase();
-    const titles = await Promise.all(all.map((x) => x.page.title().catch(() => '')));
+    // a window that does not answer (a script holds it) is matched by its address only, after the wait of a step
+    const titles = await Promise.all(all.map((x) => pageRead(x.page, 'the title of a window', () => x.page.title()).catch(() => '')));
     const hits = all.filter((x, i) => x.page.url().toLowerCase().includes(low) || titles[i].toLowerCase().includes(low));
     if (hits.length === 1) return hits[0];
     throw new Error(hits.length ? `${hits.length} open windows match ${JSON.stringify(t)} (${hits.map((x) => this.windowName(x.page)).join(' · ')}): give the number` : `no open window matches ${JSON.stringify(t)} by address or title. Open: ${open()}`);
@@ -924,6 +1018,8 @@ export class Session {
    */
   async settle(maxMs = 2000, since?: number) {
     const page = this.page!;
+    // a page that has not answered an earlier read or input is not waited for again: it would only use up the wait
+    if (unansweredRead(page)) return;
     const start = Date.now();
     await page.waitForLoadState('domcontentloaded', { timeout: maxMs }).catch(() => {});
     const busy = () => (since === undefined ? this.inflight > 0 : this.inflightSince(since));
@@ -938,10 +1034,14 @@ export class Session {
       // ago: how long since the action started. On a page with known steady movers the wait leaves their changes out
       // and ends early only after another change since then (see domSettleInPage)
       // keep: with reduced motion asked for, the page remembers the steady elements of this wait for one later look (motion.ts)
-      const dom = await page.evaluate(domSettleInPage, { quietMs: 80, maxMs: left, ago: since === undefined ? 0 : Date.now() - since, keep: this.motion === 'reduce' }).catch(() => undefined);
+      // a page that holds its main thread answers this only when it is free again: given up the step's wait after its
+      // own bound, and then the settle ends (the caller sees the page as not answering: unansweredRead)
+      let held = false;
+      const dom = await pageRead(page, 'the page after the step', () => page.evaluate(domSettleInPage, { quietMs: 80, maxMs: left, ago: since === undefined ? 0 : Date.now() - since, keep: this.motion === 'reduce' }), left + DEFAULT_TIMEOUT)
+        .catch((e) => { held = e instanceof PageNotAnswering; return undefined; });
       this.settled = dom && { url: page.url(), dom, page, gen: this.docGen };
       if (dom) this.noteBusy(page.url(), dom);
-      if (this.starts === before || !busy() || Date.now() - start >= maxMs) break;
+      if (held || this.starts === before || !busy() || Date.now() - start >= maxMs) break;
     }
   }
   /** requests started in this context so far (settle: did a new one start while the DOM settled?) */
@@ -1013,8 +1113,14 @@ export class Session {
    * `o.over`: the screen part is read for a page of more lines than this, and holds at most this many (`items` is still
    * the page up to `max`, which a diff is made from).
    */
-  async snapshot(mode: 'interactive' | 'full' = 'interactive', root?: string, max = Number(env.FASTQA_MAX_LINES || 250), o: { screen?: boolean; over?: number; mark?: boolean; whole?: boolean } = {}) {
+  snapshot(mode: 'interactive' | 'full' = 'interactive', root?: string, max = Number(env.FASTQA_MAX_LINES || 250), o: { screen?: boolean; over?: number; mark?: boolean; whole?: boolean } = {}) {
+    // bounded by the wait of a step: a page that holds its main thread answers no part of the listing until it is
+    // free, and the listing is then given up (PageNotAnswering). Its late answer changes nothing of this session
     const page = this.page!;
+    const live = { on: true };
+    return pageRead(page, 'the page', () => this.snapshotRead(page, live, mode, root, max, o)).catch((e) => { live.on = false; throw e; });
+  }
+  private async snapshotRead(page: Page, live: { on: boolean }, mode: 'interactive' | 'full', root: string | undefined, max: number, o: { screen?: boolean; over?: number; mark?: boolean; whole?: boolean }) {
     // what lies on top of a long page (an open dialog, a frame over the middle of the screen) is listed after the cut too
     let extra = root ? 0 : ON_TOP_LINES;
     let res: Awaited<ReturnType<typeof snapshotInPage>> | undefined;
@@ -1027,6 +1133,7 @@ export class Session {
     // a raw document (the answer of a data address shown as text): remembered, so that steps on it do not wait for
     // controls that a document without scripts will never get
     const rawType = (res.page as { raw?: { type: string } }).raw?.type;
+    if (!live.on) throw new Error('given up');
     if (!root) this.rawAt = rawType ? { page, gen: this.docGen, type: rawType } : undefined;
     this.refBase = Math.max(this.refBase, res.maxRef);
     const items: SnapItem[] = [...res.items];
@@ -1147,6 +1254,7 @@ export class Session {
       }
     }
     // a control without a role of its own has no role a replay could check it by: its identity is not recorded
+    if (!live.on) throw new Error('given up');
     for (const it of [...items, ...(screen?.items ?? [])]) if (it.ref && it.hint) this.hints.set(it.ref, { hint: it.hint, code: it.code, frame: it.frame, gen: this.docGen, id: it.plain ? undefined : identityOf(it.line), ...(it.dup ? { dup: it.dup } : {}) });
     return { items, truncated, url: res.url, title: res.title, page: res.page, texts, repeats: counts.size ? [...counts] : undefined, order: res.order, framesCut, top, screen, pics: res.pics, fate: res.fate, main: res.items.length, rootProblem: undefined as 'missing' | 'invalid' | undefined, wholeCut: wholeCut || undefined };
   }
@@ -1170,9 +1278,14 @@ export class Session {
    * snapshot {seek}: only the lines whose text matches, over the whole page and its frames (or within root), as full
    * mode would list them: at most `max` lines, every line counted. Lines are given refs and hints as a listing gives them.
    */
-  async seek(seek: string, root?: string, max = SEEK_LINES) {
+  seek(seek: string, root?: string, max = SEEK_LINES) {
+    // bounded as a listing is (see snapshot)
     const pattern = seekPattern(seek);
     const page = this.page!;
+    const live = { on: true };
+    return pageRead(page, 'the page', () => this.seekRead(page, live, pattern, root, max)).catch((e) => { live.on = false; throw e; });
+  }
+  private async seekRead(page: Page, live: { on: boolean }, pattern: ReturnType<typeof seekPattern>, root: string | undefined, max: number) {
     let res: Awaited<ReturnType<typeof snapshotInPage>> | undefined;
     for (let i = 0; i < 3 && !res; i++) {
       try { res = await page.evaluate(snapshotInPage, { mode: 'full' as const, root, max, base: this.refBase, seek: pattern }); }
@@ -1195,6 +1308,7 @@ export class Session {
         } catch { /* frame navigated or detached mid-snapshot */ }
       }
     }
+    if (!live.on) throw new Error('given up');
     for (const it of items) if (it.ref && it.hint) this.hints.set(it.ref, { hint: it.hint, code: it.code, frame: it.frame, gen: this.docGen, id: it.plain ? undefined : identityOf(it.line) });
     return { items, searched, matched, given, rootProblem: undefined as 'missing' | 'invalid' | undefined };
   }
@@ -1653,9 +1767,12 @@ export class Session {
     const page = this.page!;
     // lines (a pattern with ^ or $): the text as the lines a person reads, a line break between blocks
     const arg = lines ? { lines: true } : undefined;
-    const out = [{ chain: [] as string[], text: String(await page.evaluate(deepTextInPage, arg).catch(() => '')) }];
-    for (const fr of await this.listFrames()) out.push({ chain: fr.chain, text: String(await fr.frame.evaluate(deepTextInPage, arg).catch(() => '')) });
-    return out;
+    // bounded by the wait of a step: a page that does not answer throws PageNotAnswering, never an empty text
+    return pageRead(page, 'the text of the page', async () => {
+      const out = [{ chain: [] as string[], text: String(await page.evaluate(deepTextInPage, arg).catch(() => '')) }];
+      for (const fr of await this.listFrames()) out.push({ chain: fr.chain, text: String(await fr.frame.evaluate(deepTextInPage, arg).catch(() => '')) });
+      return out;
+    });
   }
 
   /** Compact text: header + lines */
@@ -1712,8 +1829,13 @@ export class Session {
    *  - "testid=x"            -> getByTestId
    *  - anything else         -> semantic: label / placeholder / role+name / text, chosen by intent
    */
-  async resolve(target: string, intent: Intent, timeout = DEFAULT_TIMEOUT, frame?: string | string[], o: { within?: string; identity?: Identity } = {}):
-    Promise<{ loc: Locator; record: string; code: string; frame?: string[]; identity?: Identity; within?: string; warn?: string; loose?: string; taken?: string; many?: Locator }> {
+  async resolve(target: string, intent: Intent, timeout = DEFAULT_TIMEOUT, frame?: string | string[], o: { within?: string; identity?: Identity } = {}): Promise<Resolved> {
+    // some of its reads have no wait of their own (a count, a list of frames): on a page that holds its main thread the
+    // whole lookup is given up after its wait and the wait of a step (pageRead), and the page counts as not answering
+    const page = this.page;
+    return page ? pageRead(page, 'the target', () => this.resolveNow(target, intent, timeout, frame, o), timeout + DEFAULT_TIMEOUT) : this.resolveNow(target, intent, timeout, frame, o);
+  }
+  private async resolveNow(target: string, intent: Intent, timeout: number, frame: string | string[] | undefined, o: { within?: string; identity?: Identity }): Promise<Resolved> {
     const t = target.trim();
     const strict = this.strictNow ?? this.cfg?.strictLocators ?? false;
     const fr = (c?: string[]) => (c && c.length ? c : undefined);
@@ -2323,17 +2445,21 @@ export class Session {
     // every capture asks here first: what the headed indicator shows is gone before any image is taken, and is back
     // when the call has ended (index.ts indicate)
     // (a session that never drew one answers at once). Not confirmed: the image is not called free of it
-    const layer = (await this.indicator.clear(page)) ? 'absent' as const : 'unknown' as const;
+    // a page that holds its main thread can be neither asked nor captured: the capture is given up (PageNotAnswering)
+    // after the wait of a step, and never taken without its covers
+    const layer = (await pageRead(page, 'the page for a screenshot', () => this.indicator.clear(page))) ? 'absent' as const : 'unknown' as const;
     const own = layer === 'unknown' ? "FastQA's own indicator of visual targeting (a teal glow at the edges, a cursor, a small label) could not be confirmed gone before this capture and may be in the image: it is not part of the page" : '';
     const shown = (l: Locator) => l.evaluateAll((els) => els.filter((e) => e.getClientRects().length).length).catch(() => 0);
     const pw = page.locator('input[type=password]');
     // only the positions leave the page, never a value; when the page cannot be asked, every password field is covered
     // `every` (a visual frame): every password field, found at the moment of the capture and not by a place in a list
     // that was read before it, so one that appears or is filled in between is covered as well
-    const filled = o.every ? undefined : await pw.evaluateAll((els) => els.flatMap((e, i) => ((e as HTMLInputElement).value && e.getClientRects().length ? [i] : []))).catch(() => undefined);
     const custom = (this.cfg?.privacy.maskSelectors ?? []).map((s) => page.locator(s));
-    const customShown = (await Promise.all(custom.map(shown))).reduce((a, b) => a + b, 0);
-    const pwCount = filled ? filled.length : await shown(pw);
+    const { filled, customShown, pwCount } = await pageRead(page, 'the page for a screenshot', async () => {
+      const filled = o.every ? undefined : await pw.evaluateAll((els) => els.flatMap((e, i) => ((e as HTMLInputElement).value && e.getClientRects().length ? [i] : []))).catch(() => undefined);
+      const customShown = (await Promise.all(custom.map(shown))).reduce((a, b) => a + b, 0);
+      return { filled, customShown, pwCount: filled ? filled.length : await shown(pw) };
+    });
     const parts = [
       pwCount ? `${pwCount} ${filled ? 'filled ' : ''}password field${pwCount === 1 ? '' : 's'}` : '',
       customShown ? `${customShown} element${customShown === 1 ? '' : 's'} from privacy.maskSelectors` : '',
@@ -2547,6 +2673,27 @@ async function identitySelectorIn(sc: Page | FrameLocator, id: Identity, page: P
     return { record: `css=${css}`, code: `page.locator(${q(css)})` };
   }
   return plain;
+}
+
+/** Longest the making of a session's context and page waits for the driver, and for the context to close when it is given up. */
+const SETUP_MAX_MS = 30_000;
+const SETUP_CLOSE_MS = 2_000;
+/** The making of a session's context and page was given up: the browser went away under it, or did not answer. */
+class SetUpEnded extends Error {}
+/**
+ * `p`, the making of a session's context and page, ended when the browser goes away under it or does not answer in
+ * SETUP_MAX_MS. A browser that crashes, or whose process is ended, while a page is being made leaves that call of the
+ * driver unanswered for good: without this the open waits for ever, and every later call of its lane behind it.
+ */
+function whileBrowser<T>(b: Browser, p: Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const end = (settle: () => void) => { clearTimeout(timer); b.off('disconnected', gone); settle(); };
+    const gone = () => end(() => reject(new SetUpEnded('the browser closed while the page was being opened (it crashed, or its process was ended): open again')));
+    const timer = setTimeout(() => end(() => reject(new SetUpEnded(`the browser did not answer for ${SETUP_MAX_MS / 1000} s while the page was being opened: open again`))), SETUP_MAX_MS);
+    b.once('disconnected', gone);
+    p.then((v) => end(() => resolve(v)), (e) => end(() => reject(e)));
+    if (!b.isConnected()) gone();
+  });
 }
 
 /** Longest `close` waits for the browser process to exit. */

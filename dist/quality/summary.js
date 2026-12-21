@@ -1,5 +1,5 @@
 import { sevRank } from '../observation/types.js';
-import { byImportance, topTwo } from './engine.js';
+import { byImportance, retainedOf, topTwo } from './engine.js';
 import { explain } from './explain.js';
 import { partialSuccess } from './effects.js';
 import { shortPath } from '../util/paths.js';
@@ -64,18 +64,21 @@ export function cameAfter(f, action) {
 }
 /**
  * ", also after A-3 click "Archive"": the other actions the finding's occurrences came after than the one shown (at
- * most 3 named, then how many more). '' when every occurrence came after that one action, the common case.
+ * most 3 named, then how many more). '' when every occurrence came after that one action, the common case. When the
+ * bounded list dropped some, the count is a lower bound and says so ("and at least 5 more").
  */
 export function alsoAfter(obs, f, shown) {
     const ids = [...new Set([f.association, ...(f.actions ?? [])].map((a) => a.actionId).filter((id) => !!id && id !== shown.actionId))];
+    const cut = retainedOf(f).actionsCut;
     if (!ids.length)
         return '';
     const one = (id) => { const a = obs.actions.get(id); return a ? `${id} ${a.label}` : id; };
-    return `, also after ${ids.slice(0, 3).map(one).join(', ')}${ids.length > 3 ? ` and ${ids.length - 3} more` : ''}`;
+    return `, also after ${ids.slice(0, 3).map(one).join(', ')}${ids.length > 3 ? ` and ${cut ? 'at least ' : ''}${ids.length - 3} more` : cut ? ' and earlier actions not kept' : ''}`;
 }
 export function findingLine(obs, f, again = false) {
     const at = shownAction(f, again);
-    const where = `${f.late ? 'late · ' : ''}${obs.actions.describe(at)}${alsoAfter(obs, f, at)}`;
+    // late is said of the first occurrence: only next to its action, never next to the action of a later one
+    const where = `${f.late && at === f.association ? 'late · ' : ''}${obs.actions.describe(at)}${alsoAfter(obs, f, at)}`;
     const t = shortIn(f, f.title);
     const base = t.length > 160 ? t.slice(0, 159) + '…' : t;
     // a failed call the page sent again: said with what came back, since a page that got its data on a second try is

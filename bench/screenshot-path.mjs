@@ -3,7 +3,7 @@
 // phone session keeps its touch screen after any screenshot.
 import http from 'node:http';
 import path from 'node:path';
-import { readFileSync, readdirSync, existsSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, writeFileSync, mkdirSync, utimesSync } from 'node:fs';
 import { connect, suite } from './lib.mjs';
 
 const srv = http.createServer((req, res) => {
@@ -126,15 +126,31 @@ const isJpeg = (b) => !!b && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
   const failFile = /^screenshot saved: (.+)$/m.exec(bad)?.[1];
   mkdirSync(path.join(s.dir, 'artifacts'), { recursive: true });
   writeFileSync(path.join(s.dir, 'artifacts', 'notes.txt'), 'mine');
+  // one asked for every two minutes: an image kept within the last minute is still named by its result and stays
+  // (1.4.4), so each is made two minutes old before the next
+  const old = (f) => { if (!existsSync(f)) return; const t = new Date(Date.now() - 120_000); utimesSync(f, t, t); };
   const files = [];
-  for (let i = 0; i < 5; i++) files.push((await shot(s)).file);
+  for (let i = 0; i < 5; i++) { if (i) old(files[i - 1]); files.push((await shot(s)).file); }
   const left = readdirSync(path.join(s.dir, 'artifacts')).filter((n) => /\.jpg$/.test(n));
   check('max 3: three pictures are left, however many were asked for', left.length === 3, left.join(','));
   check('…the newest two screenshots asked for', !files.slice(0, 3).some(existsSync) && files.slice(3).every(existsSync), files.map((f) => `${path.basename(f)}:${existsSync(f)}`).join(' '));
   check('…and the failure screenshot is kept: it is not pushed out by screenshots asked for', !!failFile && existsSync(failFile), String(failFile));
   check('…and a file that is not a screenshot is never touched', existsSync(path.join(s.dir, 'artifacts', 'notes.txt')));
   // when only failures fill the bound, the oldest of them go, as before
+  old(files[4]);
   for (let i = 0; i < 4; i++) await s.call('act', { steps: [{ do: 'click', target: 'Nothing like this', timeout: 300 }] });
+  // 1.4.4: an image asked for a moment ago is not what makes room, also with the bound full of failure screenshots
+  const fresh = (await shot(s)).file;
+  const fresh2 = (await shot(s)).file;
+  check('an image asked for a moment ago stays when the next one is kept, with the bound full of failure screenshots', existsSync(fresh) && existsSync(fresh2) && readdirSync(path.join(s.dir, 'artifacts')).filter((n) => /\.jpg$/.test(n)).length === 3, `${existsSync(fresh)} ${existsSync(fresh2)}`);
+  // …and neither is the failure screenshot of a step that fails right then: its result names the file
+  const fresh3 = (await shot(s)).file;
+  const failed = await s.call('act', { steps: [{ do: 'click', target: 'Nothing like this', timeout: 300 }] });
+  const named = /^screenshot saved: (.+)$/m.exec(failed)?.[1];
+  check('a failure screenshot stays when the bound is full of images asked for a moment ago', !!named && existsSync(named) && readdirSync(path.join(s.dir, 'artifacts')).filter((n) => /\.jpg$/.test(n)).length === 3, `${named} ${named && existsSync(named)}`);
+  old(fresh3);
+  old(fresh); old(fresh2);
+  for (let i = 0; i < 2; i++) await s.call('act', { steps: [{ do: 'click', target: 'Nothing like this', timeout: 300 }] });
   check('failure screenshots alone are still bounded', readdirSync(path.join(s.dir, 'artifacts')).filter((n) => /^fail-.*\.jpg$/.test(n)).length === 3);
   await s.close();
 }

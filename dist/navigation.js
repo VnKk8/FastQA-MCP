@@ -7,6 +7,10 @@ const TRANSPORT = {
     ERR_NAME_RESOLUTION_FAILED: (u) => `the name ${u.hostname} did not resolve`,
     ERR_CONNECTION_REFUSED: (u) => `the connection to ${u.host} was refused`,
     ERR_CONNECTION_RESET: (u) => `the connection to ${u.host} was reset`,
+    // the same drop, as the browser names it when it had reused a connection that the server had already closed
+    ERR_SOCKET_NOT_CONNECTED: (u) => `the connection to ${u.host} was closed before an answer came`,
+    ERR_CONNECTION_CLOSED: (u) => `the connection to ${u.host} was closed before an answer came`,
+    ERR_CONNECTION_ABORTED: (u) => `the connection to ${u.host} was closed before an answer came`,
     ERR_CONNECTION_FAILED: (u) => `the connection to ${u.host} failed`,
     ERR_CONNECTION_TIMED_OUT: (u) => `the connection to ${u.host} timed out`,
     ERR_TIMED_OUT: (u) => `the connection to ${u.host} timed out`,

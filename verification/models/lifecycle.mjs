@@ -4,7 +4,8 @@
 //
 // It is a reference of the intended protocol, not a copy of visual-frame.ts: nothing here is imported from it. A
 // finite enumeration is not a proof, and a property of this model is not a property of the TypeScript; the Node tests
-// (bench/unit-verified-core.mjs, C07–C09) drive the production code for the cases this model makes sharp.
+// (bench/unit-verified-core.mjs, C07–C09; bench/unit-visual-cancel.mjs, R77–R80 and R86) drive the production code for
+// the cases this model makes sharp.
 //
 //   node verification/models/lifecycle.mjs            explore the correct model, print the counts
 //   node verification/models/lifecycle.mjs --self-test inject each violation and show the shortest trace that finds it
@@ -30,7 +31,8 @@ export const PROGRAMS = {
 };
 
 const page = () => ({ gen: 0, held: 'none', truth: 'none', quarantined: false, late: 'none' });
-const lane = (budget) => ({ open: true, cur: 0, pages: [page(), page()], frame: null, made: 0, consumed: 0, act: null, budget });
+// lane.orphan: a look under the pointer whose wait ended (a cancel, its deadline) and whose answer may still come
+const lane = (budget) => ({ open: true, cur: 0, pages: [page(), page()], frame: null, made: 0, consumed: 0, act: null, budget, orphan: false });
 export const initial = (budgets = RUNS['one-lane']) => ({ lanes: [lane(budgets[0]), lane(budgets[1])] });
 // page.held: the button the server believes may be down (what it keeps); page.truth: the button that may physically be
 // down (what the browser may have). Only the explorer reads truth; the protocol may only act on held.
@@ -45,7 +47,8 @@ export function events(s) {
   s.lanes.forEach((L, l) => {
     if (!L.open || L.budget === 0) return;
     const simple = ['capture', 'expire', 'navigate', 'switch', 'confirm', 'abort', 'request', 'ack', 'fail', 'timeout', 'cleanup',
-      'retry-ok', 'retry-fail', 'close', 'semantic', 'late-0', 'late-1'];
+      'retry-ok', 'retry-fail', 'close', 'semantic', 'late-0', 'late-1',
+      'look-begin', 'look-same', 'look-other', 'look-error', 'look-deadline', 'look-late'];
     for (const type of simple) out.push({ type, lane: l });
     for (const kind of Object.keys(PROGRAMS)) for (let ref = 0; ref < s.lanes.length; ref++) out.push({ type: 'validate', lane: l, kind, ref });
   });
@@ -64,12 +67,18 @@ export function step(s0, ev, bug) {
   };
   let result = null; // how the action ended, when it ended here: an output of the transition, not kept
   const A = L.act; const end = (r) => { result = r; L.act = null; };
-  const authorized = (ref) => {
+  // (1.4.4, N144-01) `wait`: a page kept only for a release that is still on its way may be validated: the release is
+  // waited for at the start of the input (sendInput), and the action becomes ready only once it is answered
+  const authorized = (ref, wait = false) => {
     const F = s.lanes[ref].frame;
     if (!F) return false;
     return (ref === ev.lane || bug === 'confirm-accepts-other-lane') && F.valid && (!F.used || bug === 'frame-reused')
-      && F.page === L.cur && (F.gen === P.gen || bug === 'confirm-ignores-generation') && !P.quarantined;
+      && F.page === L.cur && (F.gen === P.gen || bug === 'confirm-ignores-generation') && (!P.quarantined || (wait && P.late !== 'none'));
   };
+  // the press positions of a program: the first press, and the second press of a double click
+  const pressAt = (A) => A.pc === 1 || (A.kind === 'dblclick' && A.pc === 3);
+  // a look that did not answer "the same": nothing more is pressed; a button that may still be down is released first
+  const lookEnded = () => { A.looked = 'none'; if (L.pages[A.page].held !== 'none') A.cleanup = 'needed'; else end('input_may_have_run'); };
   switch (ev.type) {
     case 'capture':
       if (A || L.made >= BOUNDS.framesPerLane) return null;
@@ -80,36 +89,76 @@ export function step(s0, ev, bug) {
     case 'switch': if (A) return null; L.cur = 1 - L.cur; break;
     case 'validate': {
       if (A || !s.lanes[ev.ref].frame) return null;
-      if (!authorized(ev.ref)) { if (L.frame && ev.ref === ev.lane) L.frame.valid = false; end('refused'); break; }
+      if (!authorized(ev.ref, true)) { if (L.frame && ev.ref === ev.lane) L.frame.valid = false; end('refused'); break; }
       L.act = { kind: ev.kind, ref: ev.ref, frame: s.lanes[ev.ref].frame.n, page: L.cur, ready: false, cancel: false, sent: false,
-        pc: 0, emitted: -1, pending: null, cleanup: 'none' };
+        pc: 0, emitted: -1, pending: null, cleanup: 'none', looked: 'none', gen: -1, waiting: false, cancelInLook: false, skipCancel: false };
       break;
     }
     case 'confirm': {
       // the last look before the first event: every check again, and the frame is used up before anything leaves
       if (!A || A.ready) return null;
-      if (A.cancel) { end('cancelled_before_input'); break; }
+      // (1.4.4, N144-01) a release still on its way is waited for first; a cancel that comes meanwhile is seen after it
+      const Pw = L.pages[L.cur];
+      if (Pw.quarantined && Pw.late !== 'none') { if (A.waiting) return null; A.waiting = true; break; }
+      const reentryBug = bug === 'reentry-ignores-cancel' && A.waiting;
+      if (A.cancel && !reentryBug) { end('cancelled_before_input'); break; }
       if (!authorized(A.ref)) { end('refused'); break; }
       const F = s.lanes[A.ref].frame;
       if (bug !== 'frame-reused') F.used = true;
       if (A.ref === ev.lane) L.consumed |= 1 << F.n;
-      A.ready = true;
+      A.ready = true; A.gen = P.gen;
+      if (reentryBug && A.cancel) A.skipCancel = true; // the move then goes out with no look at the cancel
       break;
     }
-    case 'abort': if (!A || A.cancel) return null; A.cancel = true; break;
+    case 'abort': {
+      if (!A || A.cancel) return null;
+      A.cancel = true;
+      // (1.4.4, N144-01) a cancel while the look under the pointer is unanswered ends the wait for it at once: the
+      // pointer moved, nothing was pressed. The look's answer may still come (orphan), and is nobody's.
+      if (A.looked === 'pending') {
+        if (bug === 'press-after-cancel-during-look') { A.cancelInLook = true; break; }
+        L.orphan = true; lookEnded();
+      }
+      break;
+    }
+    // (1.4.4) the look under the pointer, after the move was answered and before each press (the first, and the second
+    // of a double click): a page can answer a pointer, and a click. It is asked (begin), is unanswered for a while
+    // (pending), and answers the same thing, another thing, or fails; or its deadline ends the wait. Anything but the
+    // same thing: nothing is pressed, and the action ends as input that may have run (the pointer did move).
+    case 'look-begin': {
+      if (!A || !A.ready || A.pending || A.cleanup !== 'none' || A.cancel || !pressAt(A) || A.looked !== 'none') return null;
+      A.looked = 'pending';
+      break;
+    }
+    case 'look-same': if (!A || A.looked !== 'pending') return null; A.looked = 'same'; break;
+    case 'look-other': case 'look-error': if (!A || A.looked !== 'pending') return null; lookEnded(); break;
+    case 'look-deadline': if (!A || A.looked !== 'pending') return null; L.orphan = true; lookEnded(); break;
+    case 'look-late': {
+      // the answer of a look whose wait ended arrives: it presses nothing and touches no frame
+      if (!L.orphan) return null;
+      L.orphan = false;
+      if (bug === 'late-look-presses') emit(L.cur, 'down', 'left', 'intent');
+      if (bug === 'late-look-ends-frame' && L.frame) L.frame.valid = false;
+      break;
+    }
     case 'request': {
       if (!A || !A.ready || A.pending || A.cleanup !== 'none') return null;
       const prog = PROGRAMS[A.kind]; const Pg = L.pages[A.page];
       const [op, button] = prog[A.pc];
-      const ignoreCancel = bug === 'dblclick-ignores-cancel' && A.kind === 'dblclick' && A.pc === 3;
-      if (A.cancel && !ignoreCancel) {
+      const ignoreCancel = (bug === 'dblclick-ignores-cancel' && A.kind === 'dblclick' && A.pc === 3)
+        || (bug === 'press-after-cancel-during-look' && A.cancelInLook) || A.skipCancel;
+      // (1.4.4, N144-01) the page navigated since the point was checked: no new input either
+      const stale = Pg.gen !== A.gen && bug !== 'press-ignores-generation';
+      if ((A.cancel && !ignoreCancel) || stale) {
         // cancellation acknowledged: nothing new is pressed or moved; a button that may be down is released (cleanup)
         if (Pg.held !== 'none') A.cleanup = 'needed';
-        else end(A.sent ? 'input_may_have_run' : 'cancelled_before_input');
+        else end(A.sent ? 'input_may_have_run' : A.cancel ? 'cancelled_before_input' : 'refused');
         break;
       }
-      emit(A.page, op, button, 'intent'); A.sent = true; A.emitted = A.pc;
-      if (op === 'down') { Pg.held = button; Pg.truth = button; }
+      // (1.4.4) the pointer rests at the point: nothing is pressed before the page was looked at once more under it
+      if (pressAt(A) && A.looked !== 'same' && bug !== 'press-without-look' && !(bug === 'second-press-without-look' && A.pc === 3)) return null;
+      emit(A.page, op, button, 'intent'); A.sent = true; A.emitted = A.pc; A.skipCancel = false;
+      if (op === 'down') { Pg.held = button; Pg.truth = button; A.looked = 'none'; }
       A.pending = { op, button, cleanup: false };
       break;
     }
@@ -159,6 +208,9 @@ export function step(s0, ev, bug) {
     case 'retry-ok': case 'retry-fail': {
       // releaseHeld: before further input on a quarantined page, one more release of the button that may be held
       if (A || !P.quarantined) return null;
+      // (1.4.4, T11) a release that is still on its way is waited for, also after the call returned to the host: the
+      // next call sends no other one. Only a release that failed is followed by one more.
+      if (P.late !== 'none' && bug !== 'release-resent-at-reentry') return null;
       const button = bug === 'cleanup-uses-left-button' ? 'left' : P.held;
       emit(L.cur, 'up', button, 'cleanup');
       if (ev.type === 'retry-ok') {
@@ -172,7 +224,8 @@ export function step(s0, ev, bug) {
       const Pg = L.pages[ev.type === 'late-0' ? 0 : 1];
       if (Pg.late === 'none') return null;
       if (Pg.truth === Pg.late) Pg.truth = 'none';
-      if (Pg.held === Pg.late && !(A && A.page === (ev.type === 'late-0' ? 0 : 1))) { Pg.held = 'none'; Pg.quarantined = false; }
+      // (an action that waits for this release at its start, and sent nothing yet, does not own the page's button)
+      if (Pg.held === Pg.late && !(A && A.ready && A.page === (ev.type === 'late-0' ? 0 : 1))) { Pg.held = 'none'; Pg.quarantined = false; }
       Pg.late = 'none';
       if (bug === 'late-completion-ends-frame' && L.frame) L.frame.valid = false;
       break;
@@ -209,7 +262,16 @@ export const BUGS = {
   'close-clears-other-lane': ['T7'],
   'late-completion-ends-frame': ['T8'],
   'second-release-while-first-on-its-way': ['T10'],
+  'release-resent-at-reentry': ['T11'],
+  'press-without-look': ['T12'],
   'failed-cleanup-forgets-button': ['S1', 'S2'],
+  // (1.4.4, N144-05) the look under the pointer as an asynchronous wait
+  'press-after-cancel-during-look': ['T3'],
+  'second-press-without-look': ['T12'],
+  'late-look-presses': ['T13'],
+  'late-look-ends-frame': ['T8'],
+  'press-ignores-generation': ['T14'],
+  'reentry-ignores-cancel': ['T3'],
 };
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -242,13 +304,17 @@ export function checkStep(pre, ev, post, out, result) {
     if (Pg.quarantined && !(e.op === 'up' && e.purpose === 'cleanup' && e.button === Pg.held)) return `T4 lane ${l} page ${e.page}: ${e.op} reached a quarantined page`;
     if (e.purpose === 'cleanup' && Pg.truth !== 'none' && e.button !== Pg.truth) return `T9 lane ${l} page ${e.page}: the ${Pg.truth} button was "cleaned up" by a ${e.button} release`;
     if (e.op === 'up' && e.purpose === 'cleanup' && A0?.upOut) return `T10 lane ${l} page ${e.page}: a second release was sent while the release of this press was still on its way`;
+    if (e.op === 'up' && e.purpose === 'cleanup' && !A0 && pre.lanes[l].pages[e.page].late !== 'none') return `T11 lane ${l} page ${e.page}: after the call had returned, the next one sent a second release while the first was still on its way`;
+    if (e.purpose === 'intent' && e.op === 'down' && A0 && (A0.pc === 1 || (A0.kind === 'dblclick' && A0.pc === 3)) && A0.looked !== 'same') return `T12 lane ${l}: a button went down at the point though the page was not seen to show the same thing under the pointer (looked: ${A0.looked})`;
+    if (e.purpose === 'intent' && !A0 && ev.type !== 'semantic') return `T13 lane ${l}: ${e.op} was sent by no action in progress (${ev.type}): an answer that came after its call went on`;
+    if (e.purpose === 'intent' && A0 && A0.ready && pre.lanes[l].pages[A0.page].gen !== A0.gen) return `T14 lane ${l}: ${e.op} sent to page ${A0.page} after it navigated away from the generation the point was checked on`;
     if (e.purpose === 'intent' && A0 && A0.emitted >= A0.pc) return `T6 lane ${l}: step ${A0.pc} (${e.op}) of the ${A0.kind} was sent again after it may have run`;
   }
   if (A0 && A0.sent && /^(refused|cancelled_before_input)$/.test(result ?? '')) {
     return `T5 lane ${l}: a ${A0.kind} that sent input was reported as "${result}" (nothing sent)`;
   }
   if (!same(pre.lanes[1 - l], post.lanes[1 - l])) return `T7 an event of lane ${l} changed lane ${1 - l}`;
-  if (/^late-/.test(ev.type) && !same(pre.lanes[l].frame, post.lanes[l].frame)) return `T8 a late answer on lane ${l} changed its current frame`;
+  if (/^(late-|look-late)/.test(ev.type) && !same(pre.lanes[l].frame, post.lanes[l].frame)) return `T8 a late answer on lane ${l} changed its current frame`;
   return '';
 }
 

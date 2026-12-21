@@ -61,7 +61,17 @@ lacks('a target no window shows is not said to be in one', out, 'is in window');
 out = await s.call('act', { steps: [{ do: 'window', target: '1' }, { do: 'fill', target: 'Name', value: 'Bea' }, { do: 'expect_value', target: 'Name', value: 'Bea' }] });
 has('the window step acts in the first window', out, 'PASSED 3/3', '✓ window "1" — window 1 /app is acted on now (2 open)', 'windows: 1 /app (acted on) · 2 /help');
 out = await s.call('act', { steps: [{ do: 'window', target: 'help' }, { do: 'click', target: 'Close help' }, { do: 'expect_value', target: 'Name', value: 'Bea' }] });
-has('a window that closes itself hands back to the one it came from', out, 'PASSED 3/3', '✓ window "help" — window 2 /help is acted on now (2 open)', '↳ the window closed: window 1 /app is acted on again');
+// The window closes inside its own click handler. Mostly the browser confirms the click first and the batch passes. When
+// the close comes first the click cannot be confirmed: the step then fails saying that the click may have reached the
+// window and is not sent again (never a plain "page closed"), window 1 is acted on, and the steps left run on a resume.
+if (/✗ click "Close help" — the window closed while the click was being sent: the click may have reached it \(a window that answers and closes does this\) and is not sent again/.test(out)) {
+  has('a window that closes itself before its click is confirmed: said as input that may have arrived, and window 1 is acted on', out, 'FAILED at step 2/3', '✓ window "help" — window 2 /help is acted on now (2 open)', 'url: ' + base + '/app');
+  const id = /act \{resume: "(B-\d+)"\}/.exec(out)?.[1];
+  out = await s.call('act', { resume: id });
+  has('…and the steps after it run on a resume, in the window it came from', out, '✓ expect_value "Name" "Bea"');
+} else {
+  has('a window that closes itself hands back to the one it came from', out, 'PASSED 3/3', '✓ window "help" — window 2 /help is acted on now (2 open)', '↳ the window closed: window 1 /app is acted on again');
+}
 lacks('…and one window is left: no windows line', out, 'windows:');
 
 // ---------------------------------------------------------------- a link with target=_blank

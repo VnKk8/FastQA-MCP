@@ -553,7 +553,7 @@ export class QualityEngine {
             const conf = d.confidence ?? confidenceOf(d.association);
             if (confRank[conf] < confRank[f.confidence])
                 f.confidence = conf;
-            noteAction(f, d.association);
+            noteAction(f, d.association, rec?.batchId ?? d.ev?.batchId ?? this.ctx.currentBatchId());
         }
         else {
             if (this.findings.length >= MAX_FINDINGS) {
@@ -578,7 +578,7 @@ export class QualityEngine {
                 late: batchId !== undefined && batchId !== this.ctx.currentBatchId() && this.ctx.isReported(batchId) ? true : undefined,
                 endpoint: rec ? { method: rec.method, route: rec.route, origin: rec.origin, status: rec.status, path: rec.path } : undefined,
             };
-            noteAction(f, d.association);
+            noteAction(f, d.association, batchId ?? this.ctx.currentBatchId());
             this.findings.push(f);
             this.byFp.set(fp, f);
             if (rec && rec.path !== rec.route) {
@@ -745,15 +745,48 @@ const confRank = { low: 0, medium: 1, high: 2 };
  * Keeps the action an occurrence came after in the finding's list of actions (Finding.actions): one entry per action,
  * moved to the end when it comes again, at most 8 (the oldest is dropped first; the first one stays in `association`).
  */
-function noteAction(f, a) {
+function noteAction(f, a, batchId) {
     const key = (x) => x.actionId ?? x.candidateActionIds?.join('/') ?? '';
     const list = (f.actions ??= []);
     const i = list.findIndex((x) => key(x) === key(a));
     if (i >= 0)
         list.splice(i, 1);
     list.push({ ...(a.actionId ? { actionId: a.actionId } : {}), ...(a.candidateActionIds?.length ? { candidateActionIds: a.candidateActionIds } : {}), confidence: a.confidence });
+    const r = retainedOf(f);
     if (list.length > 8)
-        list.splice(0, list.length - 8);
+        for (const x of list.splice(0, list.length - 8))
+            if (key(x) !== key(f.association))
+                r.actionsCut = true;
+    // the batches of its occurrences, kept the same way: the first one stays in `batchId`
+    if (batchId === undefined)
+        return;
+    const j = r.batches.indexOf(batchId);
+    if (j >= 0)
+        r.batches.splice(j, 1);
+    r.batches.push(batchId);
+    if (r.batches.length > 8)
+        for (const b of r.batches.splice(0, r.batches.length - 8))
+            if (b !== f.batchId)
+                r.batchesCut = true;
+    // which action met which batch in one occurrence: the two lists above cannot say it, each keeps its own latest
+    const ids = a.actionId ? [a.actionId] : a.candidateActionIds ?? [];
+    if (!ids.length)
+        return;
+    const k = r.pairs.findIndex((p) => p.batch === batchId && p.ids.join('/') === ids.join('/'));
+    if (k >= 0)
+        r.pairs.splice(k, 1);
+    r.pairs.push({ batch: batchId, ids });
+    if (r.pairs.length > 8) {
+        r.pairs.splice(0, r.pairs.length - 8);
+        r.pairsCut = true;
+    }
+}
+const retainedMap = new WeakMap();
+export function retainedOf(f) {
+    let r = retainedMap.get(f);
+    if (!r)
+        retainedMap.set(f, (r = { batches: [], actionsCut: false, batchesCut: false, pairs: [], pairsCut: false }));
+    return r;
 }
 const outcome = (r) => (r.status !== undefined ? `returned ${r.status}` : `failed (${(r.failure ?? 'failed').replace(/^net::/, '')})`);
 /** one finding per distinct endpoint or message: capped so a page that logs unique errors cannot grow the list forever */

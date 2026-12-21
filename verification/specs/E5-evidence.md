@@ -101,6 +101,52 @@ searched for counterexamples. A refinement made later says so, with the reason.
 - Negative controls: the asserted 401 / 422 is never itself a listed finding (`NET-4XX` absent from the listing); the
   suppressed finding is not listed as a candidate.
 
+## E5-5 Repeated findings: scope and retention (added for 1.4.4, fixture gate R70)
+
+Written before the 1.4.4 code was changed, from the reference ("Continuous QA": a repeat is listed again as `known
+finding seen again`; "Evidence views": the filters `finding`, `action`, `batch`, `status`, `path`, and the details line
+`first seen … in B-n`) and from E5-3 and E5-4 above. Not derived from the implementation.
+
+Terms:
+- **Occurrence**: one observation a rule judged (one failed request, one console line). A **repeated finding** is one
+  finding id with several occurrences (same rule, endpoint or message).
+- **First-seen fields**: the finding's `association` and `batchId` (structured content, bundle) and the details line
+  `association: …` / `first seen … in B-n`. The reference and the type documentation describe them as the first
+  occurrence's; they stay that, for clients that read only them.
+- **Retained sample**: what the session keeps of the occurrences of one finding. It is bounded; anything a view says
+  from it must not read as complete when it is not.
+
+Invariants:
+- **E5-5.1 Batch scope.** `evidence {view: "findings", batch: B}` lists a finding that has an occurrence in batch B,
+  not only the finding whose first occurrence was in B. Reason: the reference documents `batch` as a filter with no
+  first-seen qualifier (the first batch is named as such, `first seen … in`), and E5-3.1 already requires the action
+  filter to find a later occurrence; an action belongs to one batch, so the two filters must agree.
+- **E5-5.2 Action scope and the combination.** The action filter finds a finding for each action an occurrence came
+  after, while that action is retained (E5-3.1). `batch` and `action` together list a finding that has an occurrence
+  after that action in that batch; an action of another batch gives nothing.
+- **E5-5.3 Explicit retention.** When a finding came after more distinct actions than it keeps, no text implies the
+  list is complete: a count of "more" actions is a lower bound and says so. A filtered list (`batch` or `action`) that
+  may miss an occurrence because it was not retained says so, naming the finding, instead of a bare "No candidate
+  findings" or a list that reads as exhaustive.
+- **E5-5.4 One occurrence per line.** A result line that names an action for a repeated finding prints with it only
+  what was observed for that occurrence: a `late ·` mark, a confidence or a reason of the first occurrence is not
+  printed next to the action of a later one.
+- **E5-5.5 Expected and unexpected occurrences of one fingerprint.** (a) An unasserted occurrence after an asserted
+  (expected) one is a listed candidate in its result, at its severity, and its action is named. (b) An asserted
+  occurrence after an open one does not make the finding `known finding seen again` in that result, and a findings row
+  that lists it under the later action says that some occurrences were expected. (c) No severe candidate disappears
+  from a result or from `evidence` because another occurrence of the same fingerprint was expected.
+- **E5-5.6 Legacy fields unchanged.** After many repeats, `quality.findings[].association` and the details line
+  `first seen … in B-n` still name the first occurrence, and the occurrence count is the total (`×14`).
+- **E5-5.7 Mixed attribution.** An unattributed occurrence of a repeated finding is said as `no action (unattributed)`
+  when it is the one shown, and it never adds an action to the finding.
+
+Rulings (what this section treats as the documented contract, and what as a gap):
+- The first-seen fields are the intended contract (E5-5.6), not a gap. A candidate line that names the action of an
+  expected first occurrence first and the unexpected one after `also after` is first-seen presentation; every claim on
+  it is observed (E5-5.5 (a) asks only that the unexpected one is listed and named).
+- The batch filter that matched only the first batch is a gap (E5-5.1): nothing documents it as first-seen.
+
 ## Out of scope
 
 - Whether the explanation texts are good advice; only what they claim as fact.
@@ -133,3 +179,22 @@ Failing (each check is kept as written):
   (`src/evidence/query.ts:191`) and the action filter (`src/evidence/query.ts:187`) read only that association.
 - E5-3.3 (2): the events of a console finding are listed without their action (`eventLine`,
   `src/evidence/query.ts:115-127`, while the timeline tags them `[A-n inferred]`), and the action filter misses it.
+
+## E5-5 first run on 71d5a5d (merged 1.4.3, 2026-12-20): 20 of 31 checks pass, 11 fail
+
+The 75 checks of E5-1 to E5-4 pass on that build. Failing (each check is kept as written):
+- E5-5.1 (4), E5-5.2 (1): the batch filter compared only the first occurrence's `batchId`
+  (`src/evidence/query.ts:189`): `evidence {view: "findings", batch}` for the batch of a later occurrence answered
+  `No candidate findings`, also for an ambiguous occurrence and with old events evicted by the budget.
+- E5-5.3 (3): after 14 distinct actions the lines said `… and 5 more` (the bounded list of 8 holds 9 of 14 ids with the
+  first one), in the result, the findings list and the details.
+- E5-5.3 (2): an action or batch filter for one the finding no longer holds answered a bare `No candidate findings`.
+- E5-5.4 (1): `late · A-4 click "Fast" (inferred) … (again)`: `late` of the first occurrence printed next to the
+  action of a prompt repeat (`src/quality/summary.ts:117`).
+Not reproduced (kept as regression checks): E5-5.5 (a)-(c), E5-5.6, E5-5.7. The reason of the first occurrence that
+`shownAction` carries with the latest action is never printed (`describe` prints id, label and confidence).
+
+Fixed in 1.4.4 without a schema change: a finding keeps the batches of its latest occurrences like its actions (at
+most 8, internal, not serialized); the batch filter matches any of them; a count of other actions is `at least` when
+the list dropped some; a filtered list names a finding that may hold an occurrence it no longer keeps; `late` is
+printed only next to the first occurrence's action. 106 of 106 pass on the fixed build.

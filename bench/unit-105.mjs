@@ -63,3 +63,43 @@ test('FQA-21: a new file is never written over an existing one, also when two wr
   assert.match(readFileSync(f, 'utf8'), /^writer \d$/, 'the file is one writer\'s complete content');
   assert.deepEqual(readdirSync(dir), ['flow.json'], 'no temp file is left behind');
 });
+
+test('an image the agent asked for is still there after it was kept, also with the bound full of failure screenshots', async () => {
+  const { saveShot } = await import('../dist/dirs.js');
+  const { mkdtempSync, mkdirSync, writeFileSync, readdirSync, existsSync, utimesSync } = await import('node:fs');
+  const os = await import('node:os'); const path = await import('node:path');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'fq-shots-')); const art = path.join(dir, 'artifacts'); mkdirSync(art);
+  const before = process.env.FASTQA_DIR; process.env.FASTQA_DIR = dir;
+  try {
+    // five failure screenshots, the bound is five: the first of them is the oldest file
+    for (let i = 0; i < 5; i++) { const f = path.join(art, `fail-${1700000000000 + i}.jpg`); writeFileSync(f, 'x'); utimesSync(f, new Date(1700000000000 + i * 1000), new Date(1700000000000 + i * 1000)); }
+    const kept = await saveShot(Buffer.from('image'), undefined, 5);
+    assert.ok(kept, 'a path is returned');
+    assert.ok(existsSync(kept), 'the file of the path that the result names exists');
+    const names = readdirSync(art).sort();
+    assert.equal(names.length, 5, 'the bound holds');
+    assert.ok(!names.includes('fail-1700000000000.jpg'), 'the oldest failure screenshot made room');
+    // another lane keeps an image a moment later: the first one, whose result is still being read, is not what makes room
+    const second = await saveShot(Buffer.from('image'), 'b', 5);
+    assert.ok(second && existsSync(second), 'the second one is there');
+    assert.ok(existsSync(kept), 'the image kept a moment ago is still there');
+    assert.equal(readdirSync(art).length, 5, 'the bound holds');
+    // once they are older than a minute, images the agent asked for go before failure screenshots, as documented
+    for (const f of [kept, second]) utimesSync(f, new Date(Date.now() - 120_000), new Date(Date.now() - 120_000));
+    const third = await saveShot(Buffer.from('image'), undefined, 5);
+    assert.ok(third && existsSync(third), 'the third one is there');
+    assert.ok(!existsSync(kept) && existsSync(second), 'the oldest asked-for image went first');
+    assert.equal(readdirSync(art).filter((n) => n.startsWith('fail-')).length, 3);
+  } finally { if (before === undefined) delete process.env.FASTQA_DIR; else process.env.FASTQA_DIR = before; }
+});
+
+test('a connection that was closed before any answer is a failure of transport, whatever code the browser gives it', async () => {
+  const { transportCode } = await import('../dist/navigation.js');
+  // the browser reports a server that dropped the connection as "reset" most of the time, and by one of these when it
+  // had reused a connection the server had already closed
+  for (const code of ['ERR_CONNECTION_RESET', 'ERR_SOCKET_NOT_CONNECTED', 'ERR_CONNECTION_CLOSED', 'ERR_CONNECTION_ABORTED'])
+    assert.equal(transportCode(`net::${code} at http://127.0.0.1:1/`), code, code);
+  // an answer that came, however wrong, says something about the site: not transport
+  assert.equal(transportCode('net::ERR_ABORTED at http://127.0.0.1:1/'), undefined);
+  assert.equal(transportCode('net::ERR_CERT_AUTHORITY_INVALID at https://127.0.0.1:1/'), undefined);
+});

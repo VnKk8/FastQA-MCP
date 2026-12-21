@@ -1,10 +1,10 @@
-import { auditA11y } from './a11y.js';
-import { Session, DEFAULT_TIMEOUT, sleep, AmbiguousTargetError, TargetResolutionError, invalidSelector, seqOf, warnLegacyTls, offPageInPage, browserKind, type Step, type RecordedStep, type Identity } from './session.js';
+import { auditA11y, type A11yIssue } from './a11y.js';
+import { Session, DEFAULT_TIMEOUT, sleep, noteNotAnswering, unansweredRead, pageRead, PageNotAnswering, AmbiguousTargetError, TargetResolutionError, invalidSelector, seqOf, warnLegacyTls, offPageInPage, browserKind, type Step, type RecordedStep, type Identity } from './session.js';
 import { redactor as sharedRedactor, type Redactor } from './privacy/redact.js';
 import { dismissCookies, describeOutcome, COOKIE_CHOICES, COOKIE_WAIT_MS, COOKIE_RECHECK_MS, type CookieChoice } from './cookies.js';
 import { prepareUpload, accepts, sendAsBytes, asBytes } from './upload.js';
 import { judgeBackend, judgeUi, permissionText, operationOf, type PermissionCheck } from './permissions.js';
-import type { FileChooser, Locator, Page } from 'playwright';
+import type { FileChooser, Frame, Locator, Page } from 'playwright';
 import { looksLikeSelector } from './util/selector.js';
 import { swipeGesture, swipeLine, movedBefore, movedAfter, movedLine, coastLine, wheelAsked, wheelLine } from './gesture.js';
 import { pointerAct } from './moving.js';
@@ -85,8 +85,9 @@ async function poll(signal: AbortSignal | undefined, check: () => Promise<boolea
   const end = Date.now() + timeout;
   do {
     if (signal?.aborted) throw new CancelledError();
-    // a target that can never be looked up (an invalid selector) is final: waiting would only end in a false answer
-    try { if (await check()) return true; } catch (e) { if (e instanceof AmbiguousTargetError || (e instanceof TargetResolutionError && !e.retry)) throw e; /* otherwise retry */ }
+    // a target that can never be looked up (an invalid selector) is final: waiting would only end in a false answer.
+    // So is a page that did not answer: no answer is not the answer that was checked for
+    try { if (await check()) return true; } catch (e) { if (e instanceof AmbiguousTargetError || (e instanceof TargetResolutionError && !e.retry) || e instanceof PageNotAnswering) throw e; /* otherwise retry */ }
     await sleep(interval);
   } while (Date.now() < end);
   return false;
@@ -436,7 +437,9 @@ async function botCheckWait(page: Page, max: number, signal?: AbortSignal): Prom
   const t0 = Date.now();
   let first = '';
   for (;;) {
-    const title = await page.title().then((t) => t.trim(), () => undefined); // undefined: the page is being replaced
+    // undefined: the page is being replaced, or does not answer (bounded by the wait of a step: pageRead)
+    const title = await pageRead(page, 'the title of the page', () => page.title()).then((t) => t.trim(), () => undefined);
+    if (title === undefined && unansweredRead(page)) return '';
     if (title !== undefined && !BOT_TITLE.test(title)) {
       if (!first) return '';
       await page.waitForLoadState('domcontentloaded', { timeout: 5000 }).catch(() => {});
@@ -471,6 +474,10 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
   let listed: StepResult['listed'];
   let read: StepResult['read'];
   let target: Locator | undefined; // the element the step acted on, to explain a failure
+  // the input step whose input has started to leave for the page (set just before the call that sends it): a timeout or
+  // a closed window after that says the input may have reached the page (sentLine), unless the driver's log shows it was
+  // refused before anything left. Unset: nothing was sent yet, by FastQA's own reading
+  let sending: string | undefined;
   let visual: StepResult['visual'];
   // the container limit and the recorded identity go with every target lookup, and back into the recording
   const opt = { within: s.within, identity: s.id };
@@ -533,6 +540,11 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
     // a page whose mouse button may still be held (an input by a point that could not be ended) gets no input before
     // the button is released: costs nothing where that never happened
     if (!/^(expect_|read$)/.test(s.do)) await releaseHeld(page);
+    // nor any before the page answered the raw input of an earlier step that it has not answered yet (unanswered)
+    if (INPUT_STEPS.test(s.do)) await unansweredBefore(page, timeout, session.signal);
+    // and no read of a page that has not answered an earlier read or input: it would wait as long, and its answer could
+    // not be told from the earlier one's
+    else if (PAGE_READ_STEPS.test(s.do) || (s.do === 'wait' && s.target)) await unansweredBefore(page, timeout, session.signal, true);
     if (s.point !== undefined || s.to !== undefined || s.do === 'drag') {
       // Aimed by a point of a visual frame (visual-frame.ts). Never recorded: a replay has no image and no one to look
       // at it. Every check runs here, at the moment of the input and inside the action the batch began, so what the
@@ -710,10 +722,11 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
         }
         const was = !!before?.selected;
         submitted = before?.form;
+        sending = s.do;
         const held = s.do === 'check' || s.do === 'uncheck' ? await checkHeld(r.loc, s.do, timeout, session.signal) : undefined;
         const replaced = !!held && 'replaced' in held;
         if (replaced) facts.push('the page took the control out after the click (drawn again or removed): its state was not read back');
-        const { moving, over } = held ? held : await pointerAct(r.loc, s.do, timeout).catch((e) => { throw closedWhileSent(e, s.do) ?? timedOutWhileSent(e, s.do) ?? e; });
+        const { moving, over } = held ? held : await pointerAct(r.loc, s.do, timeout);
         // its own control, label or an element around it lay over it: the act went to that element, as a person's does
         if (over) {
           facts.push(over.how === 'control' ? `${ACTED[s.do]} the ${over.what} that lies over its label`
@@ -751,8 +764,16 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
         target = r.loc;
         // what the swipe may move is read in the page just before the finger goes down, and again once the step settled
         let st: any;
-        const ready = async () => { st = await r.loc.evaluateHandle(movedBefore).catch(() => undefined); };
-        const g = await swipeGesture(page, r.loc, s.value ?? '', ready).catch((e) => { st?.dispose().catch(() => {}); throw e; });
+        // just before the finger goes down: what lies at that point. Another element on top there would get the whole
+        // swipe (as a covered click does), so the step fails before any input, as a covered click is refused
+        const ready = async (p: { x: number; y: number }) => {
+          const cover = await r.loc.evaluate(coverAtInPage, p, { timeout: 500 }).catch(() => undefined);
+          if (cover) throw new Error(`${q(s.target ?? '')} is covered by ${cover} where the swipe starts (${p.x}, ${p.y}): nothing was sent`);
+          st = await r.loc.evaluateHandle(movedBefore).catch(() => undefined);
+          sending = 'swipe';
+        };
+        // the mouse and touch have no wait of their own: each input of the swipe is bounded by the step's wait (rawInTime)
+        const g = await swipeGesture(page, r.loc, s.value ?? '', ready, rawInTime(page, 'swipe', timeout, session.signal)).catch((e) => { st?.dispose().catch(() => {}); throw e; });
         facts.push(swipeLine(g));
         after = async (want) => {
           if (!st) return want ? 'what the swipe moved was not checked: the page could not be read before it' : undefined;
@@ -808,9 +829,19 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
           st = await h?.evaluateHandle(movedBefore as any).catch(() => undefined);
           h?.dispose().catch(() => {});
         }
+        sending = 'scroll';
         try {
-          await page.mouse.move(x, y);
-          await page.mouse.wheel(dx, dy);
+          // the mouse has no wait of its own: a page that holds its main thread is waited for within the step's wait,
+          // and a wheel is never turned after a move that page did not answer (rawInTime)
+          const raw = rawInTime(page, 'scroll', timeout, session.signal);
+          await raw(page.mouse.move(x, y));
+          // a target: what lies at that point now that the pointer is there (also an element the hover just showed).
+          // Another element on top would take the wheel and scroll itself, and the step would pass on the target's
+          // behalf, so it fails before the wheel turns. One evaluation; a page shown zoomed or a frame is not asked
+          // (coverAtInPage), and a child of the target or an element around it is the target
+          const cover = r ? await r.loc.evaluate(coverAtInPage, { x, y }, { timeout: 500 }).catch(() => undefined) : undefined;
+          if (cover) throw new Error(`${q(s.target ?? '')} is covered by ${cover} where the wheel turns (${Math.round(x)}, ${Math.round(y)}): the pointer was moved there and the wheel was not turned`);
+          await raw(page.mouse.wheel(dx, dy));
         } catch (e) { st?.dispose().catch(() => {}); throw e; }
         after = async (want) => {
           if (!st) return want ? 'what the wheel moved was not checked: the page could not be read before it' : undefined;
@@ -841,7 +872,24 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
           if (!at?.field) throw new Error(`"type" without a target types into the field that has focus, and ${at ? `none has it now (the focus is on ${at.what})` : 'no element has focus now'}: click the field first, or name it as the target`);
           const used = boundVars.get(s);
           if (used?.length && at.password) for (const [k, v] of used) session.redactor.addSecret(v, k);
-          await page.keyboard.type(value, { delay: 10 });
+          sending = 'type';
+          // the keyboard has no wait of its own: the keys are sent one by one, each bounded by the step's wait (rawInTime),
+          // so a page whose handler takes a while for each key still gets them all. A cancel of the call is looked at
+          // before each key, and no key is sent after one that the page did not answer in time
+          const keys = [...value];
+          const inTime = rawInTime(page, 'type', timeout, session.signal);
+          for (let i = 0; i < keys.length; i++) {
+            if (session.signal?.aborted) {
+              if (!i) throw new CancelledError();
+              throw new SentError(typedWords(i, keys.length, false, 'the call was cancelled while the typing was being sent'));
+            }
+            try { await inTime(page.keyboard.type(keys[i], { delay: 10 })); }
+            catch (e) {
+              const t = e instanceof SentError ? 'the call was cancelled while the typing was being sent' : /^Timeout \d+ms exceeded/.exec(String((e as Error)?.message))?.[0];
+              if (t) throw new SentError(typedWords(i, keys.length, true, e instanceof SentError ? t : `${t} while the typing was being sent`));
+              throw e;
+            }
+          }
           note = `into ${at.what}, which has focus`;
           recorded.code = `await page.keyboard.type(${V(value)});`;
           break;
@@ -858,6 +906,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
         // the element a fill went to instead of the target: the one field inside a wrapper (see below)
         let inner: { loc: Locator; code: string } | undefined;
         if (s.do === 'fill') {
+          sending = 'fill';
           try { await r.loc.fill(value, { timeout }); }
           catch (e: any) {
             const msg = String(e?.message);
@@ -890,7 +939,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
             if (o.track && held) entered = tracked(inner?.loc ?? r.loc, { kind: 'text', v: held.v });
           }
         }
-        if (s.do === 'type') { await r.loc.click({ timeout }); await r.loc.pressSequentially(value, { delay: 10 }); }
+        if (s.do === 'type') { sending = 'type'; await r.loc.click({ timeout }); await r.loc.pressSequentially(value, { delay: 10 }); }
         let picked: string | undefined; // the option chosen, as the export names it (see below)
         if (s.do === 'select') {
           // The option is looked up in the list first: by label, by value, or by a /pattern/ that one label matches. A
@@ -935,6 +984,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
             // over, and then nothing is chosen and the page gets no change event.
             const twin = opts!.list.some((o) => o !== pick && o.value === pick!.value && o.raw === pick!.raw);
             let got: string[];
+            sending = 'select';
             try { got = await r.loc.selectOption({ value: pick.value, label: pick.raw, ...(twin ? { index: pick.i } : {}) }, { timeout }); }
             catch (e: any) {
               if (!/did not find some options/.test(String(e?.message))) throw e;
@@ -949,7 +999,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
             const list = opts!.list;
             if (isRe(value) || (value !== pick.raw && value !== pick.value)) picked = list.filter((o) => o.raw === pick!.raw).length === 1 ? `{ label: ${q(pick.raw)} }` : `{ index: ${pick.i} }`;
             if (near) { facts.push(`chose ${q(cut(pick.label))} (${near === 'cut' ? 'the one option shortened to that name' : 'the one option that differs only by upper and lower case'})`); exact = pick.label; }
-          } else await r.loc.selectOption(value, { timeout });
+          } else { sending = 'select'; await r.loc.selectOption(value, { timeout }); }
         }
         if (reach) facts.push(reachLine(reach, s.do === 'select' ? 'The option was chosen' : 'The value was set'));
         // typed keys and a chosen option: what the control holds now, read once and only for a batch that goes on
@@ -965,10 +1015,18 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
         const key = need(s, 'value');
         if (s.target) {
           const r = await resolve(s.target, 'fill', timeout, s.frame, opt);
+          // a disabled form control (itself, by its fieldset, or in an inert part of the page) cannot take the focus: the
+          // key would go to the page instead, and the step would pass. Any other target is pressed on as before
+          const off = await r.loc.evaluate(offControlInPage, undefined, { timeout: 300 }).catch(() => '');
+          if (off) throw new Error(`${q(s.target)} is ${off === 'inert' ? 'inside an inert part of the page' : 'a disabled control'}, which takes no keys: the key was not sent`);
+          sending = 'press';
           await r.loc.press(key, { timeout });
           recorded = { ...s, target: r.record, frame: r.frame, ...keep(r), code: `await ${r.code}.press(${q(key)});` };
         } else {
-          await page.keyboard.press(key);
+          sending = 'press';
+          // the keyboard has no wait of its own: bounded by the step's wait (rawInTime). A call cancelled by now sends no key
+          if (session.signal?.aborted) throw new CancelledError();
+          await rawInTime(page, 'press', timeout, session.signal)(page.keyboard.press(key));
           recorded.code = `await page.keyboard.press(${q(key)});`;
         }
         break;
@@ -1025,7 +1083,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
         if (!COOKIE_CHOICES.includes(choice)) throw new Error(`"cookies" needs value "accept" or "reject", got ${q(s.value)}`);
         recorded = { do: 'cookies', value: choice, code: `await fq.cookies(${q(choice)});` };
         // a bot check page is not the site: it has no banner of the site's, and "none found" would read as the site's answer
-        if (BOT_TITLE.test((await page.title().catch(() => '')).trim())) { note = 'not looked for: the page is a bot check page, not the site'; break; }
+        if (BOT_TITLE.test((await pageRead(page, 'the title of the page', () => page.title()).catch(() => '')).trim())) { note = 'not looked for: the page is a bot check page, not the site'; break; }
         let origin = ''; try { origin = new URL(page.url()).origin; } catch { /* about:blank */ }
         // A site gets the full wait for its banner once per browser context. Later pages of it get a short one: the answer is
         // usually remembered, but a page can still show its banner a moment after loading.
@@ -1048,6 +1106,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
           const disabled = () => r.loc.evaluate((el: any) => !!(el.control ?? el).disabled);
           if (!(await poll(session.signal, async () => !(await disabled()), timeout))) throw new Error('the file input is disabled');
           accept = await r.loc.evaluate((el: any) => (el.control ?? el).accept || '').catch(() => '');
+          sending = 'upload';
           await r.loc.setInputFiles(payload, { timeout });
         } else {
           // a styled button or drop zone: its click opens the file picker, which gets the files. The wait for the picker
@@ -1057,6 +1116,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
           page.on('filechooser', onChooser);
           session.uploading = true; // this picker is the step's own, not news for the facts
           try {
+            sending = 'upload';
             await r.loc.click({ timeout });
             if (!fc) await new Promise<void>((res) => { wake = res; setTimeout(res, CHOOSER_WAIT_MS); });
           } finally { page.off('filechooser', onChooser); session.uploading = false; }
@@ -1478,7 +1538,7 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
         // value: lowest impact that fails the step: critical | serious (default) | moderate | minor
         const levels = ['critical', 'serious', 'moderate', 'minor'];
         const lim = levels.indexOf((s.value || 'serious').toLowerCase());
-        const issues = (await auditA11y(page, () => 'iframe')).filter((i) => levels.indexOf(i.impact) <= (lim < 0 ? 1 : lim));
+        const issues = (await boundedAudit(session, page, () => 'iframe')).filter((i) => levels.indexOf(i.impact) <= (lim < 0 ? 1 : lim));
         if (issues.length) throw new Error(`${issues.length} accessibility rule(s) violated: ` + issues.slice(0, 4).map((i) => `[${i.impact}] ${i.id} ×${i.count}`).join(', ') + ' — call audit for details');
         recorded.code = `await fq.expectAccessible(${q((s.value || 'serious').toLowerCase())});`;
         break;
@@ -1497,8 +1557,16 @@ export async function runStep(session: Session, s: Step, tmpl?: Step, o: { repla
       return { ok: false, ms: Date.now() - t0, line: `✗ ${label} — ${e.sent ? 'input may have run' : 'refused before input'} (${e.code}): ${e.message}${e.sent || e.message.includes('nothing was sent') ? '' : '; nothing was sent'}`, facts, visual: v };
     }
     const full = String(e?.message || e);
-    const msg = pwFirstLine(full);
-    return { ok: false, ms: Date.now() - t0, line: `✗ ${label}${tookPart(took)}${taken}${whole} — ${msg}`, facts: [...facts, ...await explain(full, s, target)] };
+    // an input that may have left before the step failed: said so, once, and never sent again (sentLine)
+    const sent = e instanceof SentError ? e.message : sending ? sentLine(full, sending, page.isClosed()) : undefined;
+    const msg = sent ?? pwFirstLine(full);
+    // a step whose wait ran out: whether the page still answers at all is asked once (a script that holds its main thread
+    // answers nothing), for a second. One that does not answer by then is kept as unanswered (session.ts pageRead): a
+    // later read waits for it, and goes on once the page answered, until the page has not answered for the step's wait
+    // since it was asked; only then it counts as not answering, and no later step or read waits on it again. Only on this
+    // failure: a round trip of a millisecond to a page that answers
+    if (/^Timeout \d+ms exceeded/.test(pwFirstLine(full)) && !page.isClosed()) await pageRead(page, 'the page', () => page.evaluate(() => 1), 1000, timeout).catch(() => {});
+    return { ok: false, ms: Date.now() - t0, line: `✗ ${label}${tookPart(took)}${taken}${whole} — ${msg}`, facts: [...facts, ...await explain(sent ?? full, s, target)] };
   }
 }
 
@@ -1557,6 +1625,194 @@ async function explain(full: string, s: Step, target?: Locator): Promise<string[
   return [];
 }
 
+/** The words of an input kind in the sentence that says it may have reached the page. */
+const SENT_WORD: Record<string, string> = {
+  click: 'click', dblclick: 'double click', rightclick: 'right-click', hover: 'hover', check: 'tick', uncheck: 'untick',
+  fill: 'fill', type: 'typing', press: 'key press', select: 'selection', upload: 'upload', swipe: 'swipe', scroll: 'scroll',
+};
+const CLOSED_RE = /Target page, context or browser has been closed|Target closed|Browser has been closed/;
+/** An input step's failure already said as one that may have reached the page (not read again by the step's catch). */
+class SentError extends Error {}
+
+/**
+ * Positive evidence in the driver's log that the input never left: the last attempt it started was refused before any
+ * event (not visible, not enabled, not stable, not editable, covered, outside the screen, not attached), or that attempt
+ * is a retry still in its pause after a refusal, or the element was never found. A pointer act (click, double click,
+ * hover, tick) logs "performing <act> action" just before its events leave, after every check: its last attempt without
+ * that line sent nothing. Other missing log lines are never read as evidence: a fill that was delivered ends its log in
+ * "waiting for element to be visible, enabled and editable", a key press in "elementHandle.press(...)", an upload in
+ * "locator resolved to ...".
+ */
+function refusedBeforeInput(full: string): boolean {
+  // eslint-disable-next-line no-control-regex
+  const lines = full.split('\n').map((l) => l.replace(/\u001b\[[0-9;]*m/g, '').trim()).filter(Boolean);
+  const REFUSED = /element is not (visible|enabled|stable|editable|attached)|intercepts pointer events|outside of the viewport|element was detached|not attached to the DOM/;
+  let i = -1;
+  for (let k = lines.length - 1; k >= 0 && i < 0; k--) if (/^- (attempting|retrying) .*action$/.test(lines[k])) i = k;
+  if (i >= 0) {
+    const rest = lines.slice(i + 1);
+    if (rest.some((l) => REFUSED.test(l))) return true;
+    if (/ (click|dblclick|hover|tap) action$/.test(lines[i])) return !rest.some((l) => /^- performing /.test(l));
+    return /^- retrying /.test(lines[i]) && rest.every((l) => /^- waiting \d+ms$/.test(l));
+  }
+  // a log without attempts is FastQA's own, of a control that keeps moving (moving.ts): its last line is why the act
+  // was not counted (covered, disabled, hidden, never still), found by the control's own guard before a handler ran
+  const log = lines.filter((l) => l.startsWith('- '));
+  if (log.length && REFUSED.test(log[log.length - 1])) return true;
+  // the element was never found: the log says only that it was waited for. A log with any other line (an element found,
+  // an act started, in words this reading does not know) is no evidence that nothing left, whatever line it lacks
+  return log.length > 0 && log.every((l) => /^- waiting for /.test(l)) && !lines.some((l) => /locator resolved to|elementHandle\./.test(l));
+}
+
+/**
+ * The accessibility audit (a11y.ts) of a page, each of its reads bounded as every read of the page is (session.ts
+ * pageRead), and ended by a cancel of the call: a page that does not answer ends it with PageNotAnswering, and a
+ * cancelled call with CancelledError. Its reads that were given up are not taken back (the page still runs them).
+ */
+export function boundedAudit(session: Session, page: Page, frameLabel: (f: Frame) => string): Promise<A11yIssue[]> {
+  const signal = session.signal;
+  const cancellable = <T>(p: Promise<T>): Promise<T> => {
+    if (!signal) return p;
+    let onAbort: (() => void) | undefined;
+    return Promise.race([p, new Promise<never>((_, no) => {
+      onAbort = () => no(new CancelledError());
+      if (signal.aborted) onAbort(); else signal.addEventListener('abort', onAbort, { once: true });
+    })]).finally(() => signal.removeEventListener('abort', onAbort!));
+  };
+  return auditA11y(page, frameLabel, {
+    read: (what, run, ms) => (signal?.aborted ? Promise.reject(new CancelledError()) : pageRead(page, what, () => cancellable(run()), ms)),
+    held: (e) => e instanceof PageNotAnswering || e instanceof CancelledError,
+  });
+}
+
+/**
+ * A typing step without a target that ended part way: `done` keys of `n` were answered by the page. `during`: the next
+ * key had left and was not answered (it may have reached the page); otherwise the call was cancelled between two keys.
+ */
+function typedWords(done: number, n: number, during: boolean, head: string): string {
+  const rest = n - done - (during ? 1 : 0);
+  const left = rest ? `, and the ${rest === 1 ? 'one key' : `${rest} keys`} after it ${rest === 1 ? 'was' : 'were'} never typed` : '';
+  return during
+    ? `${head}: ${done} of ${n} keys were typed, key ${done + 1} may have reached the page and is not sent again${left}; check what it did before anything is repeated`
+    : `${head}: ${done} of ${n} keys were typed and may have reached the page, the other ${n - done} were never typed; check what it did before anything is repeated`;
+}
+
+/** The line of a step whose input may have reached the page: how it failed (its time ran out, the call was cancelled, or the window closed). */
+function sentWords(kind: string, how: { timeout?: string; closed?: boolean; cancelled?: boolean }): string {
+  const w = SENT_WORD[kind] ?? kind;
+  const click = kind === 'click' || kind === 'dblclick' || kind === 'rightclick';
+  const head = how.timeout ? `${how.timeout} while the ${w} was being sent` : how.cancelled ? `the call was cancelled while the ${w} was being sent` : `the window closed while the ${w} was being sent`;
+  const where = how.timeout || how.cancelled ? 'the page' : 'it';
+  const why = !click ? '' : how.timeout ? ' (a handler that holds the page does this)' : ' (a window that answers and closes does this)';
+  const may = kind === 'hover' ? 'the pointer may have moved onto it; the hover is not sent again' : `the ${w} may have reached ${where}${why} and is not sent again`;
+  return `${head}: ${may}; check what it did before anything is repeated`;
+}
+
+/**
+ * Raw input of an earlier step that its page has not answered yet: a key press, typing, a wheel turn or a swipe whose
+ * step ended (its time ran out, or the call was cancelled) while the page held its main thread. Such input is not taken
+ * back: the page gets it once it answers again. Until then no further input goes to that page, as the two would reach it
+ * together and what the later step observed would be the earlier one's work. Once the page has answered it, the page
+ * is acted on as before. It is kept with the reads of the page that it did not answer (session.ts noteNotAnswering), so
+ * that nothing else waits on that page meanwhile either.
+ */
+function leftUnanswered(page: Page, kind: string, p: Promise<unknown>, ms: number): void {
+  noteNotAnswering(page, `the ${SENT_WORD[kind] ?? kind} of an earlier step`, ms, p, true);
+}
+/** The steps that send input to the page by name: the ones an unanswered earlier input keeps from the page. */
+const INPUT_STEPS = /^(click|dblclick|rightclick|hover|check|uncheck|fill|type|select|press|swipe|scroll|drag|upload)$/;
+/** The steps that read the page itself (a check of its address, its requests or its errors needs no answer of it). */
+const PAGE_READ_STEPS = /^(expect_(?!url$|request$|no_errors$|permission$)|read$)/;
+/**
+ * Before an input step on a page that has not answered an earlier step's input, or a read of it: that is waited for,
+ * within this step's wait (a page that was held only for a moment answers it meanwhile). Answered, the step goes on;
+ * still unanswered, the step fails before it sends anything. `check`: a step that reads the page, which then fails as
+ * not checked. Waited for once: a later step while the same thing is unanswered fails at once, so that a batch of many
+ * steps on a page that does not answer ends within one wait. Costs one lookup where nothing of the kind happened.
+ */
+async function unansweredBefore(page: Page, timeout: number, signal?: AbortSignal, check = false): Promise<void> {
+  const rec = unansweredRead(page, true);
+  if (!rec) return;
+  const not = check ? 'it was not checked' : 'nothing was sent';
+  const why = () => rec.input
+    ? `the page has not yet answered ${rec.what}: ${not}${check ? '' : ', as the two would reach it together'}. The page gets that input once it answers; a wait step gives it time, and open {fresh: true} starts over`
+    : `the page or a frame in it has not answered for ${Date.now() - rec.since}ms (a script holds it, or it is busy): ${not}. A wait step gives it time, and open {fresh: true} starts over`;
+  if (rec.waited) throw new Error(why());
+  let timer: ReturnType<typeof setTimeout> | undefined; let onAbort: (() => void) | undefined;
+  const end = await Promise.race([
+    rec.p.then(() => 'answered', () => 'answered'),
+    new Promise<string>((r) => { timer = setTimeout(() => r('held'), timeout); }),
+    new Promise<string>((r) => { onAbort = () => r('cancelled'); signal?.addEventListener('abort', onAbort, { once: true }); }),
+  ]).finally(() => { clearTimeout(timer); if (onAbort) signal?.removeEventListener('abort', onAbort); });
+  if (end === 'cancelled') throw new CancelledError();
+  if (end === 'held' && unansweredRead(page, true) === rec) { rec.waited = true; throw new Error(why()); }
+}
+/**
+ * A wait for raw input that has no wait of its own (the keyboard, the mouse and touch with no element to wait for),
+ * bounded by the step's wait and by a cancel of the call. A page that holds its main thread answers such input only
+ * when it is free again, and the input cannot be taken back once it left: when the wait is over, the step fails and
+ * says the input may have reached the page (Timeout ... exceeded, read by sentLine), and the input is kept as unanswered
+ * so that no further input goes to that page before it answered (unansweredBefore). Every input given to the same
+ * bound after that is sent as it is (a release of a mouse button that went down) and not waited for. A late answer or a
+ * late failure is caught here: it never becomes an unhandled rejection. The work on the normal path is one timer.
+ */
+function rawInTime(page: Page, kind: string, ms: number, signal?: AbortSignal): <T>(p: Promise<T>) => Promise<T> {
+  let over: Error | undefined;
+  return async <T>(p: Promise<T>): Promise<T> => {
+    p.catch(() => {});
+    if (over) { leftUnanswered(page, kind, p, ms); throw over; }
+    let timer: ReturnType<typeof setTimeout> | undefined; let onAbort: (() => void) | undefined;
+    const cut = new Promise<never>((_, no) => {
+      timer = setTimeout(() => no(over = new Error(`Timeout ${ms}ms exceeded.`)), ms);
+      onAbort = () => no(over = new SentError(sentWords(kind, { cancelled: true })));
+      if (signal?.aborted) onAbort(); else signal?.addEventListener('abort', onAbort, { once: true });
+    });
+    try { return await Promise.race([p, cut]); }
+    catch (e) { if (e === over) leftUnanswered(page, kind, p, ms); throw e; }
+    finally { clearTimeout(timer); if (onAbort) signal?.removeEventListener('abort', onAbort); }
+  };
+}
+
+/**
+ * An input step that failed after its input had started to leave for the page (`sending`): its time ran out (a handler
+ * that holds the page past the step's wait) or its window, page or browser closed (a window that answers and closes).
+ * Then the input may have reached the page: the step still fails, is not sent again, and its line says so. undefined:
+ * any other failure, or positive evidence that the input never left (refusedBeforeInput). pageGone: the page the step
+ * acted on is closed now.
+ */
+function sentLine(full: string, kind: string, pageGone = false): string | undefined {
+  const t = /Timeout \d+ms exceeded/.exec(full.split('\n')[0]);
+  // a frame detached because its whole window closed is that window closing
+  const closed = !t && (CLOSED_RE.test(full) || (pageGone && /Frame has been detached|frame was detached/i.test(full)));
+  if (!t && !closed) return undefined;
+  if (refusedBeforeInput(full)) return undefined;
+  return sentWords(kind, t ? { timeout: t[0] } : { closed: true });
+}
+
+/**
+ * The element on top at a point (the page's pixels) where an input is about to go, when it is not the element itself,
+ * inside it or around it: its tag as a person reads it. null: the element is there (or the point cannot be asked here:
+ * a frame, a page shown zoomed).
+ */
+function coverAtInPage(el: Element, p: { x: number; y: number }): string | null {
+  if (window !== window.top || (window.visualViewport?.scale ?? 1) !== 1) return null;
+  let hit = document.elementFromPoint(p.x, p.y);
+  while (hit && hit.shadowRoot) { const inner = hit.shadowRoot.elementFromPoint(p.x, p.y); if (!inner || inner === hit) break; hit = inner; }
+  if (!hit) return null;
+  const up = (n: Element): Element | null => n.parentElement ?? (((n.getRootNode() as ShadowRoot).host as Element | undefined) ?? null);
+  const within = (outer: Element, n: Element | null) => { for (; n; n = up(n)) if (n === outer) return true; return false; };
+  if (within(el, hit) || within(hit, el)) return null;
+  const cls = typeof hit.className === 'string' && hit.className.trim() ? ` class="${hit.className.trim().slice(0, 60)}"` : '';
+  return `<${hit.tagName.toLowerCase()}${hit.id ? ` id="${hit.id.slice(0, 40)}"` : ''}${cls}>`;
+}
+
+/** A form control that takes no keys: 'disabled' (itself or by its fieldset), 'inert' (inside an inert part), or ''. */
+function offControlInPage(el: Element): string {
+  if (!/^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(el.tagName)) return '';
+  if (el.matches(':disabled')) return 'disabled';
+  return el.closest('[inert]') ? 'inert' : '';
+}
+
 /**
  * A check or uncheck on the box itself, held for the step. Playwright's act on a locator reads the state back after its
  * click; on a box the page took out of the document (a filter list drawn again when a box changes) it looks the locator
@@ -1564,40 +1820,6 @@ async function explain(full: string, s: Step, target?: Locator): Promise<string[
  * act ends at the click: the box got the click and left the document ({ replaced }, with the label that lay over it
  * when the act went through it). A box that left before its click is looked up again, as a locator would be.
  */
-/**
- * A window that closed while the events of a click on it were being sent: a picker that answers the window it came
- * from and closes does that. The browser driver reports the click as failed, and its log says how far it was: the
- * events of the click were leaving. Then the click may have reached the page, and the step says that, never that the
- * browser or the target failed, and never that nothing was sent. It is not a passed step either: that the press
- * arrived is not known from here. undefined: any other failure (the window closed before an event left as well).
- */
-function closedWhileSent(e: unknown, kind: string): Error | undefined {
-  if (kind !== 'click' && kind !== 'dblclick' && kind !== 'rightclick') return undefined;
-  const m = String((e as Error)?.message ?? '');
-  if (!/Target page, context or browser has been closed/.test(m)) return undefined;
-  const at = m.lastIndexOf('performing ');
-  if (at < 0 || /retrying /.test(m.slice(at))) return undefined;
-  const what = kind === 'dblclick' ? 'double click' : kind === 'rightclick' ? 'right-click' : 'click';
-  return new Error(`the window closed while the ${what} was being sent: the ${what} may have reached it (a window that answers and closes does this) and is not sent again; check what it did before anything is repeated`);
-}
-
-/**
- * The step's time ran out while the events of a click were being sent: the driver's log ends in "performing click
- * action" with no retry after it (a handler that holds the page past the step's wait does this). Then the click may
- * have reached the page: the step still fails and is not sent again, and its line says so. undefined: any other
- * failure, a timeout while the element was still awaited (the log ends in a retry or a wait) as well.
- */
-function timedOutWhileSent(e: unknown, kind: string): Error | undefined {
-  if (kind !== 'click' && kind !== 'dblclick' && kind !== 'rightclick') return undefined;
-  const m = String((e as Error)?.message ?? '');
-  const t = /Timeout \d+ms exceeded/.exec(m.split('\n')[0]);
-  if (!t) return undefined;
-  const at = m.lastIndexOf('performing ');
-  if (at < 0 || /retrying |waiting for element/.test(m.slice(at))) return undefined;
-  const what = kind === 'dblclick' ? 'double click' : kind === 'rightclick' ? 'right-click' : 'click';
-  return new Error(`${t[0]} while the ${what} was being sent: the ${what} may have reached the page (a handler that holds the page does this) and is not sent again; check what it did before anything is repeated`);
-}
-
 async function checkHeld(loc: Locator, kind: 'check' | 'uncheck', timeout: number, signal?: AbortSignal): Promise<Awaited<ReturnType<typeof pointerAct>> | { replaced: true; over?: { how: string; what: string; label?: string; by?: string }; moving?: undefined }> {
   const until = Date.now() + timeout;
   for (;;) {
@@ -1609,8 +1831,19 @@ async function checkHeld(loc: Locator, kind: 'check' | 'uncheck', timeout: numbe
       try {
         return await pointerAct(h, kind, Math.max(1, until - Date.now()));
       } catch (e: any) {
-        const st = await h.evaluate((el: any) => ({ clicked: el.__fqClicked === true, gone: !el.isConnected })).catch(() => undefined);
+        // the box's own receipt, read within a moment: a page that holds its main thread answers no read either
+        const read = h.evaluate((el: any) => ({ clicked: el.__fqClicked === true, gone: !el.isConnected })).catch(() => undefined);
+        const st = await Promise.race([read, sleep(HELD_READ_MS).then(() => 'unanswered' as const)]);
+        // unread because the page does not answer, after an act whose time ran out: the tick may be in that page
+        if (st === 'unanswered') {
+          const t = /Timeout \d+ms exceeded/.exec(String(e?.message ?? '').split('\n')[0]);
+          if (t && !refusedBeforeInput(String(e?.message ?? ''))) throw new SentError(sentWords(kind, { timeout: t[0] }));
+          throw e;
+        }
         if (!st) {
+          // unread, and the window, page or browser is gone: the step's line says the tick may have reached it (sentLine)
+          if (loc.page().isClosed()) { const m = String(e?.message ?? ''); throw refusedBeforeInput(m) ? e : new SentError(sentWords(kind, { closed: true })); }
+          if (CLOSED_RE.test(String(e?.message))) throw e;
           // unread: the page went on to another document (a filter that loads the page again). Whether the click was
           // sent is not known, so it is never sent again: the box on the new page decides
           const now = await loc.isChecked({ timeout: Math.max(1, until - Date.now()) }).catch(() => undefined);
@@ -1620,6 +1853,13 @@ async function checkHeld(loc: Locator, kind: 'check' | 'uncheck', timeout: numbe
         }
         if (st.clicked && st.gone) return { replaced: true, ...(e?.fqOver ? { over: e.fqOver } : {}) };
         if (st.gone && !st.clicked && Date.now() < until - 100) continue;
+        // the box got the click (its own receipt in the page) and the act failed after it: the tick may have reached the
+        // page, whatever the driver's log says, and is not sent again
+        if (st.clicked) {
+          const m = String(e?.message ?? '');
+          const t = /Timeout \d+ms exceeded/.exec(m.split('\n')[0]);
+          if (t || CLOSED_RE.test(m)) throw new SentError(sentWords(kind, t ? { timeout: t[0] } : { closed: true }));
+        }
         throw e;
       }
     } finally { await h.dispose().catch(() => {}); }
