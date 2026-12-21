@@ -112,6 +112,10 @@ async function held(name, { hold, steps, next, once, up, touch, pressedMoves }) 
   const cid = `${name}.${++seq}`;
   const ctx = await browser.newContext(touch ? { hasTouch: true, isMobile: true, viewport: { width: 390, height: 700 } } : {});
   const page = await ctx.newPage();
+  // a touch swipe sends its touches through a session of its own: when that session is let go is watched here
+  const off = { n: 0, whileHeld: 0 };
+  const newSession = ctx.newCDPSession.bind(ctx);
+  ctx.newCDPSession = async (...a) => { const c = await newSession(...a); const detach = c.detach.bind(c); c.detach = () => { off.n++; if (!gate(cid).opened) off.whileHeld++; return detach(); }; return c; };
   try {
     await page.goto(`${base}/?case=${cid}&hold=${hold}`);
     if (steps.focus) await page.focus('#name');
@@ -134,6 +138,9 @@ async function held(name, { hold, steps, next, once, up, touch, pressedMoves }) 
     const got = { ...seen(cid) };
     check(`${name}: the held input reached the page once, when it was let go (${once} = ${got[once] ?? 0})`, got[once] === 1, JSON.stringify(got));
     if (up) check(`${name}: the button or finger that went down was let go once (${up} = ${got[up] ?? 0})`, got[up] === 1, JSON.stringify(got));
+    // Seen on Linux: touches a page had not got yet were lost with the session that sent them, when it was let go while
+    // the page still held; the page then had a finger down and never a lift. The session stays until they were answered.
+    if (touch) check(`${name}: the session the touches went through was let go once, and only after the page answered them (let go ${off.n} times, ${off.whileHeld} while the page held)`, off.n === 1 && off.whileHeld === 0, JSON.stringify(off));
     if (pressedMoves !== undefined) check(`${name}: no move was sent after the step's wait ran out (moves with the button down: ${got['pad:mousemove:pressed'] ?? 0})`, (got['pad:mousemove:pressed'] ?? 0) <= pressedMoves, JSON.stringify(got));
     check(`${name}: R82: the refused step sent nothing, also later (no Tab, no second wheel)`, !got['doc:keydown:Tab'] && (hold !== 'wheel' || got['doc:wheel'] === 1), `${JSON.stringify(before)} -> ${JSON.stringify(got)}`);
     const c = await step(session, { do: 'press', value: 'End' });
