@@ -254,24 +254,22 @@ async function partE() {
     // the page answers again: the capture goes on and ends late, and the watch it began must be gone then
     release(c);
     await sleep(3000);
-    const target = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find((t) => t.type === 'page' && t.url.includes(`case=${c}`));
-    const watching = await new Promise((resolve) => {
-      const ws = new WebSocket(target.webSocketDebuggerUrl);
-      const worlds = [];
-      let n = 0;
-      const send = (method, params = {}) => ws.send(JSON.stringify({ id: ++n, method, params }));
-      const timer = setTimeout(() => { ws.close(); resolve('not asked'); }, 10000);
-      ws.onmessage = async (m) => {
-        const msg = JSON.parse(m.data);
-        if (msg.method === 'Runtime.executionContextCreated' && msg.params.context.name === 'fastqa-watch') worlds.push(msg.params.context.id);
-        if (msg.id === 1) {
-          if (!worlds.length) { clearTimeout(timer); ws.close(); return resolve('no watch world'); }
-          send('Runtime.evaluate', { expression: '!!globalThis.__fqw', contextId: worlds.at(-1), returnByValue: true });
-        }
-        if (msg.id === 2) { clearTimeout(timer); ws.close(); resolve(msg.result?.result?.value === true ? 'watching' : 'ended'); }
-      };
-      ws.onopen = () => send('Runtime.enable');
-    });
+    // asked of the browser itself, by a second client beside the server's (a session of the driver: Node.js 20 has no WebSocket of its own)
+    const ask = async () => {
+      const peer = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+      try {
+        const page = peer.contexts().flatMap((x) => x.pages()).find((p) => p.url().includes(`case=${c}`));
+        if (!page) return 'page not found';
+        const cdp = await page.context().newCDPSession(page);
+        const worlds = [];
+        cdp.on('Runtime.executionContextCreated', (e) => { if (e.context.name === 'fastqa-watch') worlds.push(e.context.id); });
+        await cdp.send('Runtime.enable'); // the worlds there are reported before this is answered
+        if (!worlds.length) return 'no watch world';
+        const r = await cdp.send('Runtime.evaluate', { expression: '!!globalThis.__fqw', contextId: worlds.at(-1), returnByValue: true });
+        return r.result?.value === true ? 'watching' : 'ended';
+      } finally { await peer.close().catch(() => {}); }
+    };
+    const watching = await Promise.race([ask().catch((e) => `not asked: ${String(e).slice(0, 120)}`), sleep(10000).then(() => 'not asked')]);
     check(`E: the watch the given-up capture began in the page is ended once it answers (${watching})`, watching === 'ended' || watching === 'no watch world', watching);
   } finally { await Promise.race([s.close().catch(() => {}), sleep(15000)]); await app.close().catch(() => {}); }
 }

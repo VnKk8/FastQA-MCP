@@ -380,6 +380,30 @@ test('R84: a helper start that never settles does not refuse every later call: a
   } finally { drv.mode = 'real'; await settleHung('fail'); await stopCompute(4000); }
 });
 
+// A timer may fire a millisecond or two before its time (seen on a Linux runner: the caller was let go after 599 of its
+// 600 ms). The start that hung is then a moment younger than the time it was given, and is given up all the same: the
+// next call is served, not refused once more for the length of its own bound.
+test('R84: a caller let go a few milliseconds early still gives the hung start up: the next call is served', { timeout: 90_000 }, async () => {
+  const app = unknownApp(); watch(300);
+  const realNow = Date.now;
+  try {
+    await stopCompute(4000);
+    drv.mode = 'hang'; const before = drv.launches;
+    const call = withImagePage(app, undefined, async () => 'ran', 300);
+    // from here the clock reads 30 ms less: what the timer of that caller sees when it fires that much early (far more
+    // than was seen, so that a timer that is late by a tick here still reads as early)
+    Date.now = () => realNow() - 30;
+    const got = await settles(call, 4000);
+    Date.now = realNow;
+    assert.ok(got !== 'still pending' && got.e, 'the caller is let go');
+    drv.mode = 'real';
+    const next = await settles(withImagePage(app, undefined, (p) => p.evaluate(() => 6 * 7), 3000), 9000);
+    console.log(`R84 early timer: next ${next === 'still pending' ? next : next.e ? 'error: ' + String(next.e.message).slice(0, 80) : next.v}; launches ${drv.launches - before}`);
+    assert.ok(next !== 'still pending' && next.v === 42, 'the next call is served');
+    assert.equal(drv.launches - before, 2, 'by a start of its own');
+  } finally { Date.now = realNow; drv.mode = 'real'; await settleHung('fail'); await stopCompute(4000); }
+});
+
 test('R84: starts that hang again and again are given up a bounded number of times (no restart loop); once they settle the next call is served', { timeout: 120_000 }, async () => {
   const app = unknownApp(); watch(300);
   try {

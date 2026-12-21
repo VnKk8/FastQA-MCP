@@ -72,7 +72,7 @@ const on = (el, name, ev) => el.addEventListener(ev, (e) => {
   if (ev === HOLD && !held) { held = true; sx('/api/hold?case=' + CASE); rc('after:' + ev); }
 }, { passive: false });
 for (const ev of ['keydown', 'wheel']) on(document, 'doc', ev);
-for (const ev of ['mousedown', 'mousemove', 'mouseup', 'touchstart', 'touchmove', 'touchend']) on(document.getElementById('pad'), 'pad', ev);
+for (const ev of ['mousedown', 'mousemove', 'mouseup', 'touchstart', 'touchmove', 'touchend', 'touchcancel']) on(document.getElementById('pad'), 'pad', ev);
 </script></body></html>`;
 const ledger = new Map(); const gates = new Map();
 const seen = (c) => { let l = ledger.get(c); if (!l) ledger.set(c, (l = {})); return l; };
@@ -126,6 +126,10 @@ async function held(name, { hold, steps, next, once, up, touch, pressedMoves }) 
     const before = { ...seen(cid) };
     release(cid);
     for (const end = Date.now() + 5000; !seen(cid)[`after:${hold}`] && Date.now() < end;) await sleep(30);
+    // the rest of a gesture reaches the page after the input that was held: moves are given to a page with its next
+    // frame, and the release after them. A busy machine draws that frame late (the browser waits up to five seconds for
+    // it), so the release is waited for, not assumed within a fixed time; then a moment more, for anything sent twice
+    if (up) for (const end = Date.now() + 8000; !seen(cid)[up] && Date.now() < end;) await sleep(30);
     await sleep(500);
     const got = { ...seen(cid) };
     check(`${name}: the held input reached the page once, when it was let go (${once} = ${got[once] ?? 0})`, got[once] === 1, JSON.stringify(got));

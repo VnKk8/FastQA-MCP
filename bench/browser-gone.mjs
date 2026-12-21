@@ -62,11 +62,13 @@ try {
   } else {
     let ended = 0;
     for (let round = 0; round < ROUNDS && unanswered.length === 0; round++) {
-      const pids = await browsers();
+      let pids = await browsers();
       // every lane makes its page anew at the same moment…
       const opens = LANES.map((l) => call(l, 'open', { url, fresh: true }));
       // …and the browser ends a little into it: 0 to 230 ms, another point of the opening each round
       await sleep((round * 37) % 240);
+      // (no browser when the round began: the one before ended it, and these opens start the next; that one is ended)
+      if (!pids?.length) pids = await browsers();
       for (const p of pids ?? []) { try { process.kill(p); ended++; } catch { /* gone already */ } }
       await Promise.all(opens);
       // the lanes go on at once: steps and screenshots meet the dead browser, or the one that is started next
@@ -79,7 +81,9 @@ try {
         await Promise.all(again);
       }
     }
-    check(`the browser was ended ${ended} times while lanes were opening and acting`, ended >= ROUNDS, `${ended} ended in ${ROUNDS} rounds`);
+    // how often a browser was there to be ended depends on the machine (a round may begin with none, and the next one
+    // may not be up yet when its turn comes): what is asked is that the fault was met many times, in half the rounds at least
+    check(`the browser was ended ${ended} times while lanes were opening and acting`, ended >= ROUNDS / 2, `${ended} ended in ${ROUNDS} rounds`);
     check(`every answer of an act that is no error names its lane and session (${named} did)`, unnamed.length === 0 && named > 0, `${unnamed.length} did not:\n${[...new Set(unnamed)].slice(0, 6).join('\n')}`);
     check('every call was answered', unanswered.length === 0, `${unanswered.length} of ${calls} calls got no answer in ${ANSWER_MS / 1000} s:\n${unanswered.slice(0, 8).join('\n')}`);
     // afterwards, with the browser left alone: every lane opens and acts again, each with its own session
