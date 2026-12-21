@@ -92,3 +92,14 @@ test('an image the agent asked for is still there after it was kept, also with t
     assert.equal(readdirSync(art).filter((n) => n.startsWith('fail-')).length, 3);
   } finally { if (before === undefined) delete process.env.FASTQA_DIR; else process.env.FASTQA_DIR = before; }
 });
+
+test('a connection that was closed before any answer is a failure of transport, whatever code the browser gives it', async () => {
+  const { transportCode } = await import('../dist/navigation.js');
+  // the browser reports a server that dropped the connection as "reset" most of the time, and by one of these when it
+  // had reused a connection the server had already closed
+  for (const code of ['ERR_CONNECTION_RESET', 'ERR_SOCKET_NOT_CONNECTED', 'ERR_CONNECTION_CLOSED', 'ERR_CONNECTION_ABORTED'])
+    assert.equal(transportCode(`net::${code} at http://127.0.0.1:1/`), code, code);
+  // an answer that came, however wrong, says something about the site: not transport
+  assert.equal(transportCode('net::ERR_ABORTED at http://127.0.0.1:1/'), undefined);
+  assert.equal(transportCode('net::ERR_CERT_AUTHORITY_INVALID at https://127.0.0.1:1/'), undefined);
+});

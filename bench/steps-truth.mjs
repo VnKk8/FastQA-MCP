@@ -544,7 +544,8 @@ let out;
   has('refused: the step says the connection was refused', out, /^FAILED at step 1\/1/, `the connection to 127.0.0.1:${dead} was refused (ERR_CONNECTION_REFUSED). Nothing was learned about the page.`);
   lacks('refused: not tried again, and no finding', out, 'tried twice', 'NET-FAIL');
   out = await n.call('act', { steps: [{ do: 'goto', value: `http://${rstHost}/` }] });
-  has('reset: the step says the connection was reset', out, /^FAILED at step 1\/1/, `the connection to ${rstHost} was reset (ERR_CONNECTION_RESET). Nothing was learned about the page.`);
+  // the browser names the drop "reset", or (now and then, when it had reused a connection) by another code of the same kind
+  has('reset: the step says the connection was reset', out, /^FAILED at step 1\/1/, new RegExp(`the connection to ${rstHost} was (reset \\(ERR_CONNECTION_RESET\\)|closed before an answer came \\(ERR_(SOCKET_NOT_CONNECTED|CONNECTION_CLOSED|CONNECTION_ABORTED)\\))\\. Nothing was learned about the page\\.`));
   lacks('reset: no finding', out, 'tried twice', 'NET-FAIL');
   const resetsAfterGoto = resets;
   out = await n.call('open', { url: `${navBase}/ok` });
