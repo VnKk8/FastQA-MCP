@@ -20,8 +20,9 @@ jobs:
     name: ${{ matrix.part.name }} · Node.js ${{ matrix.node }}
     # Pinned: Playwright's --with-deps only knows the system packages of Ubuntu releases it supports.
     runs-on: ubuntu-24.04
-    # A part takes about 3 minutes, 11 on a slow package mirror; a hang stops here instead of after 6 hours.
-    timeout-minutes: 20
+    # The core part takes about 25 minutes since 1.4.4 (its suites hold pages for seconds at a time, on purpose), the
+    # other two under 10; a hang stops here instead of after 6 hours.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
