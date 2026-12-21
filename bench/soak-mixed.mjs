@@ -240,7 +240,10 @@ const viewport = {}; const refusals = { expected: {}, unexpected: {} };
 const inFault = (tS) => kills.some((k) => tS >= k.atS - 0.5 && tS <= k.atS + FAULT_S);
 const bump = (o, k) => { o[k] = (o[k] ?? 0) + 1; };
 const errLog = []; // { lane, tS, fault }: what went wrong, apart as the injected fault's or unexpected
+/** what a screenshot that gave no frame said instead, by lane: kept with the failure it explains */
+const said = new Map();
 const note = (j, lane, what) => { // an unexpected failure of the run, or the injected fault's
+  if (/^no frame was given/.test(String(what)) && said.has(lane)) { what = `${what}; the screenshot said: ${said.get(lane).slice(0, 180).replace(/\s+/g, ' ')}`; said.delete(lane); }
   const fault = inFault(sec()); errLog.push({ lane, tS: sec(), fault });
   if (fault) { errors.faultWindow++; if (j) j.fault = true; return; }
   errors.unexpected++; if (j) j.errors++; if (errors.samples.length < 12) errors.samples.push(`${Math.round(sec())}s ${lane}: ${String(what).slice(0, 260)}`);
@@ -278,7 +281,7 @@ const parseAct = (text) => ({ passed: /^PASSED \d+\/\d+ steps/m.test(text), fail
 async function frame(lane, j, o = {}) {
   const x = await call(lane, 'screenshot', { visual: true }, { ...o, j });
   if (!x.r || !x.ok) return undefined;
-  const f = frameOf(x.r); if (!f.id) return undefined;
+  const f = frameOf(x.r); if (!f.id) { said.set(lane, x.text); return undefined; }
   images.checked++; const dim = imageSize(f.image);
   if (!dim || dim.w !== f.width || dim.h !== f.height) imageNote(j, lane, `frame says ${f.width}x${f.height}, image is ${dim ? `${dim.w}x${dim.h}` : 'undecodable'}`);
   const vp = viewport[lane]; if (!vp) viewport[lane] = { w: f.width, h: f.height }; else if (vp.w !== f.width || vp.h !== f.height) imageNote(j, lane, `viewport was ${vp.w}x${vp.h}, a frame is ${f.width}x${f.height}`);
@@ -287,7 +290,7 @@ async function frame(lane, j, o = {}) {
 /** a plain screenshot: its decoded size against the text and the viewport, and the saved file */
 async function plainShot(lane, j) {
   const x = await call(lane, 'screenshot', {}, { j }); if (!x.r || !x.ok) return;
-  const img = x.r.content.find((c) => c.type === 'image'); if (!img) { images.checked++; imageNote(j, lane, 'a plain screenshot returned no image'); return; }
+  const img = x.r.content.find((c) => c.type === 'image'); if (!img) { images.checked++; imageNote(j, lane, `a plain screenshot returned no image and said: ${x.text.slice(0, 200).replace(/\s+/g, ' ')}`); return; }
   images.checked++; const b = Buffer.from(img.data, 'base64'); const dim = imageSize(b); const vp = viewport[lane];
   if (!dim) return imageNote(j, lane, 'the plain screenshot is not a decodable image');
   const m = /shown at (\d+)% of (\d+)\u00d7(\d+) px/.exec(x.text);
